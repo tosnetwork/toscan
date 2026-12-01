@@ -1,0 +1,394 @@
+# Native testnet explorer on node-1
+
+This is the December testnet deployment, replacing the earlier small-host handoff.
+The application baseline is **60cd8be8c6f40201e70c3a457e3ebb035810dfbf**;
+build the reviewed deployment commit containing these artifacts and record that
+full commit too. No node binary, validator service, consensus key, election task
+or node firewall rule is changed. All commands below are for the **human
+operator**; agents preparing this package do not run root or remote commands.
+
+## 1. Gate and budget (coordinator, root on node-1)
+
+Record the approved genesis and current node full block id; check the node's
+existing monitoring before and after each phase. Stop deployment if the node is
+unhealthy, another service owns a proposed port, or a shared PostgreSQL instance
+already exists. This procedure provisions a **fresh dedicated** PostgreSQL 16
+cluster, not an upgrade of somebody else's database.
+
+```bash
+id -u
+free -h
+df -h /var/lib
+ss -lntup
+```
+
+Expect UID 0, about 77 GiB free initially and only loopback access to the node's
+existing read-only RPC on 8081. No new inbound firewall rule is required; keep
+existing SSH and node ports unchanged. No database or API listens publicly.
+
+| Component | MemoryHigh / MemoryMax | CPUQuota |
+| --- | --- | --- |
+| PostgreSQL | 1280 / 1536 MiB | 60% |
+| Query, including native reader children | 768 / 1024 MiB | 50% |
+| Explorer-only source index | 384 / 512 MiB | 40% |
+| Read gateway | 96 / 128 MiB | 10% |
+| Outbound tunnel | 96 / 128 MiB | 10% |
+| Aggregate `toscan.slice` | 3072 / 3584 MiB | 150% |
+
+CPU percentages are fractions of **one** core. The aggregate leaves at least
+4.5 of six cores and about 8 GiB of 11.6 GiB RAM outside the ceiling. All explorer
+processes have Nice=15 and low CPU/IO weights. These are conservative **limits,
+not measured demand or a catch-up time promise**. Node priority wins over explorer
+freshness: if readiness cannot keep up, move the explorer to a dedicated host,
+not raise these caps on a serving validator without review. The source SQLite
+index is a necessary fifth process; do not run the full operator service instead.
+
+## 2. Build off-host (unprivileged build operator)
+
+Use Node 22 LTS or newer and Corepack, with the pinned package manager. Substitute
+only public origins and the reviewed commit; never put a node API key in VITE
+variables. The frontend is built here, never on the serving validator.
+
+```bash
+git clone https://github.com/tosnetwork/toscan.git toscan-release
+cd toscan-release
+git checkout --detach <REVIEWED_DEPLOYMENT_COMMIT>
+corepack pnpm@9.15.4 install --frozen-lockfile
+corepack pnpm@9.15.4 check
+VITE_PUBLIC_ORIGIN=https://<EXPLORER_HOST> sh deploy/node1/build.sh
+```
+
+Keep the printed tarball SHA-256 and the full commit from `BUILD-COMMIT` in the
+archive. Transfer the archive by the normal authenticated operator channel to
+`/srv/toscan-release.tar.gz`. Dependencies are locked and bundled; node-1 needs
+no package registry access at runtime. Keep the build's Node version and install
+a verified matching runtime. No runtime configuration belongs in this archive.
+
+## 3. Native prerequisites and files (coordinator, root)
+
+Install PostgreSQL from Ubuntu's signed repository. Provision a verified Node
+runtime and cloudflared executable through the approved package/release channel,
+recording versions and SHA-256. Cloudflared must support `tunnel run --token-file`.
+Do not run a convenience installer that places a token in process arguments.
+
+```bash
+apt-get update
+apt-get install --no-install-recommends postgresql-16 postgresql-client-16 python3 openssh-server
+install -d -m 0755 /opt/toscan/releases /opt/toscan/tools
+install -d -m 0700 /etc/toscan
+install -m 0755 <VERIFIED_NODE_BINARY> /opt/toscan/tools/node
+install -m 0755 <VERIFIED_CLOUDFLARED_BINARY> /opt/toscan/tools/cloudflared
+/opt/toscan/tools/node --version
+/opt/toscan/tools/cloudflared tunnel run --help
+```
+
+Use the release-approved TOS build for the source and optional observation tools;
+**never copy a validator configuration or key directory**. Shared-library
+dependencies must resolve on Ubuntu 24.04 (`ldd` check); a missing optional reader
+only removes attribution, not transactions. The required source must work.
+
+```bash
+install -m 0755 <APPROVED_TOS_TOOLS_DIR>/tosctl /opt/toscan/tools/tosctl
+install -m 0755 <APPROVED_TOS_TOOLS_DIR>/lite-client /opt/toscan/tools/lite-client
+install -m 0755 <APPROVED_TOS_TOOLS_DIR>/dht-resolve /opt/toscan/tools/dht-resolve
+sha256sum /opt/toscan/tools/*
+/opt/toscan/tools/tosctl explorer --help
+sha256sum /srv/toscan-release.tar.gz
+```
+
+Compare the archive hash with the build operator's independent receipt. Extract
+to an empty staging directory (never over an active release):
+
+```bash
+install -d -m 0755 /srv/toscan-stage
+tar -xzf /srv/toscan-release.tar.gz -C /srv/toscan-stage
+RELEASE=$(cat /srv/toscan-stage/toscan/BUILD-COMMIT)
+test "$RELEASE" = '<REVIEWED_DEPLOYMENT_COMMIT>'
+test ! -e "/opt/toscan/releases/$RELEASE"
+mv /srv/toscan-stage/toscan "/opt/toscan/releases/$RELEASE"
+APP="/opt/toscan/releases/$RELEASE"
+```
+
+Create dedicated service identities (non-login, no membership in the node's
+accounts). Each command refuses an existing name; inspect rather than reuse an
+unknown account. The special publisher has a shell solely for the forced SSH
+command, a locked password and a root-owned home/key file.
+
+```bash
+for ACCOUNT in toscan toscan-source toscan-edge toscan-tunnel; do
+  useradd --system --no-create-home --shell /usr/sbin/nologin "$ACCOUNT"
+done
+useradd --system --no-create-home --home-dir /var/lib/toscan-publish --shell /bin/sh toscan-publish
+install -d -m 0700 -o toscan-source -g toscan-source /var/lib/toscan-source
+install -d -m 0755 -o toscan-publish -g toscan-publish /var/lib/toscan-public
+install -d -m 0755 /var/lib/toscan-geo /var/lib/toscan-publish /var/lib/toscan-publish/.ssh
+```
+
+`/etc/toscan` remains 0700. Install the public config at the separate readable
+path selected by the generated query environment:
+
+```bash
+install -d -m 0755 /opt/toscan/network
+install -m 0644 <APPROVED_PUBLIC_GLOBAL_CONFIG> /opt/toscan/network/global.config.json
+```
+
+## 4. Database and secret configuration (coordinator, root)
+
+Render only explorer units. This does not start anything:
+
+```bash
+python3 "$APP/deploy/node1/render.py" /srv/toscan-units --release "$APP"
+install -m 0644 /srv/toscan-units/toscan*.service /srv/toscan-units/toscan.slice /etc/systemd/system/
+install -d -m 0755 /etc/systemd/system/postgresql@16-main.service.d
+install -m 0644 /srv/toscan-units/postgresql-16-main.conf /etc/systemd/system/postgresql@16-main.service.d/toscan.conf
+install -m 0644 /srv/toscan-units/postgresql.conf /etc/postgresql/16/main/conf.d/toscan.conf
+install -m 0640 -o postgres -g postgres /srv/toscan-units/pg_hba.conf /etc/postgresql/16/main/pg_hba.conf
+systemctl daemon-reload
+systemctl restart postgresql@16-main.service
+runuser -u postgres -- psql -Atc 'SHOW listen_addresses;'
+python3 "$APP/deploy/node1/bootstrap-db.py"
+```
+
+Expect `127.0.0.1` and a success message with **no password**. A random 256-bit
+password is saved and fsynced to `/etc/toscan/query.env` (root:root 0600) **before**
+role creation; the environment is loaded by systemd before changing identity.
+Never cat it or source it with shell tracing. On interrupted setup the file is
+retained and rerun refuses: inspect role/database privately, complete the missing
+SQL with the saved password through stdin, or remove only these newly created
+explorer DB objects and archive the env before a fresh setup. Never overwrite a
+saved password automatically. PostgreSQL is not a ledger authority.
+
+Privately edit `query.env` if the node requires `TOS_RPC_API_KEY`, using its
+**read-only** key. Retain the supplied
+capacity settings. Loopback DB traffic deliberately uses the local host trust
+boundary rather than a remote TLS database connection. Create root:root 0600 `/etc/toscan/edge.env` with:
+
+```text
+PUBLIC_DIRECTORY=/var/lib/toscan-public
+TOS_RPC_API_KEY=<READ_ONLY_NODE_KEY_OR_EMPTY>
+```
+
+Create `/var/lib/toscan-source/explorer.json` (toscan-source, 0600):
+
+```json
+{
+  "nodes": {}, "wallets": {}, "pools": {}, "bindings": {},
+  "chain_rpc": {"urls": ["http://127.0.0.1:8081/"], "api_key": "<READ_ONLY_NODE_KEY_OR_NULL>"},
+  "http": {"bind": "127.0.0.1:8080", "enable_swagger": false},
+  "indexer_enabled": true, "indexer_retention_blocks": 345600,
+  "tick_interval": 10, "elections": null, "voting": null,
+  "master_wallet": null, "log": null
+}
+```
+
+Replace the API-key placeholder with a JSON string or actual `null`, not the text
+`"null"`. This profile starts only the read-only indexer, without a vault,
+operator/election task or signing key. SQLite is beside this config, in its own
+writable state directory; no TOS database write access is granted.
+
+## 5. Owner: Cloudflare console and tunnel
+
+Use one **Worker with Static Assets**, the supported Pages-equivalent topology.
+It gives one origin for Vue, APIs and the changing public JSON; no per-sample
+frontend deployment is required.
+
+1. Zero Trust → Networks → Connectors → Cloudflare Tunnels: create a named
+   cloudflared tunnel `toscan-testnet`. Keep its token in the secret manager and
+   deliver it privately as `/etc/toscan/tunnel-token` (root:root 0600). Do **not**
+   execute the console's token-bearing install command or paste it in a terminal.
+2. Add one published application route: `<ORIGIN_HOST>` → HTTP
+   `localhost:8083`. This is the read gateway, **not** the node's 8081, source's
+   8080, query's 8082 or PostgreSQL. Leave other routes absent.
+3. Access controls → Applications: protect the **entire** `<ORIGIN_HOST>` as a
+   self-hosted application. Create a **Service Auth** policy including only a new
+   service token `toscan-worker`. No bypass or public Allow policy. Copy client
+   id/secret into the owner secret manager. This policy must exist before starting
+   the connector. Unauthenticated requests must not reach any origin path.
+4. Workers & Pages → create/import the repository Worker project. Root directory
+   is the repository root. Build command: `corepack pnpm@9.15.4 install
+   --frozen-lockfile && corepack pnpm@9.15.4 build`; deploy command:
+   `npx wrangler@4.150.0 deploy --config deploy/cloudflare/wrangler.jsonc`. Pin the reviewed
+   commit and record the resulting deployment id; use the console's approved
+   Wrangler version (the package was dry-bundled with 4.150.0), not an install on node-1.
+5. Build variables: `VITE_TOS_NETWORK=testnet`, `VITE_ENABLE_PREVIEW=false`,
+   `VITE_PUBLIC_ORIGIN=https://<EXPLORER_HOST>`, `VITE_TOS_RPC_URL=/tos-rpc`,
+   `VITE_TOS_RPC_TRANSPORT=rest`, `VITE_TOS_SERVICE_API_URL=/tos-service-api`,
+   `VITE_VALIDATORS_UPTIME_URL=/data/validators-uptime.v1.json`. No secrets here.
+6. Worker runtime variables/secrets: `ORIGIN=https://<ORIGIN_HOST>`;
+   **encrypted secrets** `ACCESS_CLIENT_ID`, `ACCESS_CLIENT_SECRET` from step 3.
+   Set the custom domain `<EXPLORER_HOST>`; workers.dev is disabled. The origin
+   hostname and frontend hostname must be different. Re-deploy after setting
+   variables. Verify the actual custom domain uses the reviewed Worker.
+7. Apply an edge rate-limit rule to API/data paths (initially 30 requests/s with
+   a short managed challenge/block); tune from measurements. The origin also has
+   fixed concurrency, body, response and time bounds. Do not expose a general
+   JSON-RPC proxy. Worker forwards neither browser cookies nor credentials.
+
+Follow the current vendor guides for [tunnel tokens](https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/)
+and [Access service tokens](https://developers.cloudflare.com/cloudflare-one/access-controls/service-credentials/service-tokens/).
+The Access secret and tunnel token are different credentials; rotation of one
+must not rotate the other. Tunnel makes only outbound connections. No inbound
+TCP listener is added to the firewall. Keep outbound tunnel connectivity and DHT
+UDP/replies permitted under existing host policy.
+
+## 6. Start and qualify (coordinator, root)
+
+```bash
+stat -c '%U %a' /etc/toscan/query.env /etc/toscan/edge.env /etc/toscan/tunnel-token
+systemd-analyze verify /srv/toscan-units/toscan*.service /srv/toscan-units/toscan.slice
+systemctl enable --now toscan-source.service toscan-query.service toscan-edge.service toscan-tunnel.service
+systemctl is-active toscan-source toscan-query toscan-edge toscan-tunnel
+curl --fail http://localhost:8080/explorer/staking
+curl --fail http://localhost:8082/healthz
+curl --fail http://localhost:8082/readyz
+ss -lntp
+systemd-cgtop --iterations=3
+```
+
+Secrets must be root 600. Query readiness can be 503 during catch-up; do not open
+traffic until it is 200 and a recent block/transaction/address matches the node.
+No query metrics, source/operator routes or database should be reachable through
+the public Worker. Check node finality, RSS and disk again against phase 1.
+
+From an unprivileged operator workstation (frontend checkout):
+
+```bash
+TOSCAN_SMOKE_ORIGIN=https://<EXPLORER_HOST> corepack pnpm@9.15.4 production:smoke
+curl -i https://<ORIGIN_HOST>/healthz
+curl -i https://<EXPLORER_HOST>/data/validators-uptime.v1.json
+```
+
+Expect smoke PASS; the protected origin refuses/redirects without Access service
+auth; the data path is a real 404 until publication, then JSON with no-store.
+Check `/validators` on mobile and desktop, attribution coverage/unknown states,
+protocol version label and chain/tally zero-state agreement. Never seed synthetic
+fixtures into the public data path. No start-time/latency claim is made until this
+real deployment check is recorded.
+
+## 7. Coordinator uptime publication
+
+The coordinator retains ledger, roster, excuses, standby probes and ceremony
+journals privately. Only the allow-listed output is transferable. Install a
+**dedicated** SSH public key with this exact forced-command pattern as the only
+line in root-owned `/var/lib/toscan-publish/.ssh/authorized_keys` (0644):
+
+```text
+restrict,command="/opt/toscan/tools/node /opt/toscan/releases/<REVIEWED_DEPLOYMENT_COMMIT>/deploy/node1/receive-uptime.mjs" <PUBLISH_SSH_PUBLIC_KEY>
+```
+
+No forwarding, PTY, agent or general command is permitted. The publisher can
+replace only the one public JSON, not query configuration or application code.
+The receiver validates the full closed schema, caps input at 8 MiB, writes a
+private unique temp file, fsyncs it, renames it and fsyncs the directory. Failure
+preserves the old file, except that a failure after rename may already have
+published the complete new file; either is safe to retry. Public readers see only
+complete generations. Root installs this key; never copy the private key to node-1.
+
+On the coordinator create a private executable `publish-command` whose sole job
+is the existing publisher (substitute private paths locally, never commit them):
+
+```bash
+#!/bin/sh
+set -eu
+python3 <TOS_OPS>/testnet/scripts/signer-tally.py publish \
+  --ledger <LEDGER> --roster <PUBLIC_ROSTER_INPUT> --ceremony <CEREMONY> \
+  --genesis-config <APPROVED_GLOBAL_CONFIG> --from <PERIOD_START> --to <PERIOD_END> \
+  --standby-probes <PROBES_JSONL> --excuses <EXCUSES_JSON> \
+  --out <PUBLIC_OUTPUT_DIRECTORY>/validators-uptime.v1.json
+```
+
+Repeat `--handover <UNIXTIME>` for actual handovers. The public output directory
+must not be a ceremony directory. When collection is not yet judged, publish
+PENDING; don't delay freshness until a reward decision. Confirm the configured
+window includes the 00:00 UTC December 6 first expected sample.
+
+Install `publish.sh` as `%h/.local/lib/toscan/publish.sh` and the service/timer from
+[node1/](node1/) as user units on the **coordinator**, not node-1. Create 0600
+`%h/.config/toscan/publish.env` with absolute local paths:
+
+```text
+PUBLISH_COMMAND=<PRIVATE_EXECUTABLE>
+PUBLICATION=<PUBLIC_OUTPUT_DIRECTORY>/validators-uptime.v1.json
+PUBLISH_HOST=toscan-publish@<NODE1_HOST>
+PUBLISH_KEY=<PRIVATE_PUBLISH_KEY>
+KNOWN_HOSTS=<INDEPENDENTLY_PINNED_KNOWN_HOSTS>
+```
+
+Human coordinator commands (systemctl only):
+
+```bash
+systemctl --user daemon-reload
+systemctl --user start toscan-uptime-publish.service
+systemctl --user enable --now toscan-uptime-publish.timer
+systemctl --user list-timers toscan-uptime-publish.timer
+```
+
+The timer runs at 00/04/08/12/16/20:05 UTC plus at most 30 seconds, persistent
+after downtime. The service is serialized and fails on a publishing or SSH error;
+alert on failures and the frontend six-hour stale boundary. Run it manually after
+late judgements/handovers. Verify downloaded bytes' SHA-256 equals the coordinator
+output; there is no Pages redeploy or directory synchronization.
+
+## 8. Offline geo, storage and backup
+
+Optional DB-IP **Lite City** and **Lite ASN** MMDBs go to
+`/var/lib/toscan-geo/city.mmdb` and `asn.mmdb` (root-owned 0644). Both are CC BY 4.0;
+keep the database date, source, licence and SHA-256 in the deployment inventory.
+The page already gives attribution. Download only from the publisher's
+[Lite distribution](https://db-ip.com/db/lite.php), never a paid/online lookup.
+Both must be present and pass the Lite-family metadata check; absent/invalid files
+leave geography unknown and don't stop indexing. Update atomically, then restart
+**toscan-query only**. Database size counts against the query's memory cap. Observe
+RSS before installing large files; do not raise the node-shared cap blindly.
+
+Monitor `df -P /var/lib`, `systemd-cgtop`, query `/metrics` and `/readyz`, node
+finality/head and memory. Warn below **15% free**; act below **10%** by stopping
+explorer indexing (query and source), investigate and move/rebuild projection data
+on a larger explorer volume. Never prune the node database to save the explorer.
+No unmeasured disk-size promise fits a 77 GiB volume. Set a daily alert and inspect
+hourly during catch-up. Source retains 345600 blocks; PostgreSQL is not bounded by
+that source setting, so the disk alert is mandatory.
+
+Before upgrades, back up the explorer only to a separately provisioned backup
+volume, not another file on a nearly full root filesystem:
+
+```bash
+runuser -u postgres -- pg_dump -Fc toscan > <BACKUP_VOLUME>/toscan.dump
+systemctl stop toscan-source
+cp -a /var/lib/toscan-source <BACKUP_VOLUME>/toscan-source
+systemctl start toscan-source
+```
+
+Record hashes; test `pg_restore` into a separate temporary database before calling
+recovery ready. Include root-only envs/tokens in the secret manager, separately
+from public data. Preserve the previous release and schema backup.
+
+## 9. Rollback
+
+Owner switches the Worker to its previous immutable deployment or a maintenance
+response. Coordinator stops **only** explorer services:
+
+```bash
+systemctl stop toscan-tunnel toscan-edge toscan-query toscan-source
+systemctl disable toscan-tunnel toscan-edge toscan-query toscan-source
+```
+
+Leave PostgreSQL data intact. If necessary stop the dedicated
+`postgresql@16-main` cluster only after confirming it has no other clients. No TOS
+node, DHT, alert or election service is part of rollback. To return to an older
+query release, restore the matching pre-migration dump into a new database and
+point the old query env at it, render its units, reload and start only these
+explorer services. Never run an old binary against a newer schema. Re-check
+readiness and node health before restoring edge traffic.
+
+## Validation boundary
+
+Local tests cover shared allow-list routing, missing-file 404, schema/size refusal,
+atomic public replacement, credential stripping, redirect refusal and unit
+rendering. Run `pnpm check` and the PostgreSQL integration/recovery gates on a
+private test DB. Also run `python3 -m unittest discover -s deploy/node1` and
+`python3 deploy/node1/controls.py` (four assertion-failing rejection controls).
+`systemd-analyze verify` checks rendered units with executable
+stubs when installation paths are absent; it is not an installation test. Host
+resource demand, actual console provisioning, tunnel connectivity and source
+compatibility with the selected genesis remain human deployment gates.

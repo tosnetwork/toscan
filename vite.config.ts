@@ -49,7 +49,7 @@ export default defineConfig(({ mode }) => {
     test: {
       environment: "jsdom",
       environmentOptions: { jsdom: { url: "http://localhost/" } },
-      include: ["src/**/*.test.ts", "services/query/src/**/*.test.ts"],
+      include: ["src/**/*.test.ts", "services/query/src/**/*.test.ts", "deploy/**/*.test.ts"],
     },
   };
 });

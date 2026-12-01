@@ -13,7 +13,7 @@ export default defineConfigWithVueTs(
     languageOptions: { globals: globals.node },
   },
   {
-    files: ["scripts/**/*.mjs"],
+    files: ["scripts/**/*.mjs", "deploy/**/*.mjs"],
     languageOptions: { globals: globals.node },
   },
   {

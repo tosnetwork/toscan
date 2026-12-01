@@ -1,5 +1,8 @@
 # TOSCAN Production Operations
 
+For the shared-host December testnet native install and Cloudflare edge, use
+[Native testnet deployment](../deploy/TESTNET-NODE1.md). It requires no containers.
+
 ## Deployment topology
 
 TOSCAN has four independently scalable layers:

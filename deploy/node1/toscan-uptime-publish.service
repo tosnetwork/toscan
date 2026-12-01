@@ -1,0 +1,10 @@
+[Unit]
+Description=Publish only the public validator tally from the coordinator
+
+[Service]
+Type=oneshot
+EnvironmentFile=%h/.config/toscan/publish.env
+ExecStart=/bin/sh %h/.local/lib/toscan/publish.sh
+TimeoutStartSec=180
+NoNewPrivileges=true
+UMask=0077
