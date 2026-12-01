@@ -167,6 +167,15 @@ docker build -t toscan:verify .
 docker build -f Dockerfile.query -t toscan-query:verify .
 ```
 
+`pnpm check` does **not** run browser tests: run both it and `pnpm test:e2e`
+before requesting review. The preview browser suite shares `e2e/fixtures.ts`:
+Legacy explorer views use the existing forced-preview data. The uptime HTTP
+feed uses the synthetic publisher fixture; statistics use a matching synthetic
+query projection at the same captured clock. Unexpected API or off-origin requests fail the test instead
+of reaching a local backend. The suite covers membership at `/validators/sets`
+and uptime at `/validators`, including stale/invalid publications and recovery.
+These fixtures are test-only and are never installed in the public data path.
+
 CI is deliberately independent of a running TOS node. It enforces linting, TypeScript checks, unit tests, ordered PostgreSQL migration/integration tests, deterministic reopen/failover recovery, a one-million-transaction keyset/latency gate, the production build, desktop/mobile browser journeys, serious/critical accessibility checks and production container builds. Separate security gates reject high-severity production dependency advisories, generate a CycloneDX SBOM and scan the filesystem and both images. Tagged releases publish provenance-bearing images, sign their immutable digests with GitHub OIDC and attach GitHub build attestations.
 
 Real-chain validation remains available as an explicit local or deployment-stage exercise through `pnpm test:e2e:real-chain` and `scripts/real-chain-browser-gate.py`. It is useful when a TOS node, indexer or API contract changes, but it is not part of pull-request, main-branch or image-release workflows; those workflows never compile or boot a native node.

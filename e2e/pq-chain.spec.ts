@@ -14,7 +14,7 @@ test("PQ chain exposes stable validator identities and explicit protocol gates",
     await expect(protocol.locator("dd").first()).toHaveText(process.env.TOSCAN_EXPECT_VM);
   }
   await expect(page.getByText("Preview data", { exact: false })).toHaveCount(0);
-  await page.goto("/validators");
+  await page.goto("/validators/sets");
   await expect(page.getByRole("heading", { name: "Current validator set" })).toBeVisible();
   await expect(page.getByText("PQ finality verified by node", { exact: true })).toBeVisible();
   await expect(page.locator(".validator-metrics > div").filter({ hasText: "Observed proof signatures" }).locator("strong")).not.toHaveText("—");
