@@ -6,7 +6,7 @@ import PageHeading from "@/components/PageHeading.vue";
 import LoadState from "@/components/LoadState.vue";
 import { useAsyncData } from "@/composables/useAsyncData";
 import { cellLabel, fetchUptime, sortValidators, STALE_SECONDS, type UptimeSort } from "@/api/uptime";
-const { data, loading, error, refresh } = useAsyncData(fetchUptime, [], { refreshInterval: 60000, retry: false, resetOnLoad: true });
+const { data, loading, error, refresh } = useAsyncData(fetchUptime, [], { refreshInterval: 60000, retry: false });
 const role = ref("all");
 const sort = ref<UptimeSort>("uptime-desc");
 const now = ref(Date.now() / 1000);

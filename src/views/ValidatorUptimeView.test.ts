@@ -30,3 +30,21 @@ it("shows a clear missing-file state and never invents uptime", async () => {
   expect(wrapper.find(".uptime-table tbody").exists()).toBe(false);
   wrapper.unmount();
 });
+
+it("keeps the table mounted, identities expanded and focus during background refresh",async()=>{
+ const wrapper=setup();await flushPromises();
+ // Attach the mounted tree so focus is tracked by the DOM implementation.
+ document.body.append(wrapper.element);
+ const table=wrapper.get(".uptime-table").element;
+ const details=wrapper.get(".uptime-table details").element as HTMLDetailsElement;details.open=true;
+ const cell=wrapper.get(".uptime-cells span").element as HTMLElement;cell.focus();
+ let finish!:(value:Response)=>void;
+ vi.mocked(fetch).mockReturnValueOnce(new Promise(resolve=>{finish=resolve;}) as Promise<Response>);
+ await vi.advanceTimersByTimeAsync(60000);await flushPromises();
+ expect(wrapper.get(".uptime-table").element).toBe(table);
+ expect(document.activeElement).toBe(cell);expect(details.open).toBe(true);
+ finish(new Response(JSON.stringify(fixture)));await flushPromises();
+ expect(wrapper.get(".uptime-table").element).toBe(table);
+ expect(document.activeElement).toBe(cell);expect(details.open).toBe(true);
+ wrapper.unmount();
+});
