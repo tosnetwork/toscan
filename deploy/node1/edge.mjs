@@ -25,7 +25,7 @@ export function edgeHandler(env = process.env) {
       const path = kind === 'rpc' ? url.pathname.slice(8) : url.pathname.slice(16);
       const headers = { 'Content-Type': 'application/json' };
       if (kind === 'rpc' && env.TOS_RPC_API_KEY) headers['X-API-Key'] = env.TOS_RPC_API_KEY;
-      const upstream = await fetch(`${kind === 'rpc' ? 'http://127.0.0.1:8081' : 'http://127.0.0.1:8082'}${path}${url.search}`, { method: req.method, headers, body: req.method === 'POST' ? Buffer.concat(chunks) : undefined, redirect: 'error', signal: AbortSignal.timeout(15000) });
+      const upstream = await fetch(`${kind === 'rpc' ? 'http://127.0.0.1:8081' : 'http://127.0.0.1:18082'}${path}${url.search}`, { method: req.method, headers, body: req.method === 'POST' ? Buffer.concat(chunks) : undefined, redirect: 'error', signal: AbortSignal.timeout(15000) });
       // Bound buffered response memory under the service cgroup as well as concurrency.
       const body = []; let length = 0;
       for await (const part of upstream.body ?? []) { length += part.length; if (length > 8 * 1024 * 1024) throw new Error('oversize'); body.push(Buffer.from(part)); }
@@ -37,5 +37,5 @@ export function edgeHandler(env = process.env) {
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const server = createServer({ requestTimeout: 20000, headersTimeout: 10000, maxHeaderSize: 8192 }, edgeHandler());
   server.maxConnections = 16;
-  server.listen(8083, '127.0.0.1');
+  server.listen(18083, '127.0.0.1');
 }

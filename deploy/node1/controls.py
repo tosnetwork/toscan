@@ -1,10 +1,16 @@
 #!/usr/bin/env python3
-"""Run four local deployment rejection controls; restore sources on every exit."""
+"""Run five local deployment rejection controls; restore sources on every exit."""
 
 import subprocess
 from pathlib import Path
 
 CONTROLS = (
+    (
+        "occupied port",
+        "deploy/node1/check_ports.py",
+        "probe.bind((address, port))",
+        "pass  # port check removed",
+    ),
     (
         "write route",
         "deploy/node1/routes.mjs",

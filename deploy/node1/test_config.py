@@ -33,11 +33,19 @@ class Credentials(unittest.TestCase):
 
             def database(args, **kwargs):
                 calls.append(args)
+                self.assertEqual(args[args.index("-p") + 1], "18080")
                 if "-At" in args:
                     return SimpleNamespace(stdout="f", returncode=0)
                 self.assertTrue(path.exists())
                 self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
                 self.assertIn("DATABASE_URL=postgresql://toscan:", path.read_text())
+                for expected in (
+                    ":18080/toscan",
+                    "QUERY_PORT=18082",
+                    "TOS_SOURCE_EXPLORER=http://127.0.0.1:18081",
+                    "QUERY_DHT_PORT=18084",
+                ):
+                    self.assertIn(expected, path.read_text())
                 self.assertNotIn("private-test-password", str(args))
                 self.assertIn("private-test-password", kwargs["input"])
                 return SimpleNamespace(returncode=0)
@@ -58,6 +66,75 @@ class Credentials(unittest.TestCase):
             self.assertEqual(len(calls), 2)
             self.assertNotIn("private-test-password", output.getvalue())
             self.assertEqual(os.stat(path).st_uid, os.getuid())
+
+
+class PortPreflight(unittest.TestCase):
+    def test_occupied_tcp_and_udp_refuse_with_the_service_and_port(self):
+        import socket
+
+        import check_ports
+
+        for protocol, kind in (("tcp", socket.SOCK_STREAM), ("udp", socket.SOCK_DGRAM)):
+            with socket.socket(socket.AF_INET, kind) as occupied:
+                occupied.bind(("127.0.0.1", 0))
+                port = occupied.getsockname()[1]
+                if protocol == "tcp":
+                    occupied.listen()
+                with self.assertRaisesRegex(
+                    RuntimeError, f"fixture.*{protocol.upper()}.*{port}"
+                ):
+                    check_ports.check_ports([("fixture", protocol, port)])
+
+    def test_all_ports_are_available_after_the_check(self):
+        import socket
+
+        import check_ports
+
+        with socket.socket() as candidate:
+            candidate.bind(("127.0.0.1", 0))
+            port = candidate.getsockname()[1]
+        check_ports.check_ports([("fixture", "tcp", port)])
+        with socket.socket() as released:
+            released.bind(("127.0.0.1", port))
+
+    def test_cli_refusal_is_clear_and_nonzero(self):
+        import check_ports
+
+        output = io.StringIO()
+        with (
+            patch.object(
+                check_ports,
+                "check_ports",
+                side_effect=RuntimeError("edge TCP port 18083 is already bound"),
+            ),
+            contextlib.redirect_stderr(output),
+        ):
+            self.assertEqual(check_ports.main(["all"]), 2)
+        self.assertIn("TOSCAN startup refused: edge TCP port 18083", output.getvalue())
+
+    def test_reserved_range_and_ipv4_only_hosts(self):
+        import errno
+        import socket
+
+        import check_ports
+
+        ports = [port for rows in check_ports.PORTS.values() for _, _, port in rows]
+        self.assertEqual(sorted(ports), list(range(18080, 18086)))
+        self.assertFalse(
+            set(ports) & {8080, 8081, 8083, 9100, 30001, 30002, 30003, 30300, 31001}
+        )
+        original = socket.socket
+        with original() as candidate:
+            candidate.bind(("127.0.0.1", 0))
+            port = candidate.getsockname()[1]
+
+        def ipv4_only(family, kind):
+            if family == socket.AF_INET6:
+                raise OSError(errno.EAFNOSUPPORT, "IPv6 disabled")
+            return original(family, kind)
+
+        with patch.object(check_ports.socket, "socket", side_effect=ipv4_only):
+            check_ports.check_ports([("fixture", "tcp", port)])
 
 
 if __name__ == "__main__":

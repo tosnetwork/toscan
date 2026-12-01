@@ -27,6 +27,27 @@ Expect UID 0, about 77 GiB free initially and only loopback access to the node's
 existing read-only RPC on 8081. No new inbound firewall rule is required; keep
 existing SSH and node ports unchanged. No database or API listens publicly.
 
+Reserve **18080–18085** for this explorer deployment:
+
+| Listener | Protocol / loopback port |
+| --- | --- |
+| PostgreSQL | TCP 18080 |
+| Explorer-only source | TCP 18081 |
+| Query | TCP 18082 |
+| Read gateway / tunnel ingress | TCP 18083 |
+| Native DHT client | UDP 18084 (outbound client/replies) |
+| Tunnel metrics | TCP 18085 |
+
+These do not overlap tos-ops `testnet/OPERATOR.md` and `network/profile.json`:
+TOS uses 8080, 8081, 8083, 9100, 30001–30003, 30300 and QUIC 31001.
+Only the upstream **TOS** RPC connection remains on 8081. The port preflight
+below must succeed before installing/starting any explorer units. Each unit
+also runs its own `ExecStartPre` check, including PostgreSQL and tunnel metrics;
+an occupied TCP or UDP port produces `TOSCAN startup refused` with the service
+and port. Inspect the listener; never stop a TOS service to free a port.
+Probes release their sockets before startup: an intervening bind race still
+fails at the service's real bind, never silently shares a listener.
+
 | Component | MemoryHigh / MemoryMax | CPUQuota |
 | --- | --- | --- |
 | PostgreSQL | 1280 / 1536 MiB | 60% |
@@ -138,6 +159,7 @@ install -m 0644 <APPROVED_PUBLIC_GLOBAL_CONFIG> /opt/toscan/network/global.confi
 Render only explorer units. This does not start anything:
 
 ```bash
+python3 "$APP/deploy/node1/check_ports.py" all
 python3 "$APP/deploy/node1/render.py" /srv/toscan-units --release "$APP"
 install -m 0644 /srv/toscan-units/toscan*.service /srv/toscan-units/toscan.slice /etc/systemd/system/
 install -d -m 0755 /etc/systemd/system/postgresql@16-main.service.d
@@ -146,11 +168,11 @@ install -m 0644 /srv/toscan-units/postgresql.conf /etc/postgresql/16/main/conf.d
 install -m 0640 -o postgres -g postgres /srv/toscan-units/pg_hba.conf /etc/postgresql/16/main/pg_hba.conf
 systemctl daemon-reload
 systemctl restart postgresql@16-main.service
-runuser -u postgres -- psql -Atc 'SHOW listen_addresses;'
+runuser -u postgres -- psql -p 18080 -Atc 'SHOW listen_addresses;'
 python3 "$APP/deploy/node1/bootstrap-db.py"
 ```
 
-Expect `127.0.0.1` and a success message with **no password**. A random 256-bit
+Expect `127.0.0.1` (with PostgreSQL on 18080) and a success message with **no password**. A random 256-bit
 password is saved and fsynced to `/etc/toscan/query.env` (root:root 0600) **before**
 role creation; the environment is loaded by systemd before changing identity.
 Never cat it or source it with shell tracing. On interrupted setup the file is
@@ -175,7 +197,7 @@ Create `/var/lib/toscan-source/explorer.json` (toscan-source, 0600):
 {
   "nodes": {}, "wallets": {}, "pools": {}, "bindings": {},
   "chain_rpc": {"urls": ["http://127.0.0.1:8081/"], "api_key": "<READ_ONLY_NODE_KEY_OR_NULL>"},
-  "http": {"bind": "127.0.0.1:8080", "enable_swagger": false},
+  "http": {"bind": "127.0.0.1:18081", "enable_swagger": false},
   "indexer_enabled": true, "indexer_retention_blocks": 345600,
   "tick_interval": 10, "elections": null, "voting": null,
   "master_wallet": null, "log": null
@@ -198,8 +220,8 @@ frontend deployment is required.
    deliver it privately as `/etc/toscan/tunnel-token` (root:root 0600). Do **not**
    execute the console's token-bearing install command or paste it in a terminal.
 2. Add one published application route: `<ORIGIN_HOST>` → HTTP
-   `localhost:8083`. This is the read gateway, **not** the node's 8081, source's
-   8080, query's 8082 or PostgreSQL. Leave other routes absent.
+   `localhost:18083`. This is the read gateway, **not** the node's 8081, source's
+   18081, query's 18082 or PostgreSQL. Leave other routes absent.
 3. Access controls → Applications: protect the **entire** `<ORIGIN_HOST>` as a
    self-hosted application. Create a **Service Auth** policy including only a new
    service token `toscan-worker`. No bypass or public Allow policy. Copy client
@@ -239,9 +261,9 @@ stat -c '%U %a' /etc/toscan/query.env /etc/toscan/edge.env /etc/toscan/tunnel-to
 systemd-analyze verify /srv/toscan-units/toscan*.service /srv/toscan-units/toscan.slice
 systemctl enable --now toscan-source.service toscan-query.service toscan-edge.service toscan-tunnel.service
 systemctl is-active toscan-source toscan-query toscan-edge toscan-tunnel
-curl --fail http://localhost:8080/explorer/staking
-curl --fail http://localhost:8082/healthz
-curl --fail http://localhost:8082/readyz
+curl --fail http://localhost:18081/explorer/staking
+curl --fail http://localhost:18082/healthz
+curl --fail http://localhost:18082/readyz
 ss -lntp
 systemd-cgtop --iterations=3
 ```
@@ -366,7 +388,7 @@ Before upgrades, back up the explorer only to a separately provisioned backup
 volume, not another file on a nearly full root filesystem:
 
 ```bash
-runuser -u postgres -- pg_dump -Fc toscan > <BACKUP_VOLUME>/toscan.dump
+runuser -u postgres -- pg_dump -p 18080 -Fc toscan > <BACKUP_VOLUME>/toscan.dump
 systemctl stop toscan-source
 cp -a /var/lib/toscan-source <BACKUP_VOLUME>/toscan-source
 systemctl start toscan-source
@@ -400,7 +422,7 @@ Local tests cover shared allow-list routing, missing-file 404, schema/size refus
 atomic public replacement, credential stripping, redirect refusal and unit
 rendering. Run `pnpm check` and the PostgreSQL integration/recovery gates on a
 private test DB. Also run `python3 -m unittest discover -s deploy/node1` and
-`python3 deploy/node1/controls.py` (four assertion-failing rejection controls).
+`python3 deploy/node1/controls.py` (five assertion-failing rejection controls).
 `systemd-analyze verify` checks rendered units with executable
 stubs when installation paths are absent; it is not an installation test. Host
 resource demand, actual console provisioning, tunnel connectivity and source

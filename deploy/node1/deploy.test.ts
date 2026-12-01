@@ -74,6 +74,16 @@ describe('native deployment boundaries', () => {
     execFileSync('python3',['deploy/node1/render.py',out]);
     const query=await readFile(join(out,'toscan-query.service'),'utf8');
     expect(query).toContain('MemoryMax=1G');
+    for (const name of ['query', 'source', 'edge', 'tunnel']) {
+      expect(await readFile(join(out, `toscan-${name}.service`), 'utf8')).toContain(`ExecStartPre=/usr/bin/python3 /opt/toscan/releases/60cd8be8c6f40201e70c3a457e3ebb035810dfbf/deploy/node1/check_ports.py ${name}`);
+    }
+    expect(await readFile(join(out, 'postgresql-16-main.conf'), 'utf8')).toContain('check_ports.py database');
+    expect(await readFile(join(out, 'toscan-tunnel.service'), 'utf8')).toContain('--metrics 127.0.0.1:18085');
+    const edge = await readFile('deploy/node1/edge.mjs', 'utf8');
+    expect(edge).toContain("server.listen(18083, '127.0.0.1')");
+    expect(edge).toContain('http://127.0.0.1:18082');
+    expect(edge).toContain('http://127.0.0.1:8081');
+    expect(await readFile(join(out,'postgresql.conf'),'utf8')).toContain('port = 18080');
     expect(query).toContain('ProtectSystem=strict');
     expect(query).toContain('User=toscan');
     expect(query).not.toContain('tos-testnet-validator');

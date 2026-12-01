@@ -18,7 +18,7 @@ def main() -> None:
     # Check names before creating secrets. Never adopt an unrelated database/role.
     query = "SELECT EXISTS(SELECT FROM pg_roles WHERE rolname='toscan') OR EXISTS(SELECT FROM pg_database WHERE datname='toscan');"
     result = subprocess.run(
-        ["runuser", "-u", "postgres", "--", "psql", "-At", "-c", query],
+        ["runuser", "-u", "postgres", "--", "psql", "-p", "18080", "-At", "-c", query],
         check=True,
         capture_output=True,
         text=True,
@@ -27,12 +27,12 @@ def main() -> None:
         raise SystemExit("database or role exists: inspect before continuing")
     password = secrets.token_hex(32)
     env = (
-        f"DATABASE_URL=postgresql://toscan:{password}@127.0.0.1:5432/toscan\n"
+        f"DATABASE_URL=postgresql://toscan:{password}@127.0.0.1:18080/toscan\n"
         + """NODE_OPTIONS=--max-old-space-size=384
 QUERY_HOST=127.0.0.1
-QUERY_PORT=8082
+QUERY_PORT=18082
 TOS_RPC_UPSTREAM=http://127.0.0.1:8081
-TOS_SOURCE_EXPLORER=http://127.0.0.1:8080
+TOS_SOURCE_EXPLORER=http://127.0.0.1:18081
 QUERY_DB_POOL_SIZE=5
 QUERY_PROJECT_BATCH=2
 QUERY_POLL_MS=2000
@@ -44,6 +44,7 @@ QUERY_READY_MAX_STALE_SECONDS=90
 QUERY_GLOBAL_CONFIG=/opt/toscan/network/global.config.json
 QUERY_LITE_CLIENT=/opt/toscan/tools/lite-client
 QUERY_DHT_RESOLVE=/opt/toscan/tools/dht-resolve
+QUERY_DHT_PORT=18084
 QUERY_GEO_CITY_DATABASE=/var/lib/toscan-geo/city.mmdb
 QUERY_GEO_ASN_DATABASE=/var/lib/toscan-geo/asn.mmdb
 """
@@ -61,7 +62,17 @@ QUERY_GEO_ASN_DATABASE=/var/lib/toscan-geo/asn.mmdb
         os.close(directory)
     sql = f"SET log_statement = 'none'; SET log_min_error_statement = 'panic'; CREATE ROLE toscan LOGIN PASSWORD '{password}'; CREATE DATABASE toscan OWNER toscan; REVOKE ALL ON DATABASE toscan FROM PUBLIC;\n"
     result = subprocess.run(
-        ["runuser", "-u", "postgres", "--", "psql", "-v", "ON_ERROR_STOP=1"],
+        [
+            "runuser",
+            "-u",
+            "postgres",
+            "--",
+            "psql",
+            "-p",
+            "18080",
+            "-v",
+            "ON_ERROR_STOP=1",
+        ],
         check=False,
         input=sql,
         capture_output=True,
