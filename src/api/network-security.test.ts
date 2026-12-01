@@ -37,7 +37,7 @@ describe("pinned native protocol evidence", () => {
     for (const config of retired) expect(() => decodedConfig(config, config.param, masterBlock(config.observation.block_id))).toThrow();
   });
   it("keeps the main card on the legacy classification path outside PQ capacity", async () => {
-    call.mockImplementation(async (method) => method === "getAccountCapability" ? { account_model: "advanced.wallet.quantum_self_pay" } : {});
+    call.mockImplementation(async (method) => method === "getAccountCapability" ? { account_model: "advanced.wallet.quantum_self_pay" } : method === "getAccountTokens" ? { tokens: [] } : {});
     const address = "0:" + "11".repeat(32);
     expect((await getAccount(address)).capability?.account_model).toBe("advanced.wallet.quantum_self_pay");
     expect(call).toHaveBeenCalledWith("getAccountCapability", { address });

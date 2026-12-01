@@ -1,3 +1,6 @@
+import Ajv2020 from "ajv/dist/2020.js";
+import standaloneCode from "ajv/dist/standalone/index.js";
+import uptimeSchema from "./src/data/uptime/validators-uptime.v1.schema.json";
 import { fileURLToPath, URL } from "node:url";
 import vue from "@vitejs/plugin-vue";
 import { defineConfig, loadEnv } from "vite";
@@ -8,6 +11,15 @@ export default defineConfig(({ mode }) => {
   const publicRoutes = ["/", "/blocks", "/transactions", "/assets", "/assets/activity", "/contracts/verified", "/agents", "/tasks", "/services", "/disputes", "/economy", "/validators", "/staking", "/governance", "/analytics", "/network", "/api-docs"];
   return {
     plugins: [vue(), {
+      name: "uptime-schema",
+      resolveId(id) { return id === "virtual:uptime-schema" ? "\0uptime-schema" : null; },
+      load(id) {
+        if (id !== "\0uptime-schema") return null;
+        // Compile at build time: the deployed CSP forbids runtime code generation.
+        const ajv = new Ajv2020({ code: { source: true, esm: true } });
+        return standaloneCode(ajv, ajv.compile(uptimeSchema));
+      },
+    }, {
       name: "toscan-public-sitemap",
       transformIndexHtml(html) {
         return html.replaceAll("http://localhost:4173", publicOrigin);

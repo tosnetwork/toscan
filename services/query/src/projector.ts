@@ -1,3 +1,8 @@
+import { Cell } from "@ton/core";
+import { locate, type GeoLookup, type NetworkObserver } from "./validatorGeo.js";
+import { allocation, reconcileRewards } from "./validatorRewards.js";
+import { collectEconomics, readElectorAt } from "./validatorEconomics.js";
+import { statistics, normalizedId, memberId } from "./validatorStatistics.js";
 import { NodeTokenResponseError } from "./nodeTokens.js";
 import { setTimeout as delay } from "node:timers/promises";
 import { ProjectionDb } from "./db.js";
@@ -5,7 +10,7 @@ import { Metrics } from "./metrics.js";
 import { pqSignatures } from "./pq.js";
 import type { PqSignatures } from "./pq.js";
 import { TosRpc, TosRpcError } from "./rpc.js";
-import type { ContractListResponse, DnsDomainHistoryResponse, ExplorerAsset, ExplorerContract, ExplorerStakingResponse, GovernanceSnapshot, TokenData, ValidatorSetSnapshot, ValidatorSetConfig } from "./types.js";
+import type { ContractListResponse, DnsDomainHistoryResponse, ExplorerAsset, ExplorerContract, ExplorerStakingResponse, GovernanceSnapshot, TokenData, BlockId, ValidatorSetSnapshot, ValidatorSetConfig } from "./types.js";
 
 export function unavailablePqSignatures(error: unknown): { signatures: []; signatures_available: false; signature_unavailable_reason: string } {
   if (error instanceof TosRpcError && error.errorInfo) throw error;
@@ -24,6 +29,8 @@ export const CONTRACT_KINDS = [
 
 interface ProjectorOptions {
   sourceUrl: string;
+  geo?: GeoLookup;
+  networkObserver?: NetworkObserver;
   batchSize: number;
   pollMs: number;
   contractSyncMs: number;
@@ -32,6 +39,10 @@ interface ProjectorOptions {
 
 export class Projector {
   private lastContractSync = 0;
+  private pendingStatistics?: {snapshot:ValidatorSetSnapshot;target:BlockId;config:{validator_set?:ValidatorSetConfig;config?:{bytes:string}}};
+  private statisticsBusy=false;
+  private networkCursor = 0;
+  private networkLocations = new Map<string,import("./validatorGeo.js").GeoRecord>();
 
   constructor(
     private readonly db: ProjectionDb,
@@ -175,7 +186,7 @@ export class Projector {
   private async syncValidators(headSeqno: number): Promise<void> {
     const target = await this.rpc.blockId(-1, "-9223372036854775808", headSeqno);
     const [config, nextConfig, proof] = await Promise.all([
-      this.rpc.call<{ validator_set?: ValidatorSetConfig }>("getConfigParam", { param: 34, seqno: headSeqno }),
+      this.rpc.call<{ validator_set?: ValidatorSetConfig; config?: {bytes:string} }>("getConfigParam", { param: 34, seqno: headSeqno }),
       this.rpc.call<{ validator_set?: ValidatorSetConfig }>("getConfigParam", { param: 36, seqno: headSeqno })
         .catch((error: unknown) => {
           if (error instanceof Error && error.message === "getConfigParam failed (500): config param 36 not found") return null;
@@ -188,7 +199,7 @@ export class Projector {
     ]);
     let evidence: PqSignatures | undefined;
     if ("@type" in proof && proof["@type"] === "blocks.blockSignatures.simplexPq") evidence = pqSignatures(proof, target);
-    await this.db.recordValidatorSet({
+    const snapshot: ValidatorSetSnapshot = {
       observed_mc_seqno: headSeqno,
       observed_at: Math.floor(Date.now() / 1000),
       validator_set: config.validator_set ?? null,
@@ -199,7 +210,103 @@ export class Projector {
       ...(evidence ? { signature_evidence: { id: evidence.id, session_id: evidence.session_id, slot: evidence.slot, verification: evidence.verification, signature_context: evidence.signature_context, signer_ids: evidence.signatures.map((signature) => signature.validator_id) } } : {}),
       signatures_available: proof.signatures_available ?? true,
       signature_unavailable_reason: proof.signature_unavailable_reason,
-    });
+    };
+    await this.db.recordValidatorSet(snapshot);
+    // Latest-wins, one pending snapshot. Optional network work never runs under
+    // the core projection lease or holds up the next transaction batch.
+    if(snapshot.validator_set)this.pendingStatistics={snapshot,target,config};
+  }
+
+  async runOptionalOnce():Promise<void>{
+    if(this.statisticsBusy || !this.pendingStatistics)return;
+    const job=this.pendingStatistics;this.pendingStatistics=undefined;this.statisticsBusy=true;
+    try{await this.syncStatistics(job.snapshot,job.target,job.config);}
+    catch{console.warn("Optional validator statistics unavailable");}
+    finally{this.statisticsBusy=false;}
+  }
+
+  async runOptional(signal:AbortSignal):Promise<void>{
+    while(!signal.aborted){
+      await this.runOptionalOnce();
+      await delay(1000,undefined,{signal}).catch(()=>undefined);
+    }
+  }
+
+  private async syncStatistics(snapshot:ValidatorSetSnapshot,target:BlockId,config:{validator_set?:ValidatorSetConfig;config?:{bytes:string}}):Promise<void>{
+    const headSeqno=snapshot.observed_mc_seqno;
+    if (snapshot.validator_set) {
+     try {
+      let economics = null, economicsError: string | null = null;
+      try { economics = await collectEconomics(this.rpc, target); }
+      catch (error) { economicsError = error instanceof TosRpcError ? "RPC unavailable at the named checkpoint" : "Elector/config evidence rejected at the named checkpoint"; }
+      const setHash=config.config?.bytes ? Cell.fromBoc(Buffer.from(config.config.bytes,"base64"))[0]!.hash().toString("hex") : economics?.current_set_hash;
+      const raw = await this.db.productionCounts(snapshot.validator_set.utime_since, Math.max(snapshot.validator_set.utime_until,snapshot.observed_at+1),setHash,headSeqno);
+      const counts = { total: 0, attributed: 0, members: {} as Record<string, number>,set_bound:true,software:{} as Record<string,{version:number;capabilities:string;blocks:number}[]> };
+      const versions = new Map<string, number>();
+      for (const row of raw) {
+        counts.total += row.count;
+        if (row.software_version !== null) versions.set(String(row.software_version), (versions.get(String(row.software_version)) ?? 0) + row.count);
+        const member = row.creator_id ? snapshot.validator_set.validators.find((m) => memberId(m) === row.creator_id) : undefined;
+        if (member) { const id = memberId(member); counts.attributed += row.count; counts.members[id] = (counts.members[id] ?? 0) + row.count;
+          if(row.software_version!==null && row.software_capabilities!==null)(counts.software[id]??=[]).push({version:row.software_version,capabilities:row.software_capabilities,blocks:row.count});
+        }
+      }
+      const info = await this.rpc.masterchainInfo();
+      const header = await this.rpc.call<{global_id?: number;gen_utime?: number}>("getBlockHeader", {workchain:-1,shard:target.shard,seqno:headSeqno});
+      const finalAnchor = await this.rpc.blockId(target.workchain,target.shard,target.seqno);
+      if (finalAnchor.root_hash !== target.root_hash || finalAnchor.file_hash !== target.file_hash) throw new Error("Validator statistics checkpoint changed");
+      let rewards: import("./validatorRewards.js").RewardRecord[] | undefined;
+      let rewardsError: string | null = null;
+      if(economics){
+        let previous:import("./validatorRewards.js").RewardState|null=null;
+        try {
+          previous=await this.db.validatorRewardState();
+          const state=await reconcileRewards(previous,economics.elector,headSeqno,seqno=>readElectorAt(this.rpc,seqno));
+          const rewardAnchor=await this.rpc.blockId(target.workchain,target.shard,target.seqno);
+          if(rewardAnchor.root_hash!==target.root_hash||rewardAnchor.file_hash!==target.file_hash)throw new Error("Reward checkpoint changed");
+          await this.db.recordValidatorRewardState(state);rewards=state.records;
+        }catch{rewards=previous?[...previous.records.filter(r=>!economics.elector.past.some(p=>p.election_id===r.election_id)),...economics.elector.past.flatMap(allocation)]:undefined;rewardsError="Historical Elector state unavailable; unfreeze evidence not advanced";}
+      }
+      const data = statistics(snapshot, economics, counts, snapshot.observed_at,rewards);
+      const currentMembers=snapshot.validator_set.validators;
+      const selected=new Set(Array.from({length:Math.min(4,currentMembers.length)},(_,i)=>memberId(currentMembers[(this.networkCursor+i)%currentMembers.length]!)));
+      this.networkCursor=currentMembers.length ? (this.networkCursor+selected.size)%currentMembers.length : 0;
+      const currentIds=new Set(currentMembers.map(memberId));
+      for(const [id,location] of this.networkLocations)if(!currentIds.has(id)||location.expires_at<=Math.floor(Date.now()/1000))this.networkLocations.delete(id);
+      const located = await Promise.all(data.validators.map(async (row) => {
+        const member = snapshot.validator_set!.validators.find((m) => memberId(m) === row.validator_id);
+        try {
+          let location=this.networkLocations.get(row.validator_id)??null;
+          if(location&&(!member || location.adnl_id!==normalizedId(member.adnl_address))){location=null;this.networkLocations.delete(row.validator_id);}
+          if(member && selected.has(row.validator_id) && this.options.networkObserver){
+            location=await locate(normalizedId(member.adnl_address),this.options.networkObserver,this.options.geo);
+            if(location)this.networkLocations.set(row.validator_id,location);else this.networkLocations.delete(row.validator_id);
+          }
+          return {...row,location,location_error:null};
+        } catch {
+          // An invalid peer observation cannot stop unrelated chain indexing.
+          this.networkLocations.delete(row.validator_id);
+          return {...row,location:null,location_error:"network-observation-unavailable"};
+        }
+      }));
+      const publicationAnchor=await this.rpc.blockId(target.workchain,target.shard,target.seqno);
+      if(publicationAnchor.root_hash!==target.root_hash||publicationAnchor.file_hash!==target.file_hash)throw new Error("Statistics publication checkpoint changed");
+      // Earlier peers/cache entries can expire while the rest of the batch resolves.
+      for(const row of located)if(row.location && row.location.expires_at<=Math.floor(Date.now()/1000)){
+        row.location=null;this.networkLocations.delete(row.validator_id);
+      }
+      await this.db.recordValidatorStatistics({...data, validators:located, rewards_error:rewardsError, economics_error: economicsError,
+        block_time: Number.isSafeInteger(header.gen_utime) ? header.gen_utime : null, checkpoint: target, network: info.init && Number.isSafeInteger(header.global_id) ? {global_id:header.global_id,zero_state:info.init} : null,
+        indexed_mc_seqno: this.metrics.indexed,
+        block_protocol_versions: [...versions].map(([version, blocks]) => ({version,blocks})),
+      });
+     } catch {
+      // Optional enrichment cannot starve governance/assets or relabel old data
+      // as fresh. The public reader still enforces the last snapshot's age.
+      console.warn("Validator statistics unavailable; retaining the last published checkpoint");
+     }
+    }
+
   }
 
   private async syncGovernance(headSeqno: number): Promise<void> {

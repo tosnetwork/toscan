@@ -30,6 +30,12 @@ services:
       QUERY_READY_MAX_LAG: ${QUERY_READY_MAX_LAG:-2}
       QUERY_READY_MAX_STALE_SECONDS: ${QUERY_READY_MAX_STALE_SECONDS:-30}
       QUERY_ASSET_SCAN_BATCH: ${QUERY_ASSET_SCAN_BATCH:-16}
+      QUERY_GLOBAL_CONFIG: ${QUERY_GLOBAL_CONFIG:-}
+      QUERY_LITE_CLIENT: ${QUERY_LITE_CLIENT:-lite-client}
+      QUERY_DHT_RESOLVE: ${QUERY_DHT_RESOLVE:-dht-resolve}
+      QUERY_DHT_PORT: ${QUERY_DHT_PORT:-2380}
+      QUERY_GEO_CITY_DATABASE: ${QUERY_GEO_CITY_DATABASE:-}
+      QUERY_GEO_ASN_DATABASE: ${QUERY_GEO_ASN_DATABASE:-}
     extra_hosts:
       - "host.docker.internal:host-gateway"
     depends_on:
@@ -45,6 +51,7 @@ services:
       args:
         VITE_TOS_NETWORK: ${VITE_TOS_NETWORK:-mainnet}
         VITE_PUBLIC_ORIGIN: ${VITE_PUBLIC_ORIGIN:-http://localhost:4173}
+        VITE_VALIDATORS_UPTIME_URL: ${VITE_VALIDATORS_UPTIME_URL:-/data/validators-uptime.v1.json}
     image: toscan:local
     ports:
       - "4173:8080"

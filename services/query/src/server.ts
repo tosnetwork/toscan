@@ -197,7 +197,8 @@ const DNS_CURRENT_SELECT = `SELECT d.*,
    d.renewal_deadline IS NOT NULL AND extract(epoch FROM now())::bigint<=d.renewal_deadline) safe_current
   FROM explorer_dns_domains d`;
 
-const BLOCK_SELECT = `SELECT b.*,
+const BLOCK_SELECT = `SELECT b.workchain,b.shard,b.seqno,b.root_hash,b.file_hash,b.gen_utime,b.observed_mc_seqno,b.indexed_at,
+  b.creator_id,b.production_set_hash,b.software_version,b.software_capabilities,b.attribution_status,
   (SELECT count(*) FROM explorer_transactions t
    WHERE t.workchain=b.workchain AND t.shard=b.shard AND t.seqno=b.seqno) AS tx_count
   FROM explorer_blocks b`;
@@ -516,6 +517,12 @@ export function buildServer(
   type SignatureSummary = { observed_mc_seqno: number; signature_count: number | null; signatures_available: boolean };
   let signatureSummaryCache: { until: number; value: SignatureSummary | null } | undefined;
   let signatureSummaryRead: Promise<SignatureSummary | null> | undefined;
+  app.get("/explorer/validators/statistics", async (_request, reply) => {
+    const rows = await db.pool.query("SELECT data FROM explorer_validator_statistics ORDER BY term_since DESC LIMIT 64");
+    if (!rows.rows.length) return reply.code(503).send({ok:false,error:{message:"validator statistics not yet projected"}});
+    return {ok:true,result:rows.rows[0].data,history:rows.rows.map((row) => ({term:row.data.term,observed_at:row.data.observed_at,observed_mc_seqno:row.data.observed_mc_seqno,elected_count:row.data.elected_count,total_stake:row.data.total_stake,total_weight:row.data.total_weight,block_protocol_versions:row.data.block_protocol_versions}))};
+  });
+
   app.get("/explorer/validators/signature-summary", async (_request, reply) => {
     if (!signatureSummaryCache || signatureSummaryCache.until <= Date.now()) {
       signatureSummaryRead ??= db.pool.query<SignatureSummary>(

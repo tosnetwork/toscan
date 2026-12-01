@@ -153,7 +153,7 @@ async function moveSetFocus(kind: "current" | "next"): Promise<void> {
           </div>
         </section>
 
-        <p class="surface evidence-note"><strong>Evidence boundary.</strong> Membership, ADNL identity, round timing and voting weight come from proof-extracted configuration parameters #34 and #36. Stake and APY are network-level Elector evidence; they are never assigned to an individual validator without an attributable on-chain ledger. Country, software version, operator wallet, uptime and individual rewards are deliberately omitted until the chain or a separately identified telemetry source can prove them.</p>
+        <p class="surface evidence-note"><strong>Evidence boundary.</strong> Membership, ADNL identity, round timing and voting weight come from proof-extracted configuration parameters #34 and #36. Stake and APY are network-level Elector evidence; they are never assigned to an individual validator without an attributable on-chain ledger. Country, software version, operator wallet, individual rewards are deliberately omitted until attributable evidence can prove them. Coordinator-published availability is shown separately on the uptime page.</p>
       </template>
     </LoadState>
   </div>

@@ -1,3 +1,6 @@
+import { Cell } from "@ton/core";
+import { decodeBlockObservation, emptyAttribution, InvalidAttributionEvidence, type AttributionResult, type BlockReader } from "./blockObservation.js";
+import { memberId } from "./validatorStatistics.js";
 import { decodeNodeTokenData, decodeNodeTokenPositions } from "./nodeTokens.js";
 import { boundedText } from "./response.js";
 import type {
@@ -30,6 +33,7 @@ export interface RpcOptions {
   baseUrl: string;
   apiKey?: string;
   timeoutMs?: number;
+  blockReader?: BlockReader;
   requestsPerSecond?: number;
 }
 
@@ -154,9 +158,19 @@ export class TosRpc {
     }
 
     id ??= await this.blockId(workchain, shard, seqno);
-    if (genUtime === 0) {
-      const header = await this.call<BlockHeader>("getBlockHeader", { workchain, shard, seqno });
-      genUtime = header.gen_utime;
+    const header = await this.call<BlockHeader>("getBlockHeader", { workchain, shard, seqno });
+    genUtime = header.gen_utime;
+    if (!Number.isSafeInteger(genUtime) || genUtime < 0) throw new Error("Invalid block timestamp");
+    if (header.id && (header.id.root_hash !== id.root_hash || header.id.file_hash !== id.file_hash)) throw new Error("Block header identity differs");
+    // Header extras are optional too: malformed enrichment cannot reject RPC transactions.
+    const creator = header.created_by, software = header.gen_software;
+    const invalid = (creator !== undefined && (typeof creator!=="string" || !/^[0-9a-f]{64}$/.test(creator)))
+      || (software!=null && (typeof software!=="object" || !Number.isSafeInteger(software.version) || software.version < 0 || typeof software.capabilities!=="string" || !/^[0-9]+$/.test(software.capabilities)));
+    const attribution = emptyAttribution(invalid ? "invalid" : "unavailable");
+    if (!invalid && header.id) {
+      attribution.creator_id = creator && !/^0{64}$/.test(creator) ? creator : null;
+      attribution.software_version = software?.version ?? null;
+      attribution.software_capabilities = software?.capabilities ?? null;
     }
     return {
       workchain,
@@ -165,9 +179,44 @@ export class TosRpc {
       root_hash: id.root_hash,
       file_hash: id.file_hash,
       gen_utime: genUtime,
+      ...attribution,
       observed_mc_seqno: observedMcSeqno,
       transactions,
     };
+  }
+
+  get attributionEnabled(): boolean { return !!this.options.blockReader; }
+
+  /** Only the background worker calls this. Core indexing never waits on it. */
+  async attributeBlock(id: BlockId & {gen_utime?:number}): Promise<AttributionResult> {
+    if (!this.options.blockReader) return emptyAttribution();
+    let bytes: Buffer;
+    try { bytes = await this.options.blockReader(id); }
+    catch (error) { return emptyAttribution(error instanceof InvalidAttributionEvidence ? "invalid" : "unavailable"); }
+    let observation: ReturnType<typeof decodeBlockObservation>;
+    try {
+      observation=decodeBlockObservation(bytes,id);
+      if(id.gen_utime!==undefined && id.gen_utime!==observation.gen_utime) return emptyAttribution("invalid");
+    } catch { return emptyAttribution("invalid"); }
+    let setHash: string | null = null;
+    if(id.workchain===-1){
+      let previous:BlockId,after:BlockId,canonical:BlockId;
+      let config:{config?:{bytes?:string};validator_set?:import("./types.js").ValidatorSetConfig};
+      try {
+        previous=await this.blockId(-1,id.shard,id.seqno-1);
+        config=await this.call("getConfigParam",{param:34,seqno:id.seqno-1});
+        after=await this.blockId(-1,id.shard,id.seqno-1);
+        canonical=await this.blockId(id.workchain,id.shard,id.seqno);
+      } catch { return emptyAttribution(); }
+      if(previous.root_hash!==after.root_hash || previous.file_hash!==after.file_hash || canonical.root_hash!==id.root_hash || canonical.file_hash!==id.file_hash) return emptyAttribution("invalid");
+      if(!config.config?.bytes || !config.validator_set?.validators.length) return emptyAttribution();
+      try {
+        const roots=Cell.fromBoc(Buffer.from(config.config.bytes,"base64"));
+        if(roots.length!==1 || (observation.creator_id && !config.validator_set.validators.some(m=>memberId(m)===observation.creator_id))) return emptyAttribution("invalid");
+        setHash=roots[0]!.hash().toString("hex");
+      } catch { return emptyAttribution("invalid"); }
+    }
+    return {attribution_status:"available",creator_id:observation.creator_id,production_set_hash:setHash,software_version:observation.software?.version??null,software_capabilities:observation.software?.capabilities??null};
   }
 
   async masterchainBundle(masterShard: string, seqno: number): Promise<MasterchainBundle> {

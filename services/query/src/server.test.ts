@@ -105,3 +105,19 @@ describe("compact signature summaries", () => {
     await app.close();
   });
 });
+
+describe("bounded validator statistics read model",()=>{
+  it("returns 503 before projection and strips repeated validator payloads from history",async()=>{
+    let rows: {data:Record<string,unknown>}[]=[];
+    const db={pool:{query:async(sql:string)=>{expect(sql).toContain("LIMIT 64");return {rows};}}} as unknown as ProjectionDb;
+    const app=buildServer(db,new Metrics());
+    expect((await app.inject("/explorer/validators/statistics")).statusCode).toBe(503);
+    rows=[{data:{term:{since:100,until:200},observed_at:150,elected_count:21,total_weight:"210",total_stake:"1000",validators:[{validator_id:"public"}],block_protocol_versions:[]}}];
+    const result=(await app.inject("/explorer/validators/statistics")).json();
+    expect(result.result.validators).toHaveLength(1);
+    expect(result.history).toHaveLength(1);
+    expect(result.history[0]).not.toHaveProperty("validators");
+    expect(result.history[0].elected_count).toBe(21);
+    await app.close();
+  });
+});
