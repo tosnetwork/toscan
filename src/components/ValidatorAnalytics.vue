@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, toRef, ref } from "vue";
-import { fetchValidatorStatistics } from "@/api/validatorStatistics";
+import { fetchValidatorStatistics, verifyStatistics } from "@/api/validatorStatistics";
 import type { UptimeData } from "@/api/uptime";
 import { useAsyncData } from "@/composables/useAsyncData";
 import { composite, percent, weightedGroups } from "../../services/query/src/validatorStatistics";
@@ -8,7 +8,14 @@ import { formatTos } from "@/utils/format";
 import TrendChart from "./TrendChart.vue";
 const props=defineProps<{tally:UptimeData|null}>();
 const {data,error,refresh}=useAsyncData(()=>fetchValidatorStatistics(props.tally),[toRef(props,"tally")],{refreshInterval:30000,retry:false});
-const stats=computed(()=>data.value?.result);
+// A response accepted before the tally arrived must be checked again before
+// either chain figures or coordinator-derived scores can use the cached value.
+const checked=computed(()=>{
+ if(error.value || !data.value)return {data:null,error:error.value};
+ try{return {data:verifyStatistics(data.value,props.tally),error:null};}
+ catch(reason){return {data:null,error:reason instanceof Error?reason.message:"Chain statistics verification failed."};}
+});
+const stats=computed(()=>checked.value.data?.result);
 const roleFilter=ref("all");
 const metricSort=ref("weight");
 const rows=computed(()=>stats.value?.validators.map(v=>{
@@ -33,7 +40,7 @@ const delinquent=computed(()=>{
  return {count,weight:weight.toString(),unknown};
 });
 const currentTerm=computed(()=>props.tally?.terms.find(t=>t.since===stats.value?.term.since));
-const timeSeries=computed(()=>[...(data.value?.history??[])].sort((a,b)=>a.term.since-b.term.since));
+const timeSeries=computed(()=>[...(checked.value.data?.history??[])].sort((a,b)=>a.term.since-b.term.since));
 const country=computed(()=>weightedGroups((stats.value?.validators??[]).filter(v=>v.elected).map(v=>({weight:v.weight,group:v.location?.country??null}))));
 const asn=computed(()=>weightedGroups((stats.value?.validators??[]).filter(v=>v.elected).map(v=>({weight:v.weight,group:v.location?.asn?String(v.location.asn):null}))));
 const versions=computed(()=>weightedGroups((stats.value?.validators??[]).filter(v=>v.elected).map(v=>({weight:v.weight,group:v.protocol_reports.length ? v.protocol_reports.map(p=>`v${p.version}/${p.capabilities}`).join(", ") : null}))));
@@ -44,7 +51,7 @@ function ratio(v:number|null|undefined){return v==null?"Unavailable":`${v.toFixe
 <template>
   <section class="surface page-surface analytics-panel" aria-label="Chain validator statistics">
     <header class="section-heading"><div><h2>Chain statistics</h2><p>Each figure identifies chain, coordinator or derived evidence. Unknown is never zero.</p></div><button class="button button--secondary" type="button" @click="refresh">Refresh chain</button></header>
-    <p v-if="error" role="status">Chain statistics unavailable: {{ error }}</p><p v-else-if="!stats">Waiting for a named chain checkpoint.</p>
+    <p v-if="checked.error" role="status">Chain statistics unavailable: {{ checked.error }}</p><p v-else-if="!stats">Waiting for a named chain checkpoint.</p>
     <template v-if="stats">
       <section class="metric-strip">
         <div title="Chain: current CP34 term; ordinal from coordinator schedule"><small>Term</small><strong>{{ currentTerm ? `${currentTerm.id}/${tally?.terms.length}` : 'Outside published schedule' }}</strong><span>{{ ratio(stats.term.percent) }} · {{ stats.term.remaining_seconds }} s remaining</span></div>

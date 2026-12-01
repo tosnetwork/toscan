@@ -57,7 +57,8 @@ export function statistics(snapshot: ValidatorSetSnapshot, economics: ValidatorE
   if (candidates.size > 256) throw new Error("Validator statistics exceed the 256-member projection bound");
   const rows = [...candidates.values()].map((m) => {
     const id = memberId(m), frozen = active?.members.find((v) => v.id === id);
-    const creditOwner = frozen?.owner ?? [...(economics?.elector.past ?? [])].sort((a,b)=>b.election_id-a.election_id).map(p=>p.members.find(v=>v.id===id)?.owner).find(v=>v!==undefined) ?? id;
+    const creditOwner = frozen?.owner ?? [...(economics?.elector.past ?? [])].sort((a,b)=>b.election_id-a.election_id).map(p=>p.members.find(v=>v.id===id)?.owner).find(v=>v!==undefined)
+      ?? [...(rewards??[])].filter(r=>r.validator_id===id).sort((a,b)=>b.election_id-a.election_id)[0]?.owner;
     const frozenHeld = economics?.elector.past.reduce((n, p) => n + BigInt(p.members.find((m) => m.id === id)?.stake ?? "0"), 0n);
     const future = economics?.elector.past.filter(p=>p.election_id>economics.elector.active_id) ?? [];
     const futureStake = future.reduce((n,p)=>n+BigInt(p.members.find(m=>m.id===id)?.stake??"0"),0n);
@@ -72,7 +73,7 @@ export function statistics(snapshot: ValidatorSetSnapshot, economics: ValidatorE
     return { elected: set.validators.some(v => memberId(v) === id), validator_id: id, pool: `-1:${id}`, weight: m.weight, weight_share: percent(BigInt(m.weight), BigInt(set.total_weight)),
       active_stake: frozen?.stake ?? (economics ? "0" : null), activating_stake: activating,
       held_stake: held, deactivating_stake: deactivating,
-      returned_credit: economics ? economics.elector.credits[creditOwner] ?? "0" : null,
+      returned_credit: economics && creditOwner!==undefined ? economics.elector.credits[creditOwner] ?? "0" : null,
       delegator_count: null, commission_percent: null, rewards: rewardHistory,
       production: set.validators.some(v=>memberId(v)===id) ? production(counts.members[id] ?? 0, counts.total, members.length, counts.attributed, counts.set_bound === true, Number(BigInt(m.weight))/Number(BigInt(set.total_weight))) : {...production(0,0,members.length,0,false),expected:null,observed_blocks:counts.total},
       client_version: null, protocol_version: counts.software?.[id]?.[0]?.version ?? null, protocol_reports:counts.software?.[id] ?? [], location: null as GeoRecord | null };

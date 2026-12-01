@@ -29,3 +29,31 @@ it("keeps standby probes out of the network signing series",()=>{
  expect(wrapper.text()).toContain("36.36%");
  wrapper.unmount();
 });
+it("revalidates cached figures against the current tally before refresh completes and hides them on failure",async()=>{
+ vi.useFakeTimers();vi.setSystemTime(new Date(fixture.generated_at*1000));
+ const id="1".repeat(64);
+ const data=statistics({observed_at:fixture.generated_at,observed_mc_seqno:42,signatures:[],validator_set:{utime_since:tally.terms[0]!.since,utime_until:tally.terms[0]!.until,total:1,main:1,total_weight:"100",validators:[{validator_id:id,public_key:null,adnl_address:id,weight:"100",cumulative_weight:"100"}]}},null,{total:1,attributed:1,set_bound:true,members:{[id]:1}},fixture.generated_at);
+ const otherZero={...tally.network.zero_state,root_hash:"f".repeat(64)};
+ const payload={ok:true,result:{...data,network:{global_id:2,zero_state:{...otherZero,workchain:-1}},checkpoint:{seqno:42,root_hash:"r",file_hash:"f"},indexed_mc_seqno:42,block_time:fixture.generated_at,economics_error:null,block_protocol_versions:[]},history:[]};
+ const response=()=>({ok:true,json:async()=>payload});
+ let complete!:(value:ReturnType<typeof response>)=>void;
+ const fetcher=vi.fn().mockResolvedValueOnce(response()).mockReturnValueOnce(new Promise(resolve=>{complete=resolve;}));
+ vi.stubGlobal("fetch",fetcher);
+ const wrapper=mount(ValidatorAnalytics,{props:{tally:null}});await flushPromises();
+ expect(wrapper.find("table").exists()).toBe(true); // Chain request won the initial race.
+ await wrapper.setProps({tally});
+ expect(wrapper.find("table").exists()).toBe(false); // Hide even while refresh is pending.
+ expect(wrapper.text()).toContain("different zero states");
+ complete(response());await flushPromises();
+ expect(wrapper.find("table").exists()).toBe(false);
+ expect(wrapper.text()).not.toContain("Score =");
+ fetcher.mockResolvedValueOnce(response());
+ await wrapper.setProps({tally:{...tally,network:{...tally.network,zero_state:otherZero}}});await flushPromises();
+ expect(wrapper.find("table").exists()).toBe(true); // Fresh verification permits recovery.
+ expect(wrapper.text()).toContain("Score =");
+ fetcher.mockRejectedValueOnce(new Error("offline"));
+ await wrapper.get("button").trigger("click");await flushPromises();
+ expect(wrapper.find("table").exists()).toBe(false);
+ expect(wrapper.text()).toContain("offline");
+ wrapper.unmount();
+});

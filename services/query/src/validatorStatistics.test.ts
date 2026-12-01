@@ -104,3 +104,17 @@ it("exposes per-validator block protocol reports and keeps realized reward histo
  expect(data.validators.find(v=>v.validator_id===id)).toMatchObject({protocol_version:16,protocol_reports:[{version:16,capabilities:"9223372036854775808",blocks:2}],client_version:null});
  expect(data.validators.find(v=>v.validator_id===record.validator_id)?.rewards).toEqual([record]);
 });
+it("resolves departed credit owners from retained rewards and never guesses an unknown owner",()=>{
+ const f=fixture(),elector=decodeElector(boc(f.elector)),departed="3".repeat(64),oldOwner="4".repeat(64);
+ const record={validator_id:departed,owner:oldOwner,election_id:900,stake:"100",allocated_bonus:"7",realized_reward:"7",credited_amount:"107",unfreeze_at:1200,banned:false,estimated_apy:1,credit_block:{workchain:-1,shard:"s",seqno:5,root_hash:"r",file_hash:"f"},source:"Elector unfreeze"};
+ elector.credits[oldOwner]="107";
+ elector.credits[departed]="999"; // A validator id is never an owner fallback.
+ const economics={block:{workchain:-1,shard:"s",seqno:10,root_hash:"r",file_hash:"f"},timing:decodeTiming(boc(f.timing)),elector,current_set_hash:f.currentSet.hash().toString("hex")};
+ const counts={total:0,attributed:0,members:{}};
+ expect(statistics(snapshot(),economics,counts,1500,[record]).validators.find(v=>v.validator_id===departed)?.returned_credit).toBe("107");
+ delete elector.credits[oldOwner];
+ expect(statistics(snapshot(),economics,counts,1500,[record]).validators.find(v=>v.validator_id===departed)?.returned_credit).toBe("0"); // Known owner, absent credit.
+ elector.past=[];
+ elector.credits[id]="999";
+ expect(statistics(snapshot(),economics,counts,1500).validators.find(v=>v.validator_id===id)?.returned_credit).toBeNull();
+});
