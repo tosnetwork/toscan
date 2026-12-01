@@ -122,3 +122,35 @@ Promote only when PostgreSQL projection lag reaches zero (or the explicitly appr
 ## Supply-chain release
 
 Every pull request and main-branch change runs production dependency audit, filesystem scanning and both production-image scans. A version tag publishes `toscan` and `toscan-query` to GHCR with BuildKit SBOM/provenance, signs each immutable digest keylessly through GitHub OIDC, and publishes a GitHub build attestation. Promotion must use the signed digest, never a mutable tag alone.
+
+
+## Public validator uptime
+
+`/validators` shows the coordinator's public availability projection, separately
+from chain membership at `/validators/sets`. Set `VITE_VALIDATORS_UPTIME_URL` at
+build time; the default is `/data/validators-uptime.v1.json`. Prefer same-origin
+publication. A different origin needs an explicit deployment CSP `connect-src`
+allowance and CORS; do not put credentials in a frontend URL.
+
+The coordinator runs tos-ops `signer-tally.py publish` after every sample and
+copies **only** `validators-uptime.v1.json` atomically to
+`<explorer-static-root>/data/validators-uptime.v1.json`. The static root is the
+web server's mounted HTML directory. The deployment template serves `/data/`
+with a real 404 for absent files and no caching; do not let SPA fallback return
+HTML for a missing generation. Never publish a ceremony directory, applications,
+private roster, probe endpoints or the ledger itself.
+
+The versioned schema is mirrored at
+[src/data/uptime/validators-uptime.v1.schema.json](../src/data/uptime/validators-uptime.v1.schema.json).
+Runtime validation rejects unknown fields/versions, inconsistent totals and
+publications older than six hours. Refresh at least every four hours even when
+a sample is pending. A missing, stale or invalid file produces an explicit error,
+not preview data. Scheduled probes cannot stand in for missing handover probes.
+
+The synthetic fixture at
+[src/data/uptime/synthetic.json](../src/data/uptime/synthetic.json) is produced by
+the tos-ops publisher from `test_uptime_publish.py`'s synthetic ledger, not from
+an application or live host. It is test input only and is not shipped at the
+public data URL. `pnpm check` validates its parsing, sorting, cell states and
+missing/stale-file behavior. Reward decisions remain subject to the coordinator's
+Reward Acceptance rules; no qualification or payout is inferred by the page.

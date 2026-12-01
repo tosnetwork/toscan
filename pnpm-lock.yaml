@@ -18,6 +18,9 @@ importers:
       '@ton/core':
         specifier: ^0.63.1
         version: 0.63.1(@ton/crypto@3.3.0)
+      ajv:
+        specifier: ^8.20.0
+        version: 8.20.0
       buffer:
         specifier: ^6.0.3
         version: 6.0.3

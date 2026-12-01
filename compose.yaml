@@ -45,6 +45,7 @@ services:
       args:
         VITE_TOS_NETWORK: ${VITE_TOS_NETWORK:-mainnet}
         VITE_PUBLIC_ORIGIN: ${VITE_PUBLIC_ORIGIN:-http://localhost:4173}
+        VITE_VALIDATORS_UPTIME_URL: ${VITE_VALIDATORS_UPTIME_URL:-/data/validators-uptime.v1.json}
     image: toscan:local
     ports:
       - "4173:8080"
