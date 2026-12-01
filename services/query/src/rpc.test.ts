@@ -55,7 +55,7 @@ describe("PostgreSQL projector RPC", () => {
     });
     const secondPage = calls.find((call) => call.method === "getBlockTransactionsExt" && call.body.after_lt);
     expect(secondPage?.body).toMatchObject({ after_lt: "10", after_account: account });
-    expect(calls.filter((call) => call.method === "getBlockHeader")).toHaveLength(0);
+    expect(calls.filter((call) => call.method === "getBlockHeader")).toHaveLength(1);
   });
 
   it("reads node-verified asset positions and metadata", async () => {
@@ -93,5 +93,23 @@ describe("RPC backpressure", () => {
     const noRetry = rpc.call("unavailable").catch((error: Error) => error.message);
     await vi.runAllTimersAsync(); expect(await noRetry).toContain("(503)");
     expect(fetcher).toHaveBeenCalledTimes(8);
+  });
+});
+
+describe("block attribution boundary", () => {
+  it("retains creator/protocol metadata only from the same full block id",async()=>{
+    const id={workchain:-1,shard:"-9223372036854775808",seqno:1,root_hash:"root",file_hash:"file"};
+    let mismatched=false;
+    vi.stubGlobal("fetch",vi.fn(async(input:string|URL|Request)=>{
+      const method=new URL(String(input)).pathname.slice(1);
+      if(method==="shards")return response({shards:[]});
+      if(method==="getBlockTransactionsExt")return response({id,incomplete:false,transactions:[]});
+      if(method==="getBlockHeader")return response({id:{...id,root_hash:mismatched?"other":"root"},gen_utime:1700000001,created_by:"a".repeat(64),gen_software:{version:16,capabilities:"3"}});
+      throw new Error("unexpected method");
+    }));
+    const rpc=new TosRpc({baseUrl:"http://node"});
+    expect((await rpc.masterchainBundle(id.shard,1)).blocks[0]).toMatchObject({creator_id:"a".repeat(64),software_version:16,software_capabilities:"3"});
+    mismatched=true;
+    await expect(rpc.masterchainBundle(id.shard,1)).rejects.toThrow(/identity differs/);
   });
 });

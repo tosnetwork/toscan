@@ -516,6 +516,12 @@ export function buildServer(
   type SignatureSummary = { observed_mc_seqno: number; signature_count: number | null; signatures_available: boolean };
   let signatureSummaryCache: { until: number; value: SignatureSummary | null } | undefined;
   let signatureSummaryRead: Promise<SignatureSummary | null> | undefined;
+  app.get("/explorer/validators/statistics", async (_request, reply) => {
+    const rows = await db.pool.query("SELECT data FROM explorer_validator_statistics ORDER BY term_since DESC LIMIT 64");
+    if (!rows.rows.length) return reply.code(503).send({ok:false,error:{message:"validator statistics not yet projected"}});
+    return {ok:true,result:rows.rows[0].data,history:rows.rows.map((row) => ({term:row.data.term,observed_at:row.data.observed_at,observed_mc_seqno:row.data.observed_mc_seqno,elected_count:row.data.elected_count,total_stake:row.data.total_stake,total_weight:row.data.total_weight,block_protocol_versions:row.data.block_protocol_versions}))};
+  });
+
   app.get("/explorer/validators/signature-summary", async (_request, reply) => {
     if (!signatureSummaryCache || signatureSummaryCache.until <= Date.now()) {
       signatureSummaryRead ??= db.pool.query<SignatureSummary>(

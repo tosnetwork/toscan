@@ -9,6 +9,7 @@ export interface BlockId {
 
 export interface MasterchainInfo {
   last: BlockId;
+  init?: Pick<BlockId, "workchain" | "root_hash" | "file_hash">;
 }
 
 export interface ShardsInfo {
@@ -17,6 +18,10 @@ export interface ShardsInfo {
 
 export interface BlockHeader {
   gen_utime: number;
+  id?: BlockId;
+  global_id?: number;
+  created_by?: string;
+  gen_software?: { version: number; capabilities: string };
 }
 
 export interface BlockTransaction {
@@ -92,6 +97,9 @@ export interface ProjectedBlock {
   gen_utime: number;
   observed_mc_seqno: number;
   transactions: ProjectedTransaction[];
+  creator_id?: string | null;
+  software_version?: number | null;
+  software_capabilities?: string | null;
 }
 
 export interface MasterchainBundle {

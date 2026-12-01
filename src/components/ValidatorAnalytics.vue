@@ -1,0 +1,79 @@
+<script setup lang="ts">
+import { computed, toRef, ref } from "vue";
+import { fetchValidatorStatistics } from "@/api/validatorStatistics";
+import type { UptimeData } from "@/api/uptime";
+import { useAsyncData } from "@/composables/useAsyncData";
+import { composite, percent, weightedGroups } from "../../services/query/src/validatorStatistics";
+import { formatTos } from "@/utils/format";
+import TrendChart from "./TrendChart.vue";
+const props=defineProps<{tally:UptimeData|null}>();
+const {data,error,refresh}=useAsyncData(()=>fetchValidatorStatistics(props.tally),[toRef(props,"tally")],{refreshInterval:30000,retry:false,resetOnLoad:true});
+const stats=computed(()=>data.value?.result);
+const roleFilter=ref("all");
+const metricSort=ref("weight");
+const rows=computed(()=>stats.value?.validators.map(v=>{
+ const tally=props.tally?.validators.find(p=>p.validator_id===v.validator_id);
+ return {...v,tally,score:composite(tally?.signing.ratio_to_best??null,tally?.uptime.percent??null,v.production.ratio)};
+})?.filter(v=>roleFilter.value==="all" || v.tally?.role===roleFilter.value).sort((a,b)=>{
+ const metric=(v:typeof a)=>metricSort.value==="stake"?(v.active_stake===null?null:BigInt(v.active_stake)):metricSort.value==="score"?v.score:metricSort.value==="production"?v.production.ratio:metricSort.value==="signing"?(v.tally?.signing.ratio_to_best??null):metricSort.value==="name"?(v.tally?.node??v.pool):BigInt(v.weight);
+ const left=metric(a),right=metric(b);
+ if(left===null)return right===null?a.pool.localeCompare(b.pool):1;
+ if(right===null)return -1;
+ if(left===right)return a.pool.localeCompare(b.pool);
+ return metricSort.value==="name"?(left<right?-1:1):(left>right?-1:1);
+}) ?? []);
+const delinquent=computed(()=>{
+ let count=0,weight=0n,unknown=0;
+ for(const v of (stats.value?.validators??[]).filter(v=>v.elected)) {
+   const samples=props.tally?.samples ?? [];
+   const latest=[...samples].sort((a,b)=>b.start-a.start || Number(b.kind==="handover")-Number(a.kind==="handover"))[0];
+   const verdict=latest && stats.value && latest.start>=stats.value.term.since ? props.tally?.validators.find(t=>t.validator_id===v.validator_id)?.signing.delinquent : null;
+   if(verdict===true){count++;weight+=BigInt(v.weight);}else if(verdict==null)unknown++;
+ }
+ return {count,weight:weight.toString(),unknown};
+});
+const currentTerm=computed(()=>props.tally?.terms.find(t=>t.since===stats.value?.term.since));
+const timeSeries=computed(()=>[...(data.value?.history??[])].sort((a,b)=>a.term.since-b.term.since));
+const country=computed(()=>weightedGroups((stats.value?.validators??[]).filter(v=>v.elected).map(v=>({weight:v.weight,group:v.location?.country??null}))));
+const asn=computed(()=>weightedGroups((stats.value?.validators??[]).filter(v=>v.elected).map(v=>({weight:v.weight,group:v.location?.asn?String(v.location.asn):null}))));
+const versions=computed(()=>weightedGroups((stats.value?.validators??[]).filter(v=>v.elected).map(v=>({weight:v.weight,group:v.client_version}))));
+const city=computed(()=>weightedGroups((stats.value?.validators??[]).filter(v=>v.elected).map(v=>({weight:v.weight,group:v.location?.city?`${v.location.country??"Unknown"}/${v.location.city}`:null}))));
+function amount(v:string|null|undefined){return v==null?"Unavailable":`${formatTos(v,9)} TOS`;}
+function ratio(v:number|null|undefined){return v==null?"Unavailable":`${v.toFixed(2)}%`;}
+</script>
+<template>
+  <section class="surface page-surface analytics-panel" aria-label="Chain validator statistics">
+    <header class="section-heading"><div><h2>Chain statistics</h2><p>Each figure identifies chain, coordinator or derived evidence. Unknown is never zero.</p></div><button class="button button--secondary" type="button" @click="refresh">Refresh chain</button></header>
+    <p v-if="error" role="status">Chain statistics unavailable: {{ error }}</p><p v-else-if="!stats">Waiting for a named chain checkpoint.</p>
+    <template v-if="stats">
+      <section class="metric-strip">
+        <div title="Chain: current CP34 term; ordinal from coordinator schedule"><small>Term</small><strong>{{ currentTerm ? `${currentTerm.id}/${tally?.terms.length}` : 'Outside published schedule' }}</strong><span>{{ ratio(stats.term.percent) }} · {{ stats.term.remaining_seconds }} s remaining</span></div>
+        <div title="Chain: checkpoint height"><small>Masterchain height</small><strong>{{ stats.observed_mc_seqno }}</strong><span>Indexed {{ stats.indexed_mc_seqno }}</span></div>
+        <div title="Chain: Elector frozen stake, not CP34 normalized voting weight"><small>Active / effective stake</small><strong>{{ amount(stats.total_stake) }}</strong><span>Open election {{ amount(stats.open_election_stake) }}</span></div>
+        <div title="Derived: current elected members joined to the latest judged coordinator window"><small>Delinquent</small><strong>{{ delinquent.count }} known / {{ delinquent.unknown }} unknown</strong><span>{{ ratio(percent(BigInt(delinquent.weight),BigInt(stats.total_weight))) }} voting weight known delinquent</span></div>
+      </section>
+      <p title="Chain: CP15 scheduling boundaries">Scheduled election open {{ stats.term.election_opens_at ? new Date(stats.term.election_opens_at*1000).toISOString() : 'Unavailable' }} · close {{ stats.term.election_closes_at ? new Date(stats.term.election_closes_at*1000).toISOString() : 'Unavailable' }}. Failed elections may retain the serving set.</p>
+      <p title="Chain: current voting weights; strict greater-than thresholds">Halting coefficient (&gt; ⅓): <strong>{{ stats.halting.coefficient }}</strong>; control (&gt; ⅔): <strong>{{ stats.control.coefficient }}</strong>.</p>
+      <details><summary>Smallest threshold-crossing sets</summary><p class="mono">Halting: {{ stats.halting.members.join(', ') }}</p><p class="mono">Control: {{ stats.control.members.join(', ') }}</p></details>
+      <p role="status">Production: {{ stats.sources.production }}. Software: {{ stats.sources.software }}. Location: {{ stats.sources.location }}.</p>
+      <p v-if="stats.economics_error" role="status">Economic evidence unavailable: {{ stats.economics_error }}</p>
+      <div class="validator-toolbar"><label class="select-control">Role <select v-model="roleFilter" aria-label="Filter chain rows by role"><option value="all">All</option><option value="seat">Seat</option><option value="team">Team</option><option value="standby">Standby</option></select></label><label class="select-control">Rank by <select v-model="metricSort" aria-label="Rank validator statistics"><option value="weight">Voting weight</option><option value="stake">Active stake</option><option value="signing">Signing ratio</option><option value="production">Production reference ratio</option><option value="score">Composite score</option><option value="name">Name</option></select></label></div>
+      <div class="data-table-wrap" tabindex="0" role="region" aria-label="Validator metrics table"><table class="data-table"><caption class="sr-only">Per-validator chain and derived metrics</caption><thead><tr><th>Validator / profile</th><th title="Chain: CP34 voting weight">Weight share</th><th title="Chain: Elector at the named checkpoint">Stake / held / activating / credit</th><th title="Coordinator: verified finality sampling">Signing</th><th title="Chain-derived: observed masterchain creator counts; not leader-slot skip counts">Production</th><th title="Chain: producer protocol capabilities; release string not encoded">Software</th><th title="Network observation + offline database; no application data">Location</th><th title="Derived informational score, never a reward rule">Score</th></tr></thead><tbody>
+        <tr v-for="v in rows" :key="v.validator_id"><td>{{ v.tally?.node ?? v.pool }}<small>{{ v.elected?'Elected':'Not elected' }}</small><details><summary>Profile</summary><p>Website: not provided · Description: not provided · Icon: not provided.</p><p>Single-nominator model commission: 0% (protocol rule). Delegator count: not available from this model.</p></details></td><td title="Chain: CP34 voting weight, not TOS stake">{{ ratio(v.weight_share) }}<small>{{ v.weight }} weight units</small></td><td title="Chain: Elector at the named checkpoint">{{ amount(v.active_stake) }}<small>Held {{ amount(v.held_stake) }}</small><small>Activating {{ amount(v.activating_stake) }}</small><small>Deactivating {{ amount(v.deactivating_stake) }}</small><small>Returned, unclaimed credit {{ amount(v.returned_credit) }}</small></td><td title="Coordinator: verified finality samples, not individual vote messages">{{ v.tally?.signing.credits ?? 'Unavailable' }} sample credits<small>{{ ratio(v.tally?.signing.ratio_to_best) }} of best</small><small>Last signed {{ v.tally?.signing.last_signed_at ? new Date(v.tally.signing.last_signed_at*1000).toISOString() : 'Unavailable' }}</small></td><td title="Derived from attributed indexed blocks and uniform leadership reference; not actual skipped slots">{{ v.production.ratio === null ? 'Unavailable · ' : '' }}{{ v.production.produced }} attributed / {{ v.production.observed_blocks }} indexed<small>Uniform reference {{ v.production.expected?.toFixed(2) ?? 'Unavailable' }} blocks</small><small>Produced / uniform reference {{ ratio(v.production.ratio) }}</small><small>Share shortfall {{ ratio(v.production.shortfall_percent) }} · actual skipped slots unavailable</small></td><td title="Chain observation unavailable: protocol support is not client release identity">Client: not provided<small>Protocol: {{ v.protocol_version ?? 'Unavailable' }}</small></td><td title="Verified network DHT observation plus offline City/ASN database; never intake data">{{ v.location?.public_address ?? 'Network address unavailable' }}<small>{{ v.location?.country ?? 'Unknown country' }} · {{ v.location?.city ?? 'Unknown city' }}</small><small>ASN {{ v.location?.asn ?? 'Unknown' }} · {{ v.location?.provider ?? 'Unknown provider' }}</small><small>Physical data centre: unknown</small></td><td title="Derived: equal-weight informational formula; all components required">{{ v.score?.toFixed(2) ?? 'Unavailable' }}</td></tr>
+      </tbody></table></div>
+      <p>Score = mean of signing-credit ratio to best, cumulative uptime and current-term uniform-production-reference ratio, each capped at 100. All three must be known. Informational only; it does not decide rewards.</p>
+      <details><summary>Per-election reward evidence</summary><p>Retained bonus allocations follow the Elector's integer, stake-proportional formula. They are not realized payments. Realized rewards need settlement receipts; estimated APY is not guaranteed.</p><ul><template v-for="v in rows" :key="v.validator_id"><li v-for="r in v.rewards" :key="r.election_id">{{ v.tally?.node ?? v.pool }} · election {{ r.election_id }} · allocated {{ amount(r.allocated_bonus) }} · realized unavailable · estimated APY {{ ratio(r.estimated_apy) }}</li></template></ul></details>
+      <h3>Concentration by network-observed location</h3><p title="Derived: voting weights, with unknown data retained in the denominator">Country: {{ country.map(g=>`${g.group}: ${ratio(g.share)}`).join(' · ') }}</p><p title="Derived: voting weight grouped by network-observed country/city; unknown coverage retained">City: {{ city.map(g=>`${g.group}: ${ratio(g.share)}`).join(' · ') }}</p><p title="Derived: voting weight grouped by network-observed ASN; unknown coverage retained">ASN: {{ asn.map(g=>`${g.group}: ${ratio(g.share)}`).join(' · ') }}</p><p>Client-version distribution: {{ versions.map(g=>`${g.group}: ${ratio(g.share)}`).join(' · ') }}. Block protocol reports are not client release identities.</p>
+      <p><a href="https://db-ip.com">IP Geolocation by DB-IP</a> · offline Lite City and ASN databases · CC BY 4.0. Approximate location; ASN/provider does not establish a physical data centre. No online lookup.</p>
+      <h3>Captured term history</h3><TrendChart :values="timeSeries.map(t=>t.elected_count)" :labels="timeSeries.map(t=>String(t.term.since))" title="Elected validators" value-label="Chain snapshots" />
+      <TrendChart :values="timeSeries.filter(t=>t.total_stake!==null).map(t=>Number(BigInt(t.total_stake!))/1e9)" :labels="timeSeries.filter(t=>t.total_stake!==null).map(t=>String(t.term.since))" title="Frozen stake" value-label="Chain snapshots · TOS (chart rounded)" />
+      <div class="data-table-wrap" tabindex="0" role="region" aria-label="Term stake history table"><table class="data-table"><caption class="sr-only">Term stake and protocol history</caption><thead><tr><th>Term start</th><th>Stake</th><th>Protocol reports</th><th>Production / client adoption</th></tr></thead><tbody><tr v-for="t in timeSeries" :key="t.term.since"><td>{{ new Date(t.term.since*1000).toISOString() }}</td><td>{{ amount(t.total_stake) }}</td><td>{{ t.block_protocol_versions.map(v=>`v${v.version}: ${v.blocks} blocks`).join(', ') || 'Unavailable' }}</td><td>Unavailable without creator/client observations</td></tr></tbody></table></div>
+    </template>
+  </section>
+</template>
+<style scoped>
+.analytics-panel { padding: 1.25rem; margin-bottom: 1.5rem; }
+.analytics-panel p, .analytics-panel details { margin: .8rem 0; }
+.analytics-panel small { display: block; color: var(--text-soft); margin-top: .35rem; }
+.analytics-panel .mono { overflow-wrap: anywhere; }
+</style>

@@ -48,7 +48,7 @@ suite("PostgreSQL projection", () => {
     db = new ProjectionDb(databaseUrl!);
     await db.migrate();
     await db.migrate();
-    expect(await db.schemaVersion()).toBe(8);
+    expect(await db.schemaVersion()).toBe(9);
     await db.resetChain();
     await db.pool.query("TRUNCATE explorer_address_labels");
   });

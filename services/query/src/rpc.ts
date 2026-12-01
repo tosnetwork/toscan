@@ -154,10 +154,14 @@ export class TosRpc {
     }
 
     id ??= await this.blockId(workchain, shard, seqno);
-    if (genUtime === 0) {
-      const header = await this.call<BlockHeader>("getBlockHeader", { workchain, shard, seqno });
-      genUtime = header.gen_utime;
-    }
+    const header = await this.call<BlockHeader>("getBlockHeader", { workchain, shard, seqno });
+    genUtime = header.gen_utime;
+    if (!Number.isSafeInteger(genUtime) || genUtime < 0) throw new Error("Invalid block timestamp");
+    if (header.id && (header.id.root_hash !== id.root_hash || header.id.file_hash !== id.file_hash)) throw new Error("Block header identity differs");
+    const creator = header.created_by;
+    if (creator !== undefined && !/^[0-9a-f]{64}$/.test(creator)) throw new Error("Invalid block creator");
+    const software = header.gen_software;
+    if (software && (!Number.isSafeInteger(software.version) || software.version < 0 || !/^[0-9]+$/.test(software.capabilities))) throw new Error("Invalid block software");
     return {
       workchain,
       shard,
@@ -165,6 +169,9 @@ export class TosRpc {
       root_hash: id.root_hash,
       file_hash: id.file_hash,
       gen_utime: genUtime,
+      creator_id: header.id && creator && !/^0{64}$/.test(creator) ? creator : null,
+      software_version: header.id ? software?.version ?? null : null,
+      software_capabilities: header.id ? software?.capabilities ?? null : null,
       observed_mc_seqno: observedMcSeqno,
       transactions,
     };

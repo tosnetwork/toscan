@@ -1,3 +1,6 @@
+import { locate, type GeoLookup, type NetworkObserver } from "./validatorGeo.js";
+import { collectEconomics } from "./validatorEconomics.js";
+import { statistics, normalizedId, memberId } from "./validatorStatistics.js";
 import { NodeTokenResponseError } from "./nodeTokens.js";
 import { setTimeout as delay } from "node:timers/promises";
 import { ProjectionDb } from "./db.js";
@@ -24,6 +27,8 @@ export const CONTRACT_KINDS = [
 
 interface ProjectorOptions {
   sourceUrl: string;
+  geo?: GeoLookup;
+  networkObserver?: NetworkObserver;
   batchSize: number;
   pollMs: number;
   contractSyncMs: number;
@@ -188,7 +193,7 @@ export class Projector {
     ]);
     let evidence: PqSignatures | undefined;
     if ("@type" in proof && proof["@type"] === "blocks.blockSignatures.simplexPq") evidence = pqSignatures(proof, target);
-    await this.db.recordValidatorSet({
+    const snapshot: ValidatorSetSnapshot = {
       observed_mc_seqno: headSeqno,
       observed_at: Math.floor(Date.now() / 1000),
       validator_set: config.validator_set ?? null,
@@ -199,7 +204,42 @@ export class Projector {
       ...(evidence ? { signature_evidence: { id: evidence.id, session_id: evidence.session_id, slot: evidence.slot, verification: evidence.verification, signature_context: evidence.signature_context, signer_ids: evidence.signatures.map((signature) => signature.validator_id) } } : {}),
       signatures_available: proof.signatures_available ?? true,
       signature_unavailable_reason: proof.signature_unavailable_reason,
-    });
+    };
+    await this.db.recordValidatorSet(snapshot);
+    if (snapshot.validator_set) {
+      let economics = null, economicsError: string | null = null;
+      try { economics = await collectEconomics(this.rpc, target); }
+      catch (error) { economicsError = error instanceof TosRpcError ? "RPC unavailable at the named checkpoint" : "Elector/config evidence rejected at the named checkpoint"; }
+      const raw = await this.db.productionCounts(snapshot.validator_set.utime_since, snapshot.validator_set.utime_until);
+      const counts = { total: 0, attributed: 0, members: {} as Record<string, number> };
+      const versions = new Map<string, number>();
+      for (const row of raw) {
+        counts.total += row.count;
+        if (row.software_version !== null) versions.set(String(row.software_version), (versions.get(String(row.software_version)) ?? 0) + row.count);
+        const member = row.creator_id ? snapshot.validator_set.validators.find((m) => m.key_id && normalizedId(m.key_id) === row.creator_id) : undefined;
+        if (member) { const id = memberId(member); counts.attributed += row.count; counts.members[id] = (counts.members[id] ?? 0) + row.count; }
+      }
+      const info = await this.rpc.masterchainInfo();
+      const header = await this.rpc.call<{global_id?: number;gen_utime?: number}>("getBlockHeader", {workchain:-1,shard:target.shard,seqno:headSeqno});
+      const finalAnchor = await this.rpc.blockId(target.workchain,target.shard,target.seqno);
+      if (finalAnchor.root_hash !== target.root_hash || finalAnchor.file_hash !== target.file_hash) throw new Error("Validator statistics checkpoint changed");
+      const data = statistics(snapshot, economics, counts, snapshot.observed_at);
+      const located = await Promise.all(data.validators.map(async (row) => {
+        const member = snapshot.validator_set!.validators.find((m) => memberId(m) === row.validator_id);
+        try {
+          return {...row,location:member && this.options.networkObserver ? await locate(normalizedId(member.adnl_address), this.options.networkObserver, this.options.geo, snapshot.observed_at) : null,location_error:null};
+        } catch {
+          // An invalid peer observation cannot stop unrelated chain indexing.
+          return {...row,location:null,location_error:"network-observation-unavailable"};
+        }
+      }));
+      await this.db.recordValidatorStatistics({...data, validators:located, economics_error: economicsError,
+        block_time: Number.isSafeInteger(header.gen_utime) ? header.gen_utime : null, checkpoint: target, network: info.init && Number.isSafeInteger(header.global_id) ? {global_id:header.global_id,zero_state:info.init} : null,
+        indexed_mc_seqno: this.metrics.indexed,
+        block_protocol_versions: [...versions].map(([version, blocks]) => ({version,blocks})),
+      });
+    }
+
   }
 
   private async syncGovernance(headSeqno: number): Promise<void> {

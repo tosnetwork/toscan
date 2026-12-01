@@ -2,7 +2,7 @@ import pg from "pg";
 import type { DnsDomainHistoryItem, ExplorerAsset, ExplorerContract, ExplorerStakingResponse, GovernanceSnapshot, JettonPosition, MasterchainBundle, NftPosition, ValidatorSetSnapshot } from "./types.js";
 
 const { Pool } = pg;
-const SCHEMA_VERSION = 8;
+const SCHEMA_VERSION = 9;
 const RAW_ADDRESS = /^-?\d+:[0-9a-f]{64}$/;
 const HEX_HASH = /^[0-9a-f]{64}$/;
 const DNS_LEASE_SECONDS = 31_622_400;
@@ -257,6 +257,14 @@ export class ProjectionDb {
         await client.query("CREATE INDEX IF NOT EXISTS explorer_dns_domains_status ON explorer_dns_domains(status,renewal_deadline,name)");
         await client.query("INSERT INTO projection_schema_migrations(version) VALUES (8)");
       }
+      if (version < 9) {
+        await client.query("ALTER TABLE explorer_blocks ADD COLUMN IF NOT EXISTS creator_id text, ADD COLUMN IF NOT EXISTS software_version integer, ADD COLUMN IF NOT EXISTS software_capabilities text");
+        await client.query("CREATE INDEX IF NOT EXISTS explorer_blocks_term ON explorer_blocks(workchain,gen_utime)");
+        await client.query(`CREATE TABLE IF NOT EXISTS explorer_validator_statistics (
+          term_since bigint PRIMARY KEY, observed_mc_seqno integer NOT NULL, observed_at bigint NOT NULL, data jsonb NOT NULL
+        )`);
+        await client.query("INSERT INTO projection_schema_migrations(version) VALUES (9)");
+      }
       await client.query("COMMIT");
     } catch (error) {
       await client.query("ROLLBACK");
@@ -312,7 +320,7 @@ export class ProjectionDb {
     const client = await this.pool.connect();
     try {
       await client.query("BEGIN");
-      await client.query("TRUNCATE explorer_dns_domains, explorer_dns_domain_history, explorer_governance_snapshots, explorer_asset_position_events, explorer_pool_snapshots, explorer_validator_sets, explorer_staking_cycles, explorer_staking_overview, explorer_asset_positions, explorer_asset_accounts, explorer_assets, explorer_messages, explorer_transactions, explorer_blocks, explorer_contracts RESTART IDENTITY");
+      await client.query("TRUNCATE explorer_validator_statistics, explorer_dns_domains, explorer_dns_domain_history, explorer_governance_snapshots, explorer_asset_position_events, explorer_pool_snapshots, explorer_validator_sets, explorer_staking_cycles, explorer_staking_overview, explorer_asset_positions, explorer_asset_accounts, explorer_assets, explorer_messages, explorer_transactions, explorer_blocks, explorer_contracts RESTART IDENTITY");
       await client.query("DELETE FROM projection_meta WHERE key IN ('master_seqno', 'master_root', 'dns_mc_seqno', 'dns_address')");
       await client.query("COMMIT");
     } catch (error) {
@@ -431,6 +439,9 @@ export class ProjectionDb {
       root_hash: block.root_hash,
       file_hash: block.file_hash,
       gen_utime: block.gen_utime,
+      creator_id: block.creator_id ?? null,
+      software_version: block.software_version ?? null,
+      software_capabilities: block.software_capabilities ?? null,
       observed_mc_seqno: block.observed_mc_seqno,
     }));
     const transactions = blocks.flatMap((block) => block.transactions);
@@ -498,17 +509,17 @@ export class ProjectionDb {
       );
       await client.query(
         `INSERT INTO explorer_blocks
-          (workchain,shard,seqno,root_hash,file_hash,gen_utime,observed_mc_seqno,indexed_at)
+          (workchain,shard,seqno,root_hash,file_hash,gen_utime,observed_mc_seqno,indexed_at,creator_id,software_version,software_capabilities)
          SELECT x.workchain,x.shard,x.seqno,x.root_hash,x.file_hash,x.gen_utime,
-                x.observed_mc_seqno,$2
+                x.observed_mc_seqno,$2,x.creator_id,x.software_version,x.software_capabilities
          FROM jsonb_to_recordset($1::jsonb) AS x(
            workchain integer, shard numeric(20,0), seqno integer, root_hash text,
-           file_hash text, gen_utime integer, observed_mc_seqno integer
+           file_hash text, gen_utime integer, observed_mc_seqno integer, creator_id text, software_version integer, software_capabilities text
          )
          ON CONFLICT (workchain,shard,seqno) DO UPDATE SET
            root_hash=EXCLUDED.root_hash,file_hash=EXCLUDED.file_hash,
            gen_utime=EXCLUDED.gen_utime,observed_mc_seqno=EXCLUDED.observed_mc_seqno,
-           indexed_at=EXCLUDED.indexed_at`,
+           indexed_at=EXCLUDED.indexed_at,creator_id=EXCLUDED.creator_id,software_version=EXCLUDED.software_version,software_capabilities=EXCLUDED.software_capabilities`,
         [JSON.stringify(blockRows), indexedAt],
       );
       if (transactions.length > 0) {
@@ -641,6 +652,26 @@ export class ProjectionDb {
        ON CONFLICT(observed_mc_seqno) DO UPDATE SET observed_at=EXCLUDED.observed_at,data=EXCLUDED.data`,
       [snapshot.observed_mc_seqno, snapshot.observed_at, snapshot],
     );
+  }
+
+  async productionCounts(since: number, until: number): Promise<Array<{creator_id: string | null; count: number; software_version: number | null}>> {
+    const result = await this.pool.query<{creator_id: string | null; count: number; software_version: number | null}>(
+      "SELECT creator_id,software_version,count(*)::int count FROM explorer_blocks WHERE workchain=-1 AND gen_utime >= $1 AND gen_utime < $2 GROUP BY creator_id,software_version", [since, until]);
+    return result.rows;
+  }
+
+  async recordValidatorStatistics<T extends {term: {since: number}; observed_mc_seqno: number; observed_at: number}>(data: T): Promise<void> {
+    const client = await this.pool.connect();
+    try {
+      await client.query("BEGIN");
+      await client.query(`INSERT INTO explorer_validator_statistics(term_since,observed_mc_seqno,observed_at,data) VALUES($1,$2,$3,$4)
+        ON CONFLICT(term_since) DO UPDATE SET observed_mc_seqno=EXCLUDED.observed_mc_seqno,observed_at=EXCLUDED.observed_at,data=EXCLUDED.data
+        WHERE explorer_validator_statistics.observed_mc_seqno<=EXCLUDED.observed_mc_seqno`,
+        [data.term.since,data.observed_mc_seqno,data.observed_at,data]);
+      await client.query("DELETE FROM explorer_validator_statistics WHERE term_since NOT IN (SELECT term_since FROM explorer_validator_statistics ORDER BY term_since DESC LIMIT 64)");
+      await client.query("COMMIT");
+    } catch (error) { await client.query("ROLLBACK"); throw error; }
+    finally { client.release(); }
   }
 
   async recordGovernanceSnapshot(snapshot: GovernanceSnapshot): Promise<void> {

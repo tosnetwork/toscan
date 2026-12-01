@@ -158,3 +158,8 @@ an application or live host. It is test input only and is not shipped at the
 public data URL. `pnpm check` validates its parsing, sorting, cell states and
 missing/stale-file behavior. Reward decisions remain subject to the coordinator's
 Reward Acceptance rules; no qualification or payout is inferred by the page.
+
+See [Validator statistics and evidence boundaries](VALIDATOR_STATISTICS.md) for
+chain sources, the offline database licence, schema migration and current source
+gaps. Full statistics parity is blocked by the missing node observations named
+there; unavailable figures are never represented as measured zero.

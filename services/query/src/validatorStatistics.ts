@@ -1,0 +1,106 @@
+import { Buffer } from "buffer";
+import type { GeoRecord } from "./validatorGeo.js";
+import type { ValidatorMember, ValidatorSetConfig, ValidatorSetSnapshot } from "./types.js";
+import type { ValidatorEconomics } from "./validatorEconomics.js";
+
+export function percent(n: bigint, d: bigint): number | null {
+  if (n < 0n || d < 0n) throw new Error("Negative statistics amount");
+  return d ? Number((n * 10000n + d / 2n) / d) / 100 : null;
+}
+export function normalizedId(id: string): string {
+  const stripped = id.replace(/^-1:/, "");
+  if (/^[0-9a-fA-F]{64}$/.test(stripped)) return stripped.toLowerCase();
+  const bytes = Buffer.from(stripped, "base64");
+  if (bytes.length !== 32 || bytes.toString("base64") !== stripped) throw new Error("Invalid validator identity");
+  return bytes.toString("hex");
+}
+export function memberId(member: ValidatorMember): string { return normalizedId(member.validator_id ?? member.public_key ?? ""); }
+export function concentration(members: { id: string; weight: string }[], denominator = 3n, numerator = 1n) {
+  if (members.length > 4096 || new Set(members.map((m) => m.id)).size !== members.length) throw new Error("Invalid concentration members");
+  const ordered = members.map((m) => ({ ...m, amount: BigInt(m.weight) })).sort((a, b) => a.amount === b.amount ? a.id.localeCompare(b.id) : a.amount > b.amount ? -1 : 1);
+  if (ordered.some((m) => m.amount <= 0n)) throw new Error("Nonpositive validator weight");
+  const total = ordered.reduce((n, m) => n + m.amount, 0n);
+  const set: string[] = []; let weight = 0n;
+  for (const row of ordered) { if (weight * denominator > total * numerator) break; weight += row.amount; set.push(row.id); }
+  return { coefficient: total ? set.length : null, members: set, weight: weight.toString(), total_weight: total.toString() };
+}
+export function production(produced: number, total: number, leaders: number, attributed: number, setBound = true) {
+  if (![produced, total, attributed].every((v) => Number.isSafeInteger(v) && v >= 0) || produced > attributed || attributed > total) throw new Error("Invalid production counts");
+  if (!Number.isSafeInteger(leaders) || leaders < 1) throw new Error("Invalid leader count");
+  // Simplex rotates uniform leader windows, not stake-weighted slots. This is
+  // a distribution reference, not a reconstruction of scheduled/empty slots.
+  const expected = total / leaders;
+  const ratio = setBound && attributed === total && expected && total ? produced / expected * 100 : null;
+  return { set_bound: setBound, leader_slots: null, skipped_slots: null, skip_rate: null, produced, expected, ratio, shortfall_percent: ratio === null ? null : Math.max(0, 100 - ratio), attributed, observed_blocks: total };
+}
+export function termProgress(since: number, until: number, now: number, beginBefore: number | null, endBefore: number | null) {
+  if (![since, until, now].every(Number.isSafeInteger) || until <= since) throw new Error("Invalid term interval");
+  return { since, until, percent: Math.max(0, Math.min(100, 100 * (now - since) / (until - since))), remaining_seconds: Math.max(0, until - now),
+    election_opens_at: beginBefore === null ? null : until - beginBefore, election_closes_at: endBefore === null ? null : until - endBefore };
+}
+export interface ProductionCounts { total: number; attributed: number; members: Record<string, number>; set_bound?: boolean }
+export function statistics(snapshot: ValidatorSetSnapshot, economics: ValidatorEconomics | null, counts: ProductionCounts, now: number) {
+  const set = snapshot.validator_set;
+  if (!set) throw new Error("Current validator set unavailable");
+  const members = set.validators.map((m) => ({ id: memberId(m), weight: m.weight }));
+  const halt = concentration(members), control = concentration(members, 3n, 2n);
+  if (halt.total_weight !== set.total_weight || set.total !== members.length) throw new Error("Validator set weight/count mismatch");
+  const active = economics?.elector.past.find((p) => p.election_id === economics.elector.active_id);
+  if (active && (active.members.length !== members.length || active.members.some((m) => !members.some((v) => v.id === m.id && v.weight === m.weight)))) throw new Error("Frozen members differ from elected weights");
+  const candidates = new Map(set.validators.map(m => [memberId(m), m]));
+  for (const id of [...(economics?.elector.past.flatMap(p => p.members.map(m => m.id)) ?? []), ...(economics?.elector.election?.members.map(m => m.id) ?? [])]) {
+    if (!candidates.has(id)) candidates.set(id, {validator_id:id,public_key:null,adnl_address:"",weight:"0",cumulative_weight:"0"});
+  }
+  if (candidates.size > 256) throw new Error("Validator statistics exceed the 256-member projection bound");
+  const rows = [...candidates.values()].map((m) => {
+    const id = memberId(m), frozen = active?.members.find((v) => v.id === id);
+    const creditOwner = frozen?.owner ?? [...(economics?.elector.past ?? [])].sort((a,b)=>b.election_id-a.election_id).map(p=>p.members.find(v=>v.id===id)?.owner).find(v=>v!==undefined) ?? id;
+    const frozenHeld = economics?.elector.past.reduce((n, p) => n + BigInt(p.members.find((m) => m.id === id)?.stake ?? "0"), 0n);
+    const future = economics?.elector.past.filter(p=>p.election_id>economics.elector.active_id) ?? [];
+    const futureStake = future.reduce((n,p)=>n+BigInt(p.members.find(m=>m.id===id)?.stake??"0"),0n);
+    const election = economics?.elector.election;
+    const unresolvedFinished = election?.finished && !future.some(p=>p.election_id===election.election_id);
+    const pending = election && !election.finished && !future.some(p=>p.election_id===election.election_id)
+      ? BigInt(election.members.find(m=>m.id===id)?.stake??"0") : 0n;
+    const activating = economics && !unresolvedFinished ? (futureStake + pending).toString() : null;
+    const held = frozenHeld === undefined || unresolvedFinished ? null : (frozenHeld + pending).toString();
+    const deactivating = economics ? economics.elector.past.filter(p=>p.election_id<economics.elector.active_id).reduce((n,p)=>n+BigInt(p.members.find(m=>m.id===id)?.stake??"0"),0n).toString() : null;
+    const rewardHistory = economics?.elector.past.flatMap((p) => {
+      const member = p.members.find((v) => v.id === id); if (!member) return [];
+      const bonus = member.banned ? 0n : BigInt(p.total_stake) ? BigInt(p.bonuses) * BigInt(member.stake) / BigInt(p.total_stake) : 0n;
+      const rate = percent(bonus, BigInt(member.stake));
+      const apy = member.banned || rate === null || !p.stake_held ? null : (Math.pow(1 + Number(bonus) / Number(BigInt(member.stake)), 31557600 / p.stake_held) - 1) * 100;
+      return [{ election_id: p.election_id, stake: member.stake, allocated_bonus: bonus.toString(), realized_reward: null,
+        unfreeze_at: p.unfreeze_at, banned: member.banned, estimated_apy: apy !== null && Number.isFinite(apy) ? apy : null,
+        source: "Elector retained allocation; not a payment receipt" }];
+    }) ?? [];
+    return { elected: set.validators.some(v => memberId(v) === id), validator_id: id, pool: `-1:${id}`, weight: m.weight, weight_share: percent(BigInt(m.weight), BigInt(set.total_weight)),
+      active_stake: frozen?.stake ?? (economics ? "0" : null), activating_stake: activating,
+      held_stake: held, deactivating_stake: deactivating,
+      returned_credit: economics ? economics.elector.credits[creditOwner] ?? "0" : null,
+      delegator_count: null, commission_percent: null, rewards: rewardHistory,
+      production: set.validators.some(v=>memberId(v)===id) ? production(counts.members[id] ?? 0, counts.total, members.length, counts.attributed, counts.set_bound === true) : {...production(0,0,members.length,0,false),expected:null,observed_blocks:counts.total},
+      client_version: null, protocol_version: null, location: null as GeoRecord | null };
+  });
+  return { version: 1 as const, observed_mc_seqno: snapshot.observed_mc_seqno, observed_at: snapshot.observed_at,
+    sources: { weight: "chain: CP34", stake: economics ? "chain: Elector at named checkpoint" : "unavailable: Elector snapshot",
+      production: counts.attributed ? "chain: attributed masterchain blocks" : "unavailable: header RPC prunes BlockExtra",
+      software: "unavailable: client release not encoded in gen_software", location: "unavailable: verified network DHT observer not exposed" },
+    term: termProgress(set.utime_since, set.utime_until, now, economics?.timing.begin_before ?? null, economics?.timing.end_before ?? null),
+    elected_count: members.length, total_weight: set.total_weight, total_stake: active?.total_stake ?? null,
+    total_effective_stake: active?.total_stake ?? null, open_election_stake: economics?.elector.election?.total_stake ?? null,
+    halting: halt, control, validators: rows };
+}
+export type ValidatorStatistics = ReturnType<typeof statistics>;
+export function composite(signingRatio: number | null, uptime: number | null, productionRatio: number | null): number | null {
+  const values = [signingRatio, uptime, productionRatio];
+  if (values.some((v) => v === null || !Number.isFinite(v) || v < 0)) return null;
+  return Math.round(values.reduce<number>((sum, v) => sum + Math.min(100, v ?? 0), 0) / 3 * 100) / 100;
+}
+export function weightedGroups(members: { weight: string; group: string | null }[]) {
+  const groups = new Map<string, bigint>();
+  for (const m of members) { const w = BigInt(m.weight); if (w < 0n) throw new Error("Negative concentration weight"); const key = m.group ?? "Unknown"; groups.set(key, (groups.get(key) ?? 0n) + w); }
+  const total = [...groups.values()].reduce((n, w) => n + w, 0n);
+  return [...groups].map(([group, weight]) => ({ group, weight: weight.toString(), share: percent(weight, total) })).sort((a,b) => a.group.localeCompare(b.group));
+}
+export function validateSet(set: ValidatorSetConfig) { return statistics({ observed_mc_seqno: 0, observed_at: 0, validator_set: set, signatures: [] }, null, {total:0,attributed:0,members:{}}, set.utime_since); }
