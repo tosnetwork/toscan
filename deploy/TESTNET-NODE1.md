@@ -20,6 +20,7 @@ id -u
 free -h
 df -h /var/lib
 ss -lntup
+test -f /sys/fs/cgroup/cgroup.controllers
 ```
 
 Expect UID 0, about 77 GiB free initially and only loopback access to the node's
@@ -302,8 +303,20 @@ must not be a ceremony directory. When collection is not yet judged, publish
 PENDING; don't delay freshness until a reward decision. Confirm the configured
 window includes the 00:00 UTC December 6 first expected sample.
 
-Install `publish.sh` as `%h/.local/lib/toscan/publish.sh` and the service/timer from
-[node1/](node1/) as user units on the **coordinator**, not node-1. Create 0600
+On the **coordinator**, using its reviewed checkout, install only the publisher
+and its user units:
+
+```bash
+SOURCE=<REVIEWED_TOSCAN_CHECKOUT>
+install -d -m 0700 "$HOME/.config/toscan" "$HOME/.local/lib/toscan" "$HOME/.config/systemd/user"
+install -m 0700 "$SOURCE/deploy/node1/publish.sh" "$HOME/.local/lib/toscan/publish.sh"
+install -m 0644 "$SOURCE/deploy/node1/toscan-uptime-publish.service" "$SOURCE/deploy/node1/toscan-uptime-publish.timer" "$HOME/.config/systemd/user/"
+ssh-keygen -t ed25519 -N '' -f <PRIVATE_PUBLISH_KEY>
+```
+
+Provision only its `.pub` file in the forced-command line on node-1 through the
+human operator. Pin the SSH host key through an independent trusted channel.
+Create 0600
 `%h/.config/toscan/publish.env` with absolute local paths:
 
 ```text

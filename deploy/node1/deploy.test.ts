@@ -15,6 +15,9 @@ const schema = JSON.parse(await readFile(new URL('../../src/data/uptime/validato
 const sample = await readFile(new URL('../../src/data/uptime/synthetic.json', import.meta.url));
 
 describe('native deployment boundaries', () => {
+  it('checks credential ordering and refusal with all privileged calls mocked', () => {
+    execFileSync('python3', ['-m', 'unittest', 'discover', '-s', 'deploy/node1']);
+  });
   it('matches the existing read-only gateway, with no submission escape', async () => {
     const template = await readFile(new URL('../default.conf.template', import.meta.url), 'utf8');
     const methods = template.match(/\(getMasterchainInfo\|([^)]*)\)/)?.[0].slice(1,-1).split('|');
