@@ -20,12 +20,14 @@ export type NetworkObserver = (adnlId: string) => Promise<NetworkObservation | n
 export interface GeoRecord { adnl_id: string; public_address: string; public_port: number | null; country: string | null; city: string | null; asn: number | null; provider: string | null; data_center: null; observed_at: number; expires_at: number; database: string; license: string }
 export interface GeoLookup { city(ip: string): CityResponse | null; asn(ip: string): AsnResponse | null }
 function label(value: unknown): string | null { return typeof value === "string" && value.length > 0 && value.length <= 160 ? value : null; }
-export async function locate(adnlId: string, observer: NetworkObserver | undefined, db: GeoLookup | undefined, now: number): Promise<GeoRecord | null> {
+export async function locate(adnlId: string, observer: NetworkObserver | undefined, db: GeoLookup | undefined, clock: () => number = () => Math.floor(Date.now()/1000)): Promise<GeoRecord | null> {
   if (!observer) return null;
   const observation = await observer(adnlId);
   if (!observation) return null;
+  // Resolver serialization/network I/O may take seconds after the chain snapshot.
+  const now = clock();
   if (observation.source !== "verified-dht" || observation.adnl_id !== adnlId || !Number.isSafeInteger(observation.observed_at)
-    || !Number.isSafeInteger(observation.expires_at) || observation.observed_at > now || observation.expires_at <= now) throw new Error("Unbound or expired network address observation");
+    || !Number.isSafeInteger(observation.expires_at) || observation.observed_at > now + 5 || observation.expires_at <= now) throw new Error("Unbound or expired network address observation");
   let parsed;
   try { parsed = ipaddr.process(observation.address); } catch { throw new Error("Invalid network address"); }
   if (parsed.range() !== "unicast") throw new Error("Network address is not public unicast");

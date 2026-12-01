@@ -25,7 +25,7 @@ it("resolves signed-owner network addresses, caches them, and works without geo 
   return `KEY: ${(wrong?Buffer.alloc(36):key).toString("base64")}\n`;
  });
  const observer=dhtObserver("resolver","global-config.json",2380,runner,()=>now);
- const result=await locate(id,observer,undefined,now);
+ const result=await locate(id,observer,undefined,()=>now);
  expect(result).toMatchObject({public_address:[8,8,4,4].join("."),public_port:30001,country:null,database:"not installed"});
  await observer(id);expect(runner).toHaveBeenCalledTimes(1);
  now=401;wrong=true;expect(await observer(id)).toBeNull();expect(runner).toHaveBeenCalledTimes(2);

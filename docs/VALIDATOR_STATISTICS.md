@@ -4,6 +4,11 @@ The public page combines independent read-only chain/network observations with
 the coordinator's published tally. Missing evidence is unknown, never zero or a
 healthy status. Reward decisions remain governed by Reward Acceptance.
 
+After six hours, cached coordinator signing, uptime, delinquency and composite
+scores become unavailable everywhere on the page. The original tally still
+anchors network identity; independently fresh chain figures can remain visible
+with their separate source labels.
+
 | Figure | Source / computation |
 | --- | --- |
 | Identity | Coordinator machine aliases, pool/validator ids, PQ key ids and ADNL hashes. Website/description/icon remain not provided; application metadata is never imported. |
@@ -55,6 +60,9 @@ index zero and the CP34 ADNL id. That client checks DHT key/value signatures,
 expiry and requested-key binding. The adapter also checks the returned serialized
 owner key hashes to the requested id. Only public unicast UDP addresses qualify.
 Failures become unknown and are negatively cached; one peer cannot stop indexing.
+Observation timestamps use the wall clock after the asynchronous lookup completes,
+with at most five seconds of future clock skew. Expiry is never extended by that
+allowance; expired entries are discarded before publication.
 
 Lookups are serialized, at least two seconds apart, with a five-second native
 query timeout and a 20-second process ceiling. Positive results live at most

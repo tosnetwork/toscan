@@ -48,3 +48,28 @@ it("keeps the table mounted, identities expanded and focus during background ref
  expect(document.activeElement).toBe(cell);expect(details.open).toBe(true);
  wrapper.unmount();
 });
+
+it("drops expired coordinator metrics while retaining fresh independent chain figures",async()=>{
+ vi.useFakeTimers();vi.setSystemTime(new Date((fixture.generated_at+6*3600-30)*1000));
+ const {statistics}=await import("../../services/query/src/validatorStatistics");
+ const id="1".repeat(64);
+ vi.stubGlobal("fetch",vi.fn(async(input:string|URL|Request)=>{
+  if(String(input).includes("validators-uptime"))return {ok:true,text:async()=>JSON.stringify(fixture)};
+  const now=Math.floor(Date.now()/1000);
+  const data=statistics({observed_at:now,observed_mc_seqno:42,signatures:[],validator_set:{utime_since:fixture.terms[0]!.since,utime_until:fixture.terms[0]!.until,total:1,main:1,total_weight:"100",validators:[{validator_id:id,public_key:null,adnl_address:id,weight:"100",cumulative_weight:"100"}]}},null,{total:1,attributed:1,set_bound:true,members:{[id]:1}},now);
+  return {ok:true,json:async()=>({ok:true,result:{...data,network:{global_id:2,zero_state:{...fixture.network.zero_state,workchain:-1}},checkpoint:{seqno:42,root_hash:"r",file_hash:"f"},indexed_mc_seqno:42,block_time:now,economics_error:null,block_protocol_versions:[]},history:[]})};
+ }));
+ const wrapper=mount(ValidatorUptimeView,{global:{stubs:{RouterLink:{template:"<a><slot /></a>"}}}});await flushPromises();
+ const row=()=>wrapper.get(".analytics-panel .data-table tbody tr");
+ expect(row().findAll("td")[3]!.text()).toContain("2 sample credits");
+ expect(row().findAll("td")[7]!.text()).not.toBe("Unavailable");
+ await vi.advanceTimersByTimeAsync(60000);await flushPromises();
+ expect(wrapper.find(".uptime-table").exists()).toBe(false);
+ expect(wrapper.text()).toContain("stale");
+ expect(wrapper.find(".analytics-panel table").exists()).toBe(true);
+ expect(row().findAll("td")[3]!.text()).toContain("Unavailable sample credits");
+ expect(row().findAll("td")[3]!.text()).toContain("Last signed Unavailable");
+ expect(row().findAll("td")[7]!.text()).toBe("Unavailable");
+ expect(wrapper.get(".analytics-panel").text()).toContain("0 known / 1 unknown");
+ wrapper.unmount();
+});

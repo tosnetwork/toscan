@@ -247,14 +247,14 @@ export class Projector {
       const selected=new Set(Array.from({length:Math.min(4,currentMembers.length)},(_,i)=>memberId(currentMembers[(this.networkCursor+i)%currentMembers.length]!)));
       this.networkCursor=currentMembers.length ? (this.networkCursor+selected.size)%currentMembers.length : 0;
       const currentIds=new Set(currentMembers.map(memberId));
-      for(const [id,location] of this.networkLocations)if(!currentIds.has(id)||location.expires_at<=snapshot.observed_at)this.networkLocations.delete(id);
+      for(const [id,location] of this.networkLocations)if(!currentIds.has(id)||location.expires_at<=Math.floor(Date.now()/1000))this.networkLocations.delete(id);
       const located = await Promise.all(data.validators.map(async (row) => {
         const member = snapshot.validator_set!.validators.find((m) => memberId(m) === row.validator_id);
         try {
           let location=this.networkLocations.get(row.validator_id)??null;
           if(location&&(!member || location.adnl_id!==normalizedId(member.adnl_address))){location=null;this.networkLocations.delete(row.validator_id);}
           if(member && selected.has(row.validator_id) && this.options.networkObserver){
-            location=await locate(normalizedId(member.adnl_address),this.options.networkObserver,this.options.geo,snapshot.observed_at);
+            location=await locate(normalizedId(member.adnl_address),this.options.networkObserver,this.options.geo);
             if(location)this.networkLocations.set(row.validator_id,location);else this.networkLocations.delete(row.validator_id);
           }
           return {...row,location,location_error:null};
@@ -266,6 +266,10 @@ export class Projector {
       }));
       const publicationAnchor=await this.rpc.blockId(target.workchain,target.shard,target.seqno);
       if(publicationAnchor.root_hash!==target.root_hash||publicationAnchor.file_hash!==target.file_hash)throw new Error("Statistics publication checkpoint changed");
+      // Earlier peers/cache entries can expire while the rest of the batch resolves.
+      for(const row of located)if(row.location && row.location.expires_at<=Math.floor(Date.now()/1000)){
+        row.location=null;this.networkLocations.delete(row.validator_id);
+      }
       await this.db.recordValidatorStatistics({...data, validators:located, rewards_error:rewardsError, economics_error: economicsError,
         block_time: Number.isSafeInteger(header.gen_utime) ? header.gen_utime : null, checkpoint: target, network: info.init && Number.isSafeInteger(header.global_id) ? {global_id:header.global_id,zero_state:info.init} : null,
         indexed_mc_seqno: this.metrics.indexed,

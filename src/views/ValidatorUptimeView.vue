@@ -35,7 +35,7 @@ function utc(seconds: number) { return new Date(seconds * 1000).toISOString().re
       <div class="heading-actions"><RouterLink class="button button--secondary" to="/validators/sets">Chain membership</RouterLink><button type="button" class="button button--secondary" @click="refresh">Refresh</button></div>
     </PageHeading>
     <p class="surface uptime-notice"><strong>Projection, not chain authority.</strong> Reward decisions follow <a href="https://github.com/tosnetwork/tos-ops/blob/main/testnet/REWARD-ACCEPTANCE-20261205.md">Reward Acceptance</a>. Pending is never a signed sample; not elected counts as missed unless excused. No reward qualification is inferred here.</p>
-    <ValidatorAnalytics :tally="data" />
+    <ValidatorAnalytics :tally="data" :now="now" />
     <LoadState :loading="loading" :error="error || (stale ? 'Validator uptime file is stale (older than six hours).' : null)" @retry="refresh">
       <template v-if="data">
         <section class="metric-strip" aria-label="Uptime summary">

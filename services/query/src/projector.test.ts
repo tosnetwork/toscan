@@ -262,3 +262,26 @@ it("bounds DHT work per refresh and rotates through only current validator ADNL 
  await sync(10);expect(observed).toEqual(current.validators.slice(0,4).map(v=>v.adnl_address));
  await sync(11);expect(observed.slice(4)).toEqual(current.validators.slice(4,8).map(v=>v.adnl_address));
 });
+
+it("keeps valid DHT locations when serialized lookups start after the chain snapshot",async()=>{
+ vi.useFakeTimers();vi.setSystemTime(new Date(1700000000000));
+ try {
+  const current=validatorSet("key",100);
+  current.total=4;current.main=4;current.total_weight="400";
+  current.validators=Array.from({length:4},(_,i)=>({...current.validators[0]!,validator_id:(i+1).toString(16).padStart(64,"0"),adnl_address:(i+20).toString(16).padStart(64,"0")}));
+  const rpc={masterchainInfo:async()=>({last:nativeFixture.signature.id}),blockId:async()=>nativeFixture.signature.id,call:async(method:string,params:{param?:number})=>method==="getConfigParam"?{validator_set:params.param===34?current:null}:{signatures:[]}} as unknown as TosRpc;
+  const saved:Record<string,unknown>[]=[];
+  const db={productionCounts:async()=>[],recordValidatorSet:async()=>{},recordValidatorStatistics:async(v:Record<string,unknown>)=>saved.push(v)} as unknown as ProjectionDb;
+  const projector=new Projector(db,rpc,new Metrics(),{sourceUrl:"http://source",batchSize:1,pollMs:1,contractSyncMs:1,networkObserver:async adnl_id=>{
+   await Promise.resolve();
+   vi.setSystemTime(Date.now()+2000); // The serialized resolver reaches the next peer.
+   const observed_at=Math.floor(Date.now()/1000);
+   return {adnl_id,address:[8,8,4,4].join("."),observed_at,expires_at:observed_at+300,source:"verified-dht"};
+  }});
+  await (projector as unknown as {syncValidators(seqno:number):Promise<void>}).syncValidators(10);
+  const rows=saved[0]!.validators as {location:{observed_at:number}|null;location_error:string|null}[];
+  expect(rows).toHaveLength(4);
+  expect(rows.every(r=>r.location!==null && r.location_error===null)).toBe(true);
+  expect(rows.map(r=>r.location!.observed_at)).toEqual([1700000002,1700000004,1700000006,1700000008]);
+ }finally{vi.useRealTimers();}
+});

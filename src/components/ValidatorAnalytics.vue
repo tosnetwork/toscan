@@ -1,12 +1,12 @@
 <script setup lang="ts">
 import { computed, toRef, ref } from "vue";
 import { fetchValidatorStatistics, verifyStatistics } from "@/api/validatorStatistics";
-import type { UptimeData } from "@/api/uptime";
+import { STALE_SECONDS, type UptimeData } from "@/api/uptime";
 import { useAsyncData } from "@/composables/useAsyncData";
 import { composite, percent, weightedGroups } from "../../services/query/src/validatorStatistics";
 import { formatTos } from "@/utils/format";
 import TrendChart from "./TrendChart.vue";
-const props=defineProps<{tally:UptimeData|null}>();
+const props=defineProps<{tally:UptimeData|null;now?:number}>();
 const {data,error,refresh}=useAsyncData(()=>fetchValidatorStatistics(props.tally),[toRef(props,"tally")],{refreshInterval:30000,retry:false});
 // A response accepted before the tally arrived must be checked again before
 // either chain figures or coordinator-derived scores can use the cached value.
@@ -16,10 +16,16 @@ const checked=computed(()=>{
  catch(reason){return {data:null,error:reason instanceof Error?reason.message:"Chain statistics verification failed."};}
 });
 const stats=computed(()=>checked.value.data?.result);
+// Keep the original tally as the network anchor even after its metrics expire.
+const freshTally=computed(()=>{
+ if(!props.tally)return null;
+ const age=(props.now??Date.now()/1000)-props.tally.generated_at;
+ return age>=-300 && age<=STALE_SECONDS ? props.tally : null;
+});
 const roleFilter=ref("all");
 const metricSort=ref("weight");
 const rows=computed(()=>stats.value?.validators.map(v=>{
- const tally=props.tally?.validators.find(p=>p.validator_id===v.validator_id);
+ const tally=freshTally.value?.validators.find(p=>p.validator_id===v.validator_id);
  return {...v,tally,score:composite(tally?.signing.ratio_to_best??null,tally?.uptime.percent??null,v.production.ratio)};
 })?.filter(v=>roleFilter.value==="all" || v.tally?.role===roleFilter.value).sort((a,b)=>{
  const metric=(v:typeof a)=>metricSort.value==="stake"?(v.active_stake===null?null:BigInt(v.active_stake)):metricSort.value==="score"?v.score:metricSort.value==="production"?v.production.ratio:metricSort.value==="signing"?(v.tally?.signing.ratio_to_best??null):metricSort.value==="name"?(v.tally?.node??v.pool):BigInt(v.weight);
@@ -32,14 +38,14 @@ const rows=computed(()=>stats.value?.validators.map(v=>{
 const delinquent=computed(()=>{
  let count=0,weight=0n,unknown=0;
  for(const v of (stats.value?.validators??[]).filter(v=>v.elected)) {
-   const samples=props.tally?.samples ?? [];
+   const samples=freshTally.value?.samples ?? [];
    const latest=[...samples].sort((a,b)=>b.start-a.start || Number(b.kind==="handover")-Number(a.kind==="handover"))[0];
-   const verdict=latest && stats.value && latest.start>=stats.value.term.since ? props.tally?.validators.find(t=>t.validator_id===v.validator_id)?.signing.delinquent : null;
+   const verdict=latest && stats.value && latest.start>=stats.value.term.since ? freshTally.value?.validators.find(t=>t.validator_id===v.validator_id)?.signing.delinquent : null;
    if(verdict===true){count++;weight+=BigInt(v.weight);}else if(verdict==null)unknown++;
  }
  return {count,weight:weight.toString(),unknown};
 });
-const currentTerm=computed(()=>props.tally?.terms.find(t=>t.since===stats.value?.term.since));
+const currentTerm=computed(()=>freshTally.value?.terms.find(t=>t.since===stats.value?.term.since));
 const timeSeries=computed(()=>[...(checked.value.data?.history??[])].sort((a,b)=>a.term.since-b.term.since));
 const country=computed(()=>weightedGroups((stats.value?.validators??[]).filter(v=>v.elected).map(v=>({weight:v.weight,group:v.location?.country??null}))));
 const asn=computed(()=>weightedGroups((stats.value?.validators??[]).filter(v=>v.elected).map(v=>({weight:v.weight,group:v.location?.asn?String(v.location.asn):null}))));
@@ -52,9 +58,10 @@ function ratio(v:number|null|undefined){return v==null?"Unavailable":`${v.toFixe
   <section class="surface page-surface analytics-panel" aria-label="Chain validator statistics">
     <header class="section-heading"><div><h2>Chain statistics</h2><p>Each figure identifies chain, coordinator or derived evidence. Unknown is never zero.</p></div><button class="button button--secondary" type="button" @click="refresh">Refresh chain</button></header>
     <p v-if="checked.error" role="status">Chain statistics unavailable: {{ checked.error }}</p><p v-else-if="!stats">Waiting for a named chain checkpoint.</p>
+    <p v-if="!freshTally" role="status">Coordinator metrics unavailable: no fresh tally. Signing, uptime, delinquency and composite scores are unavailable; chain-only figures are independent.</p>
     <template v-if="stats">
       <section class="metric-strip">
-        <div title="Chain: current CP34 term; ordinal from coordinator schedule"><small>Term</small><strong>{{ currentTerm ? `${currentTerm.id}/${tally?.terms.length}` : 'Outside published schedule' }}</strong><span>{{ ratio(stats.term.percent) }} · {{ stats.term.remaining_seconds }} s remaining</span></div>
+        <div title="Chain: current CP34 term; ordinal from coordinator schedule"><small>Term</small><strong>{{ currentTerm ? `${currentTerm.id}/${freshTally?.terms.length}` : freshTally ? 'Outside published schedule' : 'Coordinator schedule unavailable' }}</strong><span>{{ ratio(stats.term.percent) }} · {{ stats.term.remaining_seconds }} s remaining</span></div>
         <div title="Chain: checkpoint height"><small>Masterchain height</small><strong>{{ stats.observed_mc_seqno }}</strong><span>Indexed {{ stats.indexed_mc_seqno }}</span></div>
         <div title="Chain: Elector frozen stake, not CP34 normalized voting weight"><small>Active / effective stake</small><strong>{{ amount(stats.total_stake) }}</strong><span>Open election {{ amount(stats.open_election_stake) }}</span></div>
         <div title="Derived: current elected members joined to the latest judged coordinator window"><small>Delinquent</small><strong>{{ delinquent.count }} known / {{ delinquent.unknown }} unknown</strong><span>{{ ratio(percent(BigInt(delinquent.weight),BigInt(stats.total_weight))) }} voting weight known delinquent</span></div>
