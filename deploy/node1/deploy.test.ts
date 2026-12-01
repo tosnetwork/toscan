@@ -1,0 +1,200 @@
+// @vitest-environment node
+import { describe, it, expect, vi } from 'vitest';
+import { readFile, mkdtemp, readdir } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { Readable } from 'node:stream';
+import worker from '../cloudflare/worker.mjs';
+import { receive } from './receive-uptime.mjs';
+import { createEdgeServer, createReadQueue } from './edge.mjs';
+import { route, reads } from './routes.mjs';
+
+const schema = JSON.parse(await readFile(new URL('../../src/data/uptime/validators-uptime.v1.schema.json', import.meta.url), 'utf8'));
+const sample = await readFile(new URL('../../src/data/uptime/synthetic.json', import.meta.url));
+
+describe('native deployment boundaries', () => {
+  it('checks credential ordering and refusal with all privileged calls mocked', () => {
+    execFileSync('python3', ['-m', 'unittest', 'discover', '-s', 'deploy/node1']);
+  });
+  it('matches the existing read-only gateway, with no submission escape', async () => {
+    const template = await readFile(new URL('../default.conf.template', import.meta.url), 'utf8');
+    const methods = template.match(/\(getMasterchainInfo\|([^)]*)\)/)?.[0].slice(1,-1).split('|');
+    expect([...reads].sort()).toEqual(methods?.sort());
+    expect(route('/tos-rpc/sendMessage', 'POST')).toBeNull();
+    expect(route('/tos-rpc/getConfigParam', 'GET')).toBe('method');
+    expect(route('/tos-service-api/tasks', 'GET')).toBeNull();
+    expect(route('/data/private.json', 'GET')).toBeNull();
+    expect(route('/tos-service-api/explorer/staking/pools/0%3Aabcd', 'GET')).toBe('query');
+    expect(route('/tos-service-api/explorer/status', 'POST')).toBe('method');
+  });
+  it('atomically replaces only a closed-schema public file; invalid/oversize input preserves it', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'toscan-public-'));
+    await receive(Readable.from([sample]), dir, schema);
+    expect(await readFile(join(dir,'validators-uptime.v1.json'))).toEqual(sample);
+    const extra = {...JSON.parse(sample.toString()), private_roster: 'not public'};
+    await expect(receive(Readable.from([JSON.stringify(extra)]),dir,schema)).rejects.toThrow();
+    await expect(receive(Readable.from([Buffer.alloc(8*1024*1024+1)]),dir,schema)).rejects.toThrow();
+    expect(await readFile(join(dir,'validators-uptime.v1.json'))).toEqual(sample);
+    expect(await readdir(dir)).toEqual(['validators-uptime.v1.json']);
+  });
+  it('serves exact public JSON through a loopback server; absent files are not SPA HTML', async () => {
+    const dir = await mkdtemp(join(tmpdir(),'toscan-edge-'));
+    const server=createEdgeServer({PUBLIC_DIRECTORY:dir});
+    await new Promise<void>(resolve=>server.listen(0,'127.0.0.1',resolve));
+    const address=server.address();
+    if (!address || typeof address==='string') throw new Error('missing test listener');
+    const origin=`http://127.0.0.1:${address.port}`;
+    try {
+      expect((await fetch(origin+'/data/validators-uptime.v1.json')).status).toBe(404);
+      await receive(Readable.from([sample]),dir,schema);
+      expect(await (await fetch(origin+'/data/validators-uptime.v1.json')).text()).toBe(sample.toString());
+      expect((await fetch(origin+'/tos-rpc/sendMessage',{method:'POST'})).status).toBe(404);
+    } finally { server.closeAllConnections(); await new Promise<void>(resolve=>server.close(()=>resolve())); }
+  });
+  it('Worker strips incoming credentials, authenticates only to the pinned origin, never redirects or exposes data fallback', async () => {
+    const upstream=vi.fn().mockResolvedValue(new Response('{}'));
+    const deadline = vi.spyOn(AbortSignal, 'timeout');
+    vi.stubGlobal('fetch',upstream);
+    const env={ORIGIN:'https://origin.example',ACCESS_CLIENT_ID:'id',ACCESS_CLIENT_SECRET:'secret',ASSETS:{fetch:vi.fn().mockResolvedValue(new Response('shell'))}};
+    try {
+      const response=await worker.fetch(new Request('https://scan.example/data/validators-uptime.v1.json',{headers:{Authorization:'untrusted'}}),env);
+      expect(response.status).toBe(200);
+      expect(deadline).toHaveBeenCalledWith(40000);
+      expect(response.headers.get('cache-control')).toBe('no-store');
+      expect(upstream.mock.calls[0]?.[1].headers.Authorization).toBeUndefined();
+      expect(upstream.mock.calls[0]?.[1].headers['CF-Access-Client-Secret']).toBe('secret');
+      expect((await worker.fetch(new Request('https://scan.example/data/missing'),env)).status).toBe(404);
+      expect((await worker.fetch(new Request('https://scan.example/tos-rpc/sendMessage',{method:'POST'}),env)).status).toBe(404);
+      upstream.mockResolvedValue(new Response('',{status:302,headers:{Location:'https://elsewhere.example'}}));
+      expect((await worker.fetch(new Request('https://scan.example/healthz'),env)).status).toBe(502);
+    } finally { deadline.mockRestore(); vi.unstubAllGlobals(); }
+  });
+  it('renders capped, hardened units and loopback database settings without privileges', async () => {
+    const out=await mkdtemp(join(tmpdir(),'toscan-units-'));
+    execFileSync('python3',['deploy/node1/render.py',out]);
+    const query=await readFile(join(out,'toscan-query.service'),'utf8');
+    expect(query).toContain('MemoryMax=1G');
+    for (const name of ['query', 'source', 'edge', 'tunnel']) {
+      expect(await readFile(join(out, `toscan-${name}.service`), 'utf8')).toContain(`ExecStartPre=/usr/bin/python3 /opt/toscan/releases/60cd8be8c6f40201e70c3a457e3ebb035810dfbf/deploy/node1/check_ports.py ${name}`);
+    }
+    expect(await readFile(join(out, 'postgresql-16-main.conf'), 'utf8')).toContain('check_ports.py database');
+    expect(await readFile(join(out, 'toscan-tunnel.service'), 'utf8')).toContain('--metrics 127.0.0.1:18085');
+    const edge = await readFile('deploy/node1/edge.mjs', 'utf8');
+    expect(edge).toContain("server.listen(18083, '127.0.0.1')");
+    expect(edge).toContain('http://127.0.0.1:18082');
+    expect(edge).toContain('http://127.0.0.1:8081');
+    expect(await readFile(join(out,'postgresql.conf'),'utf8')).toContain('port = 18080');
+    expect(query).toContain('ProtectSystem=strict');
+    expect(query).toContain('User=toscan');
+    expect(query).not.toContain('tos-testnet-validator');
+    expect(await readFile(join(out,'postgresql.conf'),'utf8')).toContain("listen_addresses = '127.0.0.1'");
+    expect(await readFile(join(out,'toscan-tunnel.service'),'utf8')).toContain('--token-file /run/credentials/toscan-tunnel.service/tunnel-token');
+  });
+});
+
+// Delayed upstream makes a single page's parallel reads overlap deterministically.
+it.each([7, 20])('queues a page burst of %i reads without shedding', async (count) => {
+  const { request } = await import('node:http');
+  const upstream = vi.fn(async () => {
+    await new Promise(resolve => setTimeout(resolve, 20));
+    return new Response('{}');
+  });
+  vi.stubGlobal('fetch', upstream);
+  const server = createEdgeServer({});
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  const address = server.address();
+  if (!address || typeof address === 'string') throw new Error('missing listener');
+  try {
+    const codes = await Promise.all(Array.from({ length: count }, () => new Promise<number>((resolve, reject) => {
+      const req = request({ hostname: '127.0.0.1', port: address.port, path: '/tos-service-api/explorer/status' }, res => {
+        res.resume(); res.on('end', () => resolve(res.statusCode ?? 0));
+      });
+      req.on('error', reject); req.end();
+    })));
+    expect(codes).toEqual(Array(count).fill(200));
+  } finally {
+    vi.unstubAllGlobals(); server.closeAllConnections();
+    await new Promise<void>(resolve => server.close(() => resolve()));
+  }
+});
+
+it('keeps upstream work at four, drains FIFO, and sheds a full queue under sustained load', async () => {
+  const { request } = await import('node:http');
+  let releaseUpstream: () => void = () => {};
+  const held = new Promise<void>(resolve => { releaseUpstream = resolve; });
+  let active = 0, peak = 0;
+  const started: string[] = [], arrived: string[] = [];
+  const upstream = vi.fn(async (url: string) => {
+    started.push(new URL(url).searchParams.get('id') ?? '');
+    active++; peak = Math.max(peak, active);
+    await held;
+    active--;
+    return new Response('{}');
+  });
+  vi.stubGlobal('fetch', upstream);
+  const server = createEdgeServer({});
+  server.prependListener('request', req => {
+    arrived.push(new URL(req.url ?? '/', 'http://localhost').searchParams.get('id') ?? '');
+  });
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  const address = server.address();
+  if (!address || typeof address === 'string') throw new Error('missing listener');
+  let rejected = 0;
+  let queueIsFull: () => void = () => {};
+  const saturated = new Promise<void>(resolve => { queueIsFull = resolve; });
+  const pending = Array.from({ length: 72 }, (_, id) => new Promise<number>((resolve, reject) => {
+    const req = request({ hostname: '127.0.0.1', port: address.port, path: `/tos-service-api/explorer/status?id=${id}` }, res => {
+      res.resume(); res.on('end', () => {
+        if (res.statusCode === 503 && ++rejected === 4) queueIsFull();
+        resolve(res.statusCode ?? 0);
+      });
+    });
+    req.on('error', reject); req.end();
+  }));
+  const saturationTimeout = setTimeout(queueIsFull, 2000);
+  try {
+    await saturated;
+    expect(rejected).toBe(4);
+    expect(started).toHaveLength(4);
+    releaseUpstream();
+    const codes = await Promise.all(pending);
+    expect(codes.filter(code => code === 200)).toHaveLength(68);
+    expect(codes.filter(code => code === 503)).toHaveLength(4);
+    expect(peak).toBe(4);
+    expect(started).toEqual(arrived.slice(0, 68));
+  } finally {
+    clearTimeout(saturationTimeout);
+    releaseUpstream(); await Promise.allSettled(pending);
+    vi.unstubAllGlobals(); server.closeAllConnections();
+    await new Promise<void>(resolve => server.close(() => resolve()));
+  }
+});
+
+it('expires queued waits, removes disconnected waiters, and reuses permits without leaking listeners', async () => {
+  const { EventEmitter } = await import('node:events');
+  const response = () => Object.assign(new EventEmitter(), { destroyed: false });
+  vi.useFakeTimers();
+  const admit = createReadQueue();
+  const busy = await Promise.all(Array.from({ length: 4 }, () => admit(response())));
+  const disconnected = response(), expired = response();
+  const cancelled = admit(disconnected);
+  const timedOut = admit(expired);
+  let expiry: unknown = 'waiting';
+  void timedOut.then(value => { expiry = value; });
+  disconnected.emit('close');
+  try {
+    expect(await cancelled).toBeNull();
+    await vi.advanceTimersByTimeAsync(9999);
+    expect(expiry).toBe('waiting');
+    await vi.advanceTimersByTimeAsync(1);
+    expect(expiry).toBeNull();
+    expect(await timedOut).toBeNull();
+    expect(disconnected.listenerCount('close')).toBe(0);
+    expect(expired.listenerCount('close')).toBe(0);
+    busy[0]?.();
+    const next = await admit(response());
+    expect(typeof next).toBe('function');
+    next?.();
+  } finally { for (const release of busy) release?.(); vi.useRealTimers(); }
+});
