@@ -34,9 +34,31 @@ key. These are clients of the same chain, not a second statistics authority.
 The block reader invokes `lite-client getblock` for the full id already selected
 by the RPC, then independently checks the file SHA-256, root cell hash and block
 coordinates. It decodes the same BlockInfo/BlockExtra fields as block-json.
+Native attribution is optional background work: core RPC blocks/transactions are
+committed before any download and never wait for it. Each block exposes
+`attribution_status`: `unavailable`, `available` or `invalid`. Missing executables,
+timeouts and network/state-read failures remain unavailable. Invalid bytes or
+contradictory identities refuse attribution only; no partial evidence is accepted.
+Invalid entries are not automatically retried and require investigation of the
+source/tool before an approved query reindex, never an override of the evidence.
+
 One native block download runs at a time, with a 20-second process bound and a
 16 MiB BOC bound; private temporary directories are removed after each read.
 An independent committed block-json BOC/expected-output fixture checks decoding.
+
+Backfill uses the indexed masterchain block rows as its durable inbox. One worker
+claims at most four jobs per pass, then pauses 250 ms. Fresh/retry preference
+alternates, and failed reads back off from one minute to one hour. A five-minute
+claim lease makes interrupted work eligible again; an opaque claim token plus
+full block id fences late completions and replacements. No database lock spans
+native/network I/O. Attribution writes never modify transactions or the indexing
+checkpoint. Same-block reindexing preserves completed metadata; a replacement
+resets it. Shard attribution remains unavailable unless supplied by the node;
+this backfill computes masterchain production only.
+
+Unavailable/invalid blocks remain in the unknown production bucket at the named
+checkpoint. A partial backfill cannot turn into a complete production ratio.
+Concurrent indexing beyond that checkpoint is excluded from the counts.
 
 In the PQ protocol, `block-producer.cpp` passes
 `bus.local_id->validator_id` into CollateParams.creator; the collator writes that
@@ -60,6 +82,9 @@ index zero and the CP34 ADNL id. That client checks DHT key/value signatures,
 expiry and requested-key binding. The adapter also checks the returned serialized
 owner key hashes to the requested id. Only public unicast UDP addresses qualify.
 Failures become unknown and are negatively cached; one peer cannot stop indexing.
+Statistics/economics and DHT lookups run outside the core cycle, with one running
+and one latest-wins pending snapshot. Slow or stuck enrichment cannot queue an
+unbounded number of snapshots or delay transactions, governance or assets.
 Observation timestamps use the wall clock after the asynchronous lookup completes,
 with at most five seconds of future clock skew. Expiry is never extended by that
 allowance; expired entries are discarded before publication.
@@ -119,8 +144,9 @@ it cannot reconstruct that delta; it preserves the old checkpoint, reports the
 gap, and retries. Run continuously or use an archive-capable source. There is no
 claim of complete reward history from before indexing began.
 
-Schema migration 10 adds the block-to-set index and bounded reward state to the
-statistics projection introduced in migration 9. Back up the query database
+Migrations 9–11 add the statistics projection, block-to-set index, reward state
+and durable optional-attribution status/claims. Migration 11 adds no BOC archive;
+it stores only bounded scalar retry metadata alongside each existing block. Back up the query database
 before migrating. Rollback requires that backup or reindex; old binaries refuse
 newer schema versions. Reindexing the explorer never resets a validator.
 Election membership, Elector dictionary decoding and reward allocation share a

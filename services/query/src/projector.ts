@@ -10,7 +10,7 @@ import { Metrics } from "./metrics.js";
 import { pqSignatures } from "./pq.js";
 import type { PqSignatures } from "./pq.js";
 import { TosRpc, TosRpcError } from "./rpc.js";
-import type { ContractListResponse, DnsDomainHistoryResponse, ExplorerAsset, ExplorerContract, ExplorerStakingResponse, GovernanceSnapshot, TokenData, ValidatorSetSnapshot, ValidatorSetConfig } from "./types.js";
+import type { ContractListResponse, DnsDomainHistoryResponse, ExplorerAsset, ExplorerContract, ExplorerStakingResponse, GovernanceSnapshot, TokenData, BlockId, ValidatorSetSnapshot, ValidatorSetConfig } from "./types.js";
 
 export function unavailablePqSignatures(error: unknown): { signatures: []; signatures_available: false; signature_unavailable_reason: string } {
   if (error instanceof TosRpcError && error.errorInfo) throw error;
@@ -39,6 +39,8 @@ interface ProjectorOptions {
 
 export class Projector {
   private lastContractSync = 0;
+  private pendingStatistics?: {snapshot:ValidatorSetSnapshot;target:BlockId;config:{validator_set?:ValidatorSetConfig;config?:{bytes:string}}};
+  private statisticsBusy=false;
   private networkCursor = 0;
   private networkLocations = new Map<string,import("./validatorGeo.js").GeoRecord>();
 
@@ -210,13 +212,35 @@ export class Projector {
       signature_unavailable_reason: proof.signature_unavailable_reason,
     };
     await this.db.recordValidatorSet(snapshot);
+    // Latest-wins, one pending snapshot. Optional network work never runs under
+    // the core projection lease or holds up the next transaction batch.
+    if(snapshot.validator_set)this.pendingStatistics={snapshot,target,config};
+  }
+
+  async runOptionalOnce():Promise<void>{
+    if(this.statisticsBusy || !this.pendingStatistics)return;
+    const job=this.pendingStatistics;this.pendingStatistics=undefined;this.statisticsBusy=true;
+    try{await this.syncStatistics(job.snapshot,job.target,job.config);}
+    catch{console.warn("Optional validator statistics unavailable");}
+    finally{this.statisticsBusy=false;}
+  }
+
+  async runOptional(signal:AbortSignal):Promise<void>{
+    while(!signal.aborted){
+      await this.runOptionalOnce();
+      await delay(1000,undefined,{signal}).catch(()=>undefined);
+    }
+  }
+
+  private async syncStatistics(snapshot:ValidatorSetSnapshot,target:BlockId,config:{validator_set?:ValidatorSetConfig;config?:{bytes:string}}):Promise<void>{
+    const headSeqno=snapshot.observed_mc_seqno;
     if (snapshot.validator_set) {
      try {
       let economics = null, economicsError: string | null = null;
       try { economics = await collectEconomics(this.rpc, target); }
       catch (error) { economicsError = error instanceof TosRpcError ? "RPC unavailable at the named checkpoint" : "Elector/config evidence rejected at the named checkpoint"; }
       const setHash=config.config?.bytes ? Cell.fromBoc(Buffer.from(config.config.bytes,"base64"))[0]!.hash().toString("hex") : economics?.current_set_hash;
-      const raw = await this.db.productionCounts(snapshot.validator_set.utime_since, snapshot.validator_set.utime_until,setHash);
+      const raw = await this.db.productionCounts(snapshot.validator_set.utime_since, Math.max(snapshot.validator_set.utime_until,snapshot.observed_at+1),setHash,headSeqno);
       const counts = { total: 0, attributed: 0, members: {} as Record<string, number>,set_bound:true,software:{} as Record<string,{version:number;capabilities:string;blocks:number}[]> };
       const versions = new Map<string, number>();
       for (const row of raw) {

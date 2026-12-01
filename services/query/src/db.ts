@@ -2,7 +2,7 @@ import pg from "pg";
 import type { DnsDomainHistoryItem, ExplorerAsset, ExplorerContract, ExplorerStakingResponse, GovernanceSnapshot, JettonPosition, MasterchainBundle, NftPosition, ValidatorSetSnapshot } from "./types.js";
 
 const { Pool } = pg;
-const SCHEMA_VERSION = 10;
+const SCHEMA_VERSION = 11;
 const RAW_ADDRESS = /^-?\d+:[0-9a-f]{64}$/;
 const HEX_HASH = /^[0-9a-f]{64}$/;
 const DNS_LEASE_SECONDS = 31_622_400;
@@ -271,6 +271,12 @@ export class ProjectionDb {
         await client.query("CREATE TABLE IF NOT EXISTS explorer_validator_rewards (singleton boolean PRIMARY KEY DEFAULT true CHECK(singleton), data jsonb NOT NULL)");
         await client.query("INSERT INTO projection_schema_migrations(version) VALUES (10)");
       }
+      if (version < 11) {
+        await client.query("ALTER TABLE explorer_blocks ADD COLUMN IF NOT EXISTS attribution_status text NOT NULL DEFAULT 'unavailable' CHECK(attribution_status IN ('available','unavailable','invalid')), ADD COLUMN IF NOT EXISTS attribution_attempts integer NOT NULL DEFAULT 0 CHECK(attribution_attempts BETWEEN 0 AND 16), ADD COLUMN IF NOT EXISTS attribution_retry_at bigint NOT NULL DEFAULT 0, ADD COLUMN IF NOT EXISTS attribution_claim text");
+        await client.query("UPDATE explorer_blocks SET attribution_status='available' WHERE production_set_hash IS NOT NULL");
+        await client.query("CREATE INDEX IF NOT EXISTS explorer_blocks_attribution_due ON explorer_blocks((attribution_attempts>0),attribution_retry_at,seqno) WHERE workchain=-1 AND attribution_status='unavailable'");
+        await client.query("INSERT INTO projection_schema_migrations(version) VALUES(11)");
+      }
       await client.query("COMMIT");
     } catch (error) {
       await client.query("ROLLBACK");
@@ -445,6 +451,7 @@ export class ProjectionDb {
       root_hash: block.root_hash,
       file_hash: block.file_hash,
       gen_utime: block.gen_utime,
+      attribution_status: block.attribution_status ?? (block.production_set_hash ? "available" : "unavailable"),
       creator_id: block.creator_id ?? null,
       production_set_hash: block.production_set_hash ?? null,
       software_version: block.software_version ?? null,
@@ -516,17 +523,17 @@ export class ProjectionDb {
       );
       await client.query(
         `INSERT INTO explorer_blocks
-          (workchain,shard,seqno,root_hash,file_hash,gen_utime,observed_mc_seqno,indexed_at,creator_id,production_set_hash,software_version,software_capabilities)
+          (workchain,shard,seqno,root_hash,file_hash,gen_utime,observed_mc_seqno,indexed_at,creator_id,production_set_hash,software_version,software_capabilities,attribution_status)
          SELECT x.workchain,x.shard,x.seqno,x.root_hash,x.file_hash,x.gen_utime,
-                x.observed_mc_seqno,$2,x.creator_id,x.production_set_hash,x.software_version,x.software_capabilities
+                x.observed_mc_seqno,$2,x.creator_id,x.production_set_hash,x.software_version,x.software_capabilities,x.attribution_status
          FROM jsonb_to_recordset($1::jsonb) AS x(
            workchain integer, shard numeric(20,0), seqno integer, root_hash text,
-           file_hash text, gen_utime integer, observed_mc_seqno integer, creator_id text, production_set_hash text, software_version integer, software_capabilities text
+           file_hash text, gen_utime integer, observed_mc_seqno integer, creator_id text, production_set_hash text, software_version integer, software_capabilities text, attribution_status text
          )
          ON CONFLICT (workchain,shard,seqno) DO UPDATE SET
            root_hash=EXCLUDED.root_hash,file_hash=EXCLUDED.file_hash,
            gen_utime=EXCLUDED.gen_utime,observed_mc_seqno=EXCLUDED.observed_mc_seqno,
-           indexed_at=EXCLUDED.indexed_at,creator_id=EXCLUDED.creator_id,production_set_hash=EXCLUDED.production_set_hash,software_version=EXCLUDED.software_version,software_capabilities=EXCLUDED.software_capabilities`,
+           indexed_at=EXCLUDED.indexed_at,creator_id=CASE WHEN explorer_blocks.root_hash=EXCLUDED.root_hash AND explorer_blocks.file_hash=EXCLUDED.file_hash THEN explorer_blocks.creator_id ELSE EXCLUDED.creator_id END,production_set_hash=CASE WHEN explorer_blocks.root_hash=EXCLUDED.root_hash AND explorer_blocks.file_hash=EXCLUDED.file_hash THEN explorer_blocks.production_set_hash ELSE EXCLUDED.production_set_hash END,software_version=CASE WHEN explorer_blocks.root_hash=EXCLUDED.root_hash AND explorer_blocks.file_hash=EXCLUDED.file_hash THEN explorer_blocks.software_version ELSE EXCLUDED.software_version END,software_capabilities=CASE WHEN explorer_blocks.root_hash=EXCLUDED.root_hash AND explorer_blocks.file_hash=EXCLUDED.file_hash THEN explorer_blocks.software_capabilities ELSE EXCLUDED.software_capabilities END,attribution_status=CASE WHEN explorer_blocks.root_hash=EXCLUDED.root_hash AND explorer_blocks.file_hash=EXCLUDED.file_hash THEN explorer_blocks.attribution_status ELSE EXCLUDED.attribution_status END,attribution_attempts=CASE WHEN explorer_blocks.root_hash=EXCLUDED.root_hash AND explorer_blocks.file_hash=EXCLUDED.file_hash THEN explorer_blocks.attribution_attempts ELSE 0 END,attribution_retry_at=CASE WHEN explorer_blocks.root_hash=EXCLUDED.root_hash AND explorer_blocks.file_hash=EXCLUDED.file_hash THEN explorer_blocks.attribution_retry_at ELSE 0 END,attribution_claim=CASE WHEN explorer_blocks.root_hash=EXCLUDED.root_hash AND explorer_blocks.file_hash=EXCLUDED.file_hash THEN explorer_blocks.attribution_claim ELSE NULL END`,
         [JSON.stringify(blockRows), indexedAt],
       );
       if (transactions.length > 0) {
@@ -661,18 +668,46 @@ export class ProjectionDb {
     );
   }
 
-  async productionCounts(_since: number, _until: number, setHash?: string): Promise<Array<{creator_id: string | null; count: number; software_version: number | null; software_capabilities: string | null}>> {
+  async claimAttribution(token:string,now:number,preferRetry:boolean):Promise<import("./attributionBackfill.js").AttributionJob|null>{
+    if(!Number.isSafeInteger(now)||now<0||now>Number.MAX_SAFE_INTEGER-3600)throw new Error("Invalid attribution clock");
+    for(const retry of [preferRetry,!preferRetry]){
+      const result=await this.pool.query<import("./attributionBackfill.js").AttributionJob>(`WITH candidate AS (
+        SELECT workchain,shard,seqno FROM explorer_blocks WHERE workchain=-1 AND attribution_status='unavailable'
+          AND attribution_retry_at<=$2 AND (attribution_attempts>0)=$4
+        ORDER BY attribution_retry_at,seqno LIMIT 1 FOR UPDATE SKIP LOCKED
+      ) UPDATE explorer_blocks b SET attribution_claim=$1,attribution_retry_at=$3,attribution_attempts=LEAST(b.attribution_attempts,15)+1
+        FROM candidate c WHERE b.workchain=c.workchain AND b.shard=c.shard AND b.seqno=c.seqno
+        RETURNING b.workchain,b.shard::text,b.seqno,b.root_hash,b.file_hash,b.gen_utime,b.attribution_claim,b.attribution_attempts`,[token,now,now+300,retry]);
+      if(result.rows[0])return result.rows[0];
+    }
+    return null;
+  }
+  async finishAttribution(job:import("./attributionBackfill.js").AttributionJob,result:import("./blockObservation.js").AttributionResult,retryAt:number):Promise<boolean>{
+    if(!Number.isSafeInteger(retryAt)||retryAt<0)throw new Error("Invalid attribution retry time");
+    const updated=await this.pool.query(`UPDATE explorer_blocks SET creator_id=$7,production_set_hash=$8,software_version=$9,software_capabilities=$10,
+      attribution_status=$11,attribution_retry_at=$12,attribution_claim=NULL
+      WHERE workchain=$1 AND shard=$2 AND seqno=$3 AND root_hash=$4 AND file_hash=$5 AND attribution_claim=$6`,
+      [job.workchain,job.shard,job.seqno,job.root_hash,job.file_hash,job.attribution_claim,result.creator_id,result.production_set_hash,result.software_version,result.software_capabilities,result.attribution_status,result.attribution_status==="unavailable"?retryAt:0]);
+    return updated.rowCount===1;
+  }
+
+  async productionCounts(since: number, until: number, setHash?: string, checkpointSeqno=2147483647): Promise<Array<{creator_id: string | null; count: number; software_version: number | null; software_capabilities: string | null}>> {
     const result = await this.pool.query<{creator_id: string | null; count: number; software_version: number | null; software_capabilities: string | null}>(
-      `WITH variants AS (
+      `WITH observations AS (
+         SELECT CASE WHEN production_set_hash=$1 AND attribution_status='available' THEN creator_id ELSE NULL END creator_id,
+           CASE WHEN production_set_hash=$1 AND attribution_status='available' THEN software_version ELSE NULL END software_version,
+           CASE WHEN production_set_hash=$1 AND attribution_status='available' THEN software_capabilities ELSE NULL END software_capabilities
+         FROM explorer_blocks WHERE workchain=-1 AND seqno<=$4 AND (production_set_hash=$1 OR (production_set_hash IS NULL AND gen_utime>=$2 AND gen_utime<$3))
+       ), variants AS (
          SELECT creator_id,software_version,software_capabilities,count(*) blocks,
            row_number() OVER(PARTITION BY creator_id ORDER BY count(*) DESC,software_version,software_capabilities) ordinal
-         FROM explorer_blocks WHERE workchain=-1 AND production_set_hash=$1
+         FROM observations
          GROUP BY creator_id,software_version,software_capabilities
        ), bounded AS (
          SELECT creator_id,CASE WHEN ordinal<=16 THEN software_version ELSE NULL END software_version,
            CASE WHEN ordinal<=16 THEN software_capabilities ELSE NULL END software_capabilities,blocks FROM variants
        ) SELECT creator_id,software_version,software_capabilities,sum(blocks)::int count FROM bounded
-       GROUP BY creator_id,software_version,software_capabilities ORDER BY creator_id,software_version,software_capabilities`, [setHash ?? null]);
+       GROUP BY creator_id,software_version,software_capabilities ORDER BY creator_id,software_version,software_capabilities`, [setHash ?? null,since,until,checkpointSeqno]);
     return result.rows;
   }
 
@@ -681,7 +716,7 @@ export class ProjectionDb {
     return result.rows[0]?.data ?? null;
   }
   async recordValidatorRewardState(data:import("./validatorRewards.js").RewardState):Promise<void> {
-    await this.pool.query("INSERT INTO explorer_validator_rewards(singleton,data) VALUES(true,$1) ON CONFLICT(singleton) DO UPDATE SET data=EXCLUDED.data",[data]);
+    await this.pool.query("INSERT INTO explorer_validator_rewards(singleton,data) VALUES(true,$1) ON CONFLICT(singleton) DO UPDATE SET data=EXCLUDED.data WHERE (explorer_validator_rewards.data->>'seqno')::bigint<=(EXCLUDED.data->>'seqno')::bigint",[data]);
   }
   async recordValidatorStatistics<T extends {term: {since: number}; observed_mc_seqno: number; observed_at: number}>(data: T): Promise<void> {
     const client = await this.pool.connect();

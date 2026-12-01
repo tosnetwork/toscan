@@ -130,11 +130,22 @@ it("attributes a switching block to the pre-state stable validator id, not its P
   if(method==="shards")return response({shards:[]});
   if(method==="getBlockTransactionsExt")return response({id,incomplete:false,transactions:[]});
   if(method==="getBlockHeader")return response({id,gen_utime:1700000000});
-  if(method==="lookupBlock")return response({...id,seqno:1});
+  if(method==="lookupBlock")return response({...id,seqno:body.seqno});
   if(method==="getConfigParam")return response({config:{bytes:empty.toBoc().toString("base64")},validator_set:{validators:[{validator_id:creator,key_id:"b".repeat(64)}]}});
   throw new Error("Unexpected method");
  }));
  const rpc=new TosRpc({baseUrl:"http://node",blockReader:async()=>bytes});
- expect((await rpc.masterchainBundle(id.shard,2)).blocks[0]).toMatchObject({creator_id:creator,software_version:16,software_capabilities:"123",production_set_hash:empty.hash().toString("hex")});
+ expect((await rpc.masterchainBundle(id.shard,2)).blocks[0]).toMatchObject({attribution_status:"unavailable",creator_id:null});
+ expect(await rpc.attributeBlock(id)).toMatchObject({attribution_status:"available",creator_id:creator,software_version:16,software_capabilities:"123",production_set_hash:empty.hash().toString("hex")});
  expect(calls.find(c=>c.method==="getConfigParam")).toMatchObject({param:34,seqno:1});
+});
+
+it.each([{created_by:"invalid"},{created_by:{toString:{}}},{gen_software:{version:16,capabilities:{toString:{}}}},{gen_software:"invalid"}])("drops invalid optional metadata without refusing the RPC block: %j",async(metadata)=>{
+ const id={workchain:-1,shard:"-9223372036854775808",seqno:1,root_hash:"r",file_hash:"f"};
+ vi.stubGlobal("fetch",vi.fn(async(input:string|URL|Request)=>{
+  const method=new URL(String(input)).pathname.slice(1);
+  return response(method==="shards"?{shards:[]}:method==="getBlockHeader"?{id,gen_utime:1,...metadata}:{id,incomplete:false,transactions:[]});
+ }));
+ const result=await new TosRpc({baseUrl:"http://node",blockReader:async()=>Buffer.from("invalid")}).masterchainBundle(id.shard,1);
+ expect(result.blocks[0]).toMatchObject({attribution_status:"invalid",creator_id:null,gen_utime:1});
 });

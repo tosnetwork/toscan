@@ -3,6 +3,17 @@ import { createHash } from "node:crypto";
 import { Cell } from "@ton/core";
 import type { BlockId } from "./types.js";
 import { normalizedId } from "./validatorStatistics.js";
+export class InvalidAttributionEvidence extends Error {}
+export interface AttributionResult {
+  attribution_status: "available" | "unavailable" | "invalid";
+  creator_id: string | null;
+  production_set_hash: string | null;
+  software_version: number | null;
+  software_capabilities: string | null;
+}
+export function emptyAttribution(status: "unavailable" | "invalid" = "unavailable"): AttributionResult {
+  return {attribution_status:status,creator_id:null,production_set_hash:null,software_version:null,software_capabilities:null};
+}
 export type BlockReader = (id: BlockId) => Promise<Buffer>;
 export function decodeBlockObservation(bytes: Buffer, id: BlockId) {
   if (bytes.length > 16 * 1024 * 1024 || createHash("sha256").update(bytes).digest("hex") !== normalizedId(id.file_hash)) throw new Error("Block file hash differs");

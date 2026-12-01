@@ -96,7 +96,7 @@ export function statistics(snapshot: ValidatorSetSnapshot, economics: ValidatorE
   });
   return { history_rows, version: 1 as const, observed_mc_seqno: snapshot.observed_mc_seqno, observed_at: snapshot.observed_at,
     sources: { weight: "chain: CP34", stake: economics ? "chain: Elector at named checkpoint" : "unavailable: Elector snapshot",
-      production: counts.attributed ? "chain: attributed masterchain blocks" : "unavailable: configure the native block reader",
+      production: counts.attributed ? "chain: attributed masterchain blocks" : "unavailable: block attribution pending or refused",
       software: "chain: protocol version/capabilities from produced blocks; client release not broadcast", location: "network: signed DHT address list plus optional offline databases" },
     term: termProgress(set.utime_since, set.utime_until, now, economics?.timing.begin_before ?? null, economics?.timing.end_before ?? null),
     elected_count: members.length, total_weight: set.total_weight, total_stake: active?.total_stake ?? null,

@@ -5,7 +5,7 @@ import { mkdtemp, readFile, readdir, stat, unlink, rmdir } from "node:fs/promise
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import ipaddr from "ipaddr.js";
-import type { BlockReader } from "./blockObservation.js";
+import { InvalidAttributionEvidence, type BlockReader } from "./blockObservation.js";
 import type { NetworkObservation, NetworkObserver } from "./validatorGeo.js";
 import { normalizedId } from "./validatorStatistics.js";
 export type Runner = (binary:string,args:string[])=>Promise<string>;
@@ -18,13 +18,13 @@ class Lane {
 export function nativeBlockReader(binary:string,config:string,runner:Runner=execute):BlockReader {
  const lane=new Lane();
  return id=>lane.run(async()=>{
-  if(!Number.isSafeInteger(id.seqno)||id.seqno<1||!Number.isInteger(id.workchain)||! /^-?[0-9]{1,20}$/.test(id.shard))throw new Error("Invalid block coordinates");
+  if(!Number.isSafeInteger(id.seqno)||id.seqno<1||!Number.isInteger(id.workchain)||! /^-?[0-9]{1,20}$/.test(id.shard))throw new InvalidAttributionEvidence("Invalid block coordinates");
   const root=normalizedId(id.root_hash),file=normalizedId(id.file_hash).toUpperCase();
   const dir=await mkdtemp(join(tmpdir(),"explorer-block-"));
   try {
    await runner(binary,["-C",config,"-D",dir,"-t","15","-c",`getblock (${id.workchain},${BigInt.asUintN(64,BigInt(id.shard)).toString(16).padStart(16,"0")},${id.seqno}):${root}:${file}`]);
    const path=join(dir,...[0,2,4,6].map(i=>file.slice(i,i+2)),`${file}.boc`);
-   const size=await stat(path);if(!size.isFile()||size.size>16*1024*1024)throw new Error("Block exceeds observation bound");
+   const size=await stat(path);if(!size.isFile()||size.size>16*1024*1024)throw new InvalidAttributionEvidence("Block exceeds observation bound");
    return await readFile(path);
   } finally {await clean(dir);}
  });

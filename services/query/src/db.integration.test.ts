@@ -48,7 +48,7 @@ suite("PostgreSQL projection", () => {
     db = new ProjectionDb(databaseUrl!);
     await db.migrate();
     await db.migrate();
-    expect(await db.schemaVersion()).toBe(10);
+    expect(await db.schemaVersion()).toBe(11);
     await db.resetChain();
     await db.pool.query("TRUNCATE explorer_address_labels");
   });
@@ -483,5 +483,39 @@ suite("PostgreSQL projection", () => {
   expect(groups.find(g=>g.software_version===null)?.count).toBe(1);
   const state={seqno:920,elector:{active_id:1,active_hash:"h",credits:{},election:null,past:[]},records:[]};
   await db.recordValidatorRewardState(state);expect(await db.validatorRewardState()).toEqual(state);
+ });
+ it("retries attribution durably, preserves same-block results, and fences replaced blocks",async()=>{
+  await db.resetChain();
+  const pending={...block(1100,"attribution-pending"),attribution_status:"unavailable" as const};
+  await db.applyBundle(bundle(pending.seqno,[pending]));
+  const now=9000000000;
+  const claims=await Promise.all([db.claimAttribution("first",now,false),db.claimAttribution("other",now,false)]);
+  expect(claims.filter(Boolean)).toHaveLength(1);
+  const job=claims.find(Boolean);
+  expect(job?.seqno).toBe(1100);
+  const empty={creator_id:null,production_set_hash:null,software_version:null,software_capabilities:null};
+  expect(await db.finishAttribution(job!,{...empty,attribution_status:"unavailable"},now+60)).toBe(true);
+  expect(await db.claimAttribution("early",now+59,true)).toBeNull();
+  const retry=await db.claimAttribution("second",now+60,true);expect(retry?.seqno).toBe(1100);
+  const good={attribution_status:"available" as const,creator_id:"a".repeat(64),production_set_hash:"verified-set",software_version:16,software_capabilities:"3"};
+  expect(await db.finishAttribution(retry!,good,0)).toBe(true);
+  await db.applyBundle(bundle(pending.seqno,[pending]));
+  const kept=await db.pool.query("SELECT attribution_status,creator_id FROM explorer_blocks WHERE workchain=-1 AND seqno=1100");
+  expect(kept.rows[0]).toMatchObject({attribution_status:"available",creator_id:good.creator_id});
+  const replacement={...block(1100,"replacement"),attribution_status:"unavailable" as const};
+  await db.applyBundle(bundle(1100,[replacement]));
+  expect(await db.finishAttribution(retry!,good,0)).toBe(false);
+  const replacementJob=await db.claimAttribution("replacement",now+400,false);expect(replacementJob?.root_hash).toBe(replacement.root_hash);
+  // A crashed claim becomes eligible again, and its old token cannot finish it.
+  expect(await db.claimAttribution("premature",now+699,true)).toBeNull();
+  const reclaimed=await db.claimAttribution("reclaimed",now+700,true);expect(reclaimed?.seqno).toBe(1100);
+  expect(await db.finishAttribution(replacementJob!,good,0)).toBe(false);
+  expect(await db.finishAttribution(reclaimed!,good,0)).toBe(true);
+  const unknown={...block(1101,"missing-metadata"),attribution_status:"unavailable" as const};
+  await db.applyBundle(bundle(1101,[unknown]));
+  const counts=await db.productionCounts(unknown.gen_utime,unknown.gen_utime+1,"verified-set");
+  expect(counts.some(r=>r.creator_id===null && r.count>0)).toBe(true);
+  const earlier=await db.productionCounts(unknown.gen_utime,unknown.gen_utime+1,"verified-set",1100);
+  expect(earlier.some(r=>r.creator_id===null)).toBe(false);
  });
 });

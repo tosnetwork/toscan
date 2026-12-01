@@ -97,6 +97,7 @@ export interface ProjectedBlock {
   gen_utime: number;
   observed_mc_seqno: number;
   transactions: ProjectedTransaction[];
+  attribution_status?: "available" | "unavailable" | "invalid";
   creator_id?: string | null;
   production_set_hash?: string | null;
   software_version?: number | null;

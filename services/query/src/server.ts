@@ -197,7 +197,8 @@ const DNS_CURRENT_SELECT = `SELECT d.*,
    d.renewal_deadline IS NOT NULL AND extract(epoch FROM now())::bigint<=d.renewal_deadline) safe_current
   FROM explorer_dns_domains d`;
 
-const BLOCK_SELECT = `SELECT b.*,
+const BLOCK_SELECT = `SELECT b.workchain,b.shard,b.seqno,b.root_hash,b.file_hash,b.gen_utime,b.observed_mc_seqno,b.indexed_at,
+  b.creator_id,b.production_set_hash,b.software_version,b.software_capabilities,b.attribution_status,
   (SELECT count(*) FROM explorer_transactions t
    WHERE t.workchain=b.workchain AND t.shard=b.shard AND t.seqno=b.seqno) AS tx_count
   FROM explorer_blocks b`;
