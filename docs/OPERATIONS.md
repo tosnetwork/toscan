@@ -145,7 +145,9 @@ The versioned schema is mirrored at
 Runtime validation rejects unknown fields/versions, inconsistent totals and
 publications older than six hours. Refresh at least every four hours even when
 a sample is pending. A missing, stale or invalid file produces an explicit error,
-not preview data. Scheduled probes cannot stand in for missing handover probes.
+not preview data. Probe observations bind to expected sample times; coincident
+scheduled and handover slots share an observation, but a probe at another time
+cannot stand in for a missing handover capture.
 
 The synthetic fixture at
 [src/data/uptime/synthetic.json](../src/data/uptime/synthetic.json) is produced by

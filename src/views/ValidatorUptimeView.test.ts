@@ -12,7 +12,7 @@ it("renders sample cells, accessible labels, standby probes and filters", async 
   const wrapper = setup(); await flushPromises();
   expect(wrapper.text()).toContain("Projection, not chain authority");
   expect(wrapper.findAll("tbody tr")).toHaveLength(3);
-  expect(wrapper.findAll(".uptime-cells [data-state='signed']")).toHaveLength(3);
+  expect(wrapper.findAll(".uptime-cells [data-state='signed']")).toHaveLength(4);
   expect(wrapper.find(".uptime-cells span").attributes("title")).toContain("handover-");
   expect(wrapper.find("meter").attributes("low")).toBe("85");
   for (const state of ["signed", "missed", "excused", "pending", "not-elected"]) {
