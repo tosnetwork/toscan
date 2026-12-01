@@ -39,6 +39,9 @@ describe("validator statistics",()=>{
   it("computes production share and marks incomplete creator coverage unknown",()=>{
     expect(production(1,4,2,4)).toMatchObject({expected:2,ratio:50,shortfall_percent:50});
     expect(production(3,4,2,4).ratio).toBe(150);
+    expect(production(1,4,2,4,true,0.25)).toMatchObject({expected:1,ratio:100,uniform_reference:2});
+    expect(production(1,4,2,4,true,0.75).expected).toBe(3);
+    expect(production(1,4,2,4,true,0.75).ratio).toBeCloseTo(100/3,10);
     expect(production(1,4,2,3).ratio).toBeNull();
     expect(production(1,4,2,4,false).ratio).toBeNull();
     expect(()=>production(5,4,2,4)).toThrow();
@@ -92,4 +95,12 @@ describe("validator statistics",()=>{
     expect(composite(100,85,150)).toBe(95);
     expect(composite(100,85,null)).toBeNull();
   });
+});
+
+it("exposes per-validator block protocol reports and keeps realized reward history after departure",()=>{
+ const s=snapshot();
+ const record={validator_id:"3".repeat(64),owner:"4".repeat(64),election_id:900,stake:"100",allocated_bonus:"7",realized_reward:"7",credited_amount:"107",unfreeze_at:1200,banned:false,estimated_apy:1,credit_block:{workchain:-1,shard:"s",seqno:5,root_hash:"r",file_hash:"f"},source:"Elector unfreeze"};
+ const data=statistics(s,null,{total:2,attributed:2,members:{[id]:2},set_bound:true,software:{[id]:[{version:16,capabilities:"9223372036854775808",blocks:2}]}},1500,[record]);
+ expect(data.validators.find(v=>v.validator_id===id)).toMatchObject({protocol_version:16,protocol_reports:[{version:16,capabilities:"9223372036854775808",blocks:2}],client_version:null});
+ expect(data.validators.find(v=>v.validator_id===record.validator_id)?.rewards).toEqual([record]);
 });

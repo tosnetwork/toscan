@@ -15,9 +15,9 @@ it("renders real chain figures with sources, unknown coverage and no fabricated 
  expect(wrapper.text()).toContain("Halting coefficient");
  expect(wrapper.findAll(".data-table-wrap").every(w=>w.attributes("tabindex")==="0" && Boolean(w.attributes("aria-label")))).toBe(true);
  expect(wrapper.text()).toContain("Unknown: 100.00%");
- expect(wrapper.text()).toContain("Uniform reference");
+ expect(wrapper.text()).toContain("Weight reference");
  expect(wrapper.text()).toContain("Unavailable · 0 attributed");
- expect(wrapper.text()).toContain("Realized rewards need settlement receipts");
+ expect(wrapper.text()).toContain("Realized reward means the Elector credited");
  expect(wrapper.text()).toContain("0 known / 2 unknown");
  wrapper.unmount();
 });

@@ -85,3 +85,13 @@ export async function collectEconomics(rpc: TosRpc, block: BlockId): Promise<Val
   if (after.root_hash !== block.root_hash || after.file_hash !== block.file_hash) throw new Error("Statistics checkpoint changed");
   return { block, timing: decodeTiming(timingCell), elector, current_set_hash };
 }
+
+export async function readElectorAt(rpc:TosRpc,seqno:number):Promise<{block:BlockId;elector:ElectorState}> {
+ const block=await rpc.blockId(-1,"-9223372036854775808",seqno);
+ const conf=await rpc.call<{config:{bytes:string}}>("getConfigParam",{param:1,seqno});
+ const a=cell(conf.config.bytes).beginParse(),address=`-1:${a.loadBuffer(32).toString("hex")}`;end(a);
+ const info=await rpc.call<{data:string}>("getAddressInformation",{address,seqno});
+ const after=await rpc.blockId(-1,block.shard,seqno);
+ if(after.root_hash!==block.root_hash||after.file_hash!==block.file_hash)throw new Error("Reward state checkpoint changed");
+ return {block,elector:decodeElector(info.data)};
+}

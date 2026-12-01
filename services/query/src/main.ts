@@ -1,3 +1,4 @@
+import { dhtObserver, nativeBlockReader } from "./nativeObservers.js";
 import { openGeo } from "./validatorGeo.js";
 import { ProjectionDb } from "./db.js";
 import { Metrics } from "./metrics.js";
@@ -14,13 +15,15 @@ const metrics = new Metrics();
 const checkpoint = await db.checkpoint();
 metrics.indexed = checkpoint.seqno;
 const rpc = new TosRpc({
+  blockReader: process.env.QUERY_GLOBAL_CONFIG ? nativeBlockReader(process.env.QUERY_LITE_CLIENT ?? "lite-client", process.env.QUERY_GLOBAL_CONFIG) : undefined,
   baseUrl: process.env.TOS_RPC_UPSTREAM ?? "http://127.0.0.1:8011",
   apiKey: process.env.TOS_RPC_API_KEY,
   timeoutMs: Number(process.env.TOS_RPC_TIMEOUT_MS ?? 15_000),
   requestsPerSecond: Number(process.env.QUERY_RPC_REQUESTS_PER_SECOND ?? 40),
 });
 const projector = new Projector(db, rpc, metrics, {
-  geo: await openGeo(process.env.QUERY_GEO_CITY_DATABASE, process.env.QUERY_GEO_ASN_DATABASE),
+  networkObserver: process.env.QUERY_GLOBAL_CONFIG ? dhtObserver(process.env.QUERY_DHT_RESOLVE ?? "dht-resolve", process.env.QUERY_GLOBAL_CONFIG, Number(process.env.QUERY_DHT_PORT ?? 2380)) : undefined,
+  geo: await openGeo(process.env.QUERY_GEO_CITY_DATABASE, process.env.QUERY_GEO_ASN_DATABASE).catch(() => { console.warn("Offline geo databases unavailable; location enrichment is unknown"); return undefined; }),
   sourceUrl: process.env.TOS_SOURCE_EXPLORER ?? "http://127.0.0.1:8080",
   batchSize: Math.max(1, Number(process.env.QUERY_PROJECT_BATCH ?? 8)),
   pollMs: Math.max(250, Number(process.env.QUERY_POLL_MS ?? 1_000)),

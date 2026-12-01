@@ -1,5 +1,7 @@
+import { Cell } from "@ton/core";
 import { locate, type GeoLookup, type NetworkObserver } from "./validatorGeo.js";
-import { collectEconomics } from "./validatorEconomics.js";
+import { allocation, reconcileRewards } from "./validatorRewards.js";
+import { collectEconomics, readElectorAt } from "./validatorEconomics.js";
 import { statistics, normalizedId, memberId } from "./validatorStatistics.js";
 import { NodeTokenResponseError } from "./nodeTokens.js";
 import { setTimeout as delay } from "node:timers/promises";
@@ -37,6 +39,8 @@ interface ProjectorOptions {
 
 export class Projector {
   private lastContractSync = 0;
+  private networkCursor = 0;
+  private networkLocations = new Map<string,import("./validatorGeo.js").GeoRecord>();
 
   constructor(
     private readonly db: ProjectionDb,
@@ -180,7 +184,7 @@ export class Projector {
   private async syncValidators(headSeqno: number): Promise<void> {
     const target = await this.rpc.blockId(-1, "-9223372036854775808", headSeqno);
     const [config, nextConfig, proof] = await Promise.all([
-      this.rpc.call<{ validator_set?: ValidatorSetConfig }>("getConfigParam", { param: 34, seqno: headSeqno }),
+      this.rpc.call<{ validator_set?: ValidatorSetConfig; config?: {bytes:string} }>("getConfigParam", { param: 34, seqno: headSeqno }),
       this.rpc.call<{ validator_set?: ValidatorSetConfig }>("getConfigParam", { param: 36, seqno: headSeqno })
         .catch((error: unknown) => {
           if (error instanceof Error && error.message === "getConfigParam failed (500): config param 36 not found") return null;
@@ -210,30 +214,59 @@ export class Projector {
       let economics = null, economicsError: string | null = null;
       try { economics = await collectEconomics(this.rpc, target); }
       catch (error) { economicsError = error instanceof TosRpcError ? "RPC unavailable at the named checkpoint" : "Elector/config evidence rejected at the named checkpoint"; }
-      const raw = await this.db.productionCounts(snapshot.validator_set.utime_since, snapshot.validator_set.utime_until);
-      const counts = { total: 0, attributed: 0, members: {} as Record<string, number> };
+      const setHash=config.config?.bytes ? Cell.fromBoc(Buffer.from(config.config.bytes,"base64"))[0]!.hash().toString("hex") : economics?.current_set_hash;
+      const raw = await this.db.productionCounts(snapshot.validator_set.utime_since, snapshot.validator_set.utime_until,setHash);
+      const counts = { total: 0, attributed: 0, members: {} as Record<string, number>,set_bound:true,software:{} as Record<string,{version:number;capabilities:string;blocks:number}[]> };
       const versions = new Map<string, number>();
       for (const row of raw) {
         counts.total += row.count;
         if (row.software_version !== null) versions.set(String(row.software_version), (versions.get(String(row.software_version)) ?? 0) + row.count);
-        const member = row.creator_id ? snapshot.validator_set.validators.find((m) => m.key_id && normalizedId(m.key_id) === row.creator_id) : undefined;
-        if (member) { const id = memberId(member); counts.attributed += row.count; counts.members[id] = (counts.members[id] ?? 0) + row.count; }
+        const member = row.creator_id ? snapshot.validator_set.validators.find((m) => memberId(m) === row.creator_id) : undefined;
+        if (member) { const id = memberId(member); counts.attributed += row.count; counts.members[id] = (counts.members[id] ?? 0) + row.count;
+          if(row.software_version!==null && row.software_capabilities!==null)(counts.software[id]??=[]).push({version:row.software_version,capabilities:row.software_capabilities,blocks:row.count});
+        }
       }
       const info = await this.rpc.masterchainInfo();
       const header = await this.rpc.call<{global_id?: number;gen_utime?: number}>("getBlockHeader", {workchain:-1,shard:target.shard,seqno:headSeqno});
       const finalAnchor = await this.rpc.blockId(target.workchain,target.shard,target.seqno);
       if (finalAnchor.root_hash !== target.root_hash || finalAnchor.file_hash !== target.file_hash) throw new Error("Validator statistics checkpoint changed");
-      const data = statistics(snapshot, economics, counts, snapshot.observed_at);
+      let rewards: import("./validatorRewards.js").RewardRecord[] | undefined;
+      let rewardsError: string | null = null;
+      if(economics){
+        let previous:import("./validatorRewards.js").RewardState|null=null;
+        try {
+          previous=await this.db.validatorRewardState();
+          const state=await reconcileRewards(previous,economics.elector,headSeqno,seqno=>readElectorAt(this.rpc,seqno));
+          const rewardAnchor=await this.rpc.blockId(target.workchain,target.shard,target.seqno);
+          if(rewardAnchor.root_hash!==target.root_hash||rewardAnchor.file_hash!==target.file_hash)throw new Error("Reward checkpoint changed");
+          await this.db.recordValidatorRewardState(state);rewards=state.records;
+        }catch{rewards=previous?[...previous.records.filter(r=>!economics.elector.past.some(p=>p.election_id===r.election_id)),...economics.elector.past.flatMap(allocation)]:undefined;rewardsError="Historical Elector state unavailable; unfreeze evidence not advanced";}
+      }
+      const data = statistics(snapshot, economics, counts, snapshot.observed_at,rewards);
+      const currentMembers=snapshot.validator_set.validators;
+      const selected=new Set(Array.from({length:Math.min(4,currentMembers.length)},(_,i)=>memberId(currentMembers[(this.networkCursor+i)%currentMembers.length]!)));
+      this.networkCursor=currentMembers.length ? (this.networkCursor+selected.size)%currentMembers.length : 0;
+      const currentIds=new Set(currentMembers.map(memberId));
+      for(const [id,location] of this.networkLocations)if(!currentIds.has(id)||location.expires_at<=snapshot.observed_at)this.networkLocations.delete(id);
       const located = await Promise.all(data.validators.map(async (row) => {
         const member = snapshot.validator_set!.validators.find((m) => memberId(m) === row.validator_id);
         try {
-          return {...row,location:member && this.options.networkObserver ? await locate(normalizedId(member.adnl_address), this.options.networkObserver, this.options.geo, snapshot.observed_at) : null,location_error:null};
+          let location=this.networkLocations.get(row.validator_id)??null;
+          if(location&&(!member || location.adnl_id!==normalizedId(member.adnl_address))){location=null;this.networkLocations.delete(row.validator_id);}
+          if(member && selected.has(row.validator_id) && this.options.networkObserver){
+            location=await locate(normalizedId(member.adnl_address),this.options.networkObserver,this.options.geo,snapshot.observed_at);
+            if(location)this.networkLocations.set(row.validator_id,location);else this.networkLocations.delete(row.validator_id);
+          }
+          return {...row,location,location_error:null};
         } catch {
           // An invalid peer observation cannot stop unrelated chain indexing.
+          this.networkLocations.delete(row.validator_id);
           return {...row,location:null,location_error:"network-observation-unavailable"};
         }
       }));
-      await this.db.recordValidatorStatistics({...data, validators:located, economics_error: economicsError,
+      const publicationAnchor=await this.rpc.blockId(target.workchain,target.shard,target.seqno);
+      if(publicationAnchor.root_hash!==target.root_hash||publicationAnchor.file_hash!==target.file_hash)throw new Error("Statistics publication checkpoint changed");
+      await this.db.recordValidatorStatistics({...data, validators:located, rewards_error:rewardsError, economics_error: economicsError,
         block_time: Number.isSafeInteger(header.gen_utime) ? header.gen_utime : null, checkpoint: target, network: info.init && Number.isSafeInteger(header.global_id) ? {global_id:header.global_id,zero_state:info.init} : null,
         indexed_mc_seqno: this.metrics.indexed,
         block_protocol_versions: [...versions].map(([version, blocks]) => ({version,blocks})),

@@ -98,6 +98,7 @@ export interface ProjectedBlock {
   observed_mc_seqno: number;
   transactions: ProjectedTransaction[];
   creator_id?: string | null;
+  production_set_hash?: string | null;
   software_version?: number | null;
   software_capabilities?: string | null;
 }

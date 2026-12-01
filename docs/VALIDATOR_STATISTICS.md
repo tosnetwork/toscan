@@ -1,90 +1,126 @@
 # Validator statistics and evidence boundaries
 
-The public page combines two independent read-only sources. It never treats the
-coordinator projection as chain authority, and it never turns unavailable data
-into zero, a healthy status or a reward decision.
+The public page combines independent read-only chain/network observations with
+the coordinator's published tally. Missing evidence is unknown, never zero or a
+healthy status. Reward decisions remain governed by Reward Acceptance.
 
 | Figure | Source / computation |
 | --- | --- |
-| Public identities | Coordinator public aliases, pool id, PQ key ids and ADNL hashes. Website/description/icon are explicitly not provided; no application metadata is imported. |
-| Voting weight and share | Query service, current CP34. Weight is **not** a TOS balance. |
-| Active/effective, activating, held and credit | Query service decodes the Elector at the same named masterchain block as CP1/15/34. Current frozen members/weights must match CP34 and its saved commitment. Held total includes current/future/older frozen principal plus an unfinished election's pending principal; finished elections use selected frozen stake, not the pre-selection submitted amount. Deactivating excludes the incoming set. Amounts remain integer strings. Returned credit means unclaimed Elector credit, not money already received. |
-| Rewards | Retained per-election bonus allocation follows `floor(bonuses * member_stake / total_stake)` for non-banned members. This is **not realized payment**. Estimated APY uses that allocation and the retained duration; non-finite/banned results are unavailable. Individual realized rewards require settlement receipts and remain unavailable. Network-level realized staking history remains on the existing staking page. |
-| Commission / delegators | The specified single-nominator model has zero commission. There is no multi-delegator count to infer from CP34; other pool types are not classified from an address alone. |
-| Signing | Coordinator verified finality samples, not individual vote-message counts. Credits are signed sample windows; ratio to best uses the same unit. Missing or pending evidence is unknown, never delinquent. Last signed time is the start of a signed window, not a precise last-vote timestamp. Standby probes never become signing credits. |
-| Availability history | Coordinator schedule grouped by term. Signing and standby availability keep their separate assessment bases, and future terms remain pending. |
-| Production | Query service retains creator metadata only when the node supplies it with the matching block identity. Produced/reference compares against uniform leadership windows: the Simplex scheduler rotates by index, **not voting weight**. It is not a true skipped-slot measure. Missing creator coverage or header-selected set binding leaves the ratio unknown. Masterchain counters never include shards. |
-| Term / election timing | CP34 since/until plus CP15 scheduling offsets; actual failed elections may retain the serving set. Ordinals come from the published coordinator schedule, not a guessed genesis time. |
-| Concentration | Exact integer weight sums. Halting is the smallest descending-weight set strictly exceeding one third; control strictly exceeds two thirds. Equal-weight ties use identity order. Unknown geo/client coverage stays in the denominator. |
-| Score | Mean of signing-credit ratio to best, cumulative availability, and uniform-production-reference ratio, each capped at 100. All three are required. Informational only; never used by reward acceptance. |
-| Time series | Query service retains one latest statistics snapshot per actual term, capped at 64 terms. Historical points before indexing are absent, not backfilled estimates. Coordinator signing/availability history is separate from chain stake/count snapshots. |
+| Identity | Coordinator machine aliases, pool/validator ids, PQ key ids and ADNL hashes. Website/description/icon remain not provided; application metadata is never imported. |
+| Weight / stake | CP34 voting weight is distinct from Elector monetary stake. CP1/15/34 and Elector state are read at one named checkpoint. Active/future/older frozen principal, unfinished election contributions and unclaimed credits are separate. |
+| Commission | Zero for the specified single-nominator model; no arbitrary pool classification or delegator count is inferred from an address. |
+| Rewards | Exact Elector distribution: non-banned member bonus is `floor(total_bonus * member_stake / total_stake)`. Frozen allocations are provisional until unfreeze. The index locates the exact unfreeze transition, uses the final frozen dictionary (including complaints/bans), and checks the owner's net credit increase against all distributions in that block. Realized reward is credited amount minus stake; no wallet receipt is required and wallet claiming is not implied. Same-block recovery or another credit effect that obscures the net delta stays unknown. |
+| Signing / availability | Coordinator verified sample credits, ratio to best, last signed window and term history. Missing/pending latest evidence is unknown, never delinquent. Standby probes count as availability, not signing credits. |
+| Production | Canonical masterchain BlockExtra `created_by`, mapped to the pre-block CP34 stable validator id. Produced/reference uses voting-weight share of indexed blocks; the scheduler's uniform reference is distinct. Neither is an inventory of scheduled/skipped slots. |
+| Software | Per-validator protocol version and capabilities from BlockInfo `gen_software` in its own blocks. Client release: not broadcast. |
+| Location | Owner-verified DHT address list, resolved from CP34 ADNL id, plus optional offline City/ASN databases. Show the observed public address/port even without geo files; country/city/ASN remain unknown. No application or hostname fallback. |
+| Score | Mean of signing-best ratio, availability and weight-production-reference ratio, each capped at 100. All three required; informational, never a reward rule. |
+| Term / totals | CP34 intervals and CP15 offsets, elected count, stake/weight and known delinquent weight. Actual failed elections may retain the serving set. |
+| Concentration | Exact integer strict >1/3 and >2/3 sets; unknown location/protocol coverage stays in the denominator. |
+| History | Latest statistics snapshot per serving set/term, 64 retained; reward records retained for 64 elections. Historical gaps are absent rather than fabricated. |
 
-## Current source gaps: full parity is not yet available
+## Canonical block and key mapping
 
-The existing node API does not expose everything needed for the requested
-statistics. These are explicit source limitations, not zero-valued measurements:
+Set `QUERY_GLOBAL_CONFIG` to the approved public network config and install the
+matching node build's `lite-client` and `dht-resolve` executables. Override their
+paths with `QUERY_LITE_CLIENT` and `QUERY_DHT_RESOLVE`. Neither needs a validator
+key. These are clients of the same chain, not a second statistics authority.
 
-- The header endpoint asks the lite server for mode zero. `BlockExtra` is pruned;
-  its `created_by` is therefore unavailable. Production also needs header-selected
-  set binding, not timestamp-only attribution at a handover. The default
-  projection cannot mark that evidence complete. The extra-bearing proof requires
-  mode 16. The JSON header also omits `gen_software` even though BlockInfo carries
-  it. The query service cannot reconstruct a creator from the set of signers.
-- `gen_software` reports supported protocol version/capabilities, not the binary
-  release or client string. Exact client/version adoption needs an additional
-  network observation.
-- No verified DHT address lookup is exposed to the query service. ADNL hashes
-  cannot be converted to IPs. The observer interface is deliberately absent in
-  the default runtime, so location remains unknown. It has no application,
-  roster, intake, hostname or reverse-DNS fallback.
-- Retained Elector allocations do not establish that an individual payment was
-  delivered. Realized per-validator rewards need archived settlement receipts.
-- Uniform production reference is not a scheduled leader-slot inventory. Actual
-  skipped/late votes, root slot, scheduled/skipped slots and physical data-centre
-  identity are not fabricated from canonical block counts or an ASN.
+The block reader invokes `lite-client getblock` for the full id already selected
+by the RPC, then independently checks the file SHA-256, root cell hash and block
+coordinates. It decodes the same BlockInfo/BlockExtra fields as block-json.
+One native block download runs at a time, with a 20-second process bound and a
+16 MiB BOC bound; private temporary directories are removed after each read.
+An independent committed block-json BOC/expected-output fixture checks decoding.
 
-The relevant reference paths are `validator/impl/liteserver.cpp`
-(`continue_getBlockHeader`, mode 16), `validator-engine/json-rpc-server-blocks.cpp`
-(`handle_getBlockHeader`, mode zero), `validator/consensus/simplex/collator-schedule.cpp`
-(uniform leader windows), and `crypto/smartcont/elector-code.fc`
-(`unfreeze_with_bonuses`) in the node repository. No node code is changed here.
+In the PQ protocol, `block-producer.cpp` passes
+`bus.local_id->validator_id` into CollateParams.creator; the collator writes that
+stable identity to BlockExtra. `bridge.cpp` builds it from CP34's `validator_id`.
+It is **not** the ML-DSA key id or ADNL id. The RPC reader binds it to CP34 at the
+previous block, so a switching block is attributed to the set that produced it,
+not its output set. The CP34 cell hash is stored per block; aggregation uses that
+hash, not timestamp guesses. Shards are not included in masterchain counts.
 
-## Offline location databases
+The requested weight reference is `indexed_blocks * weight / total_weight`.
+Simplex's actual scheduler rotates uniform leader windows; a second uniform
+reference is retained for that distinction. No true skipped-slot claim is made.
+Protocol capabilities remain decimal strings, including values above 2^53.
+At most 16 observed protocol variants per creator are returned; further variants
+are folded into an unknown-protocol bucket without losing production counts.
 
-The implemented lookup adapter accepts only a verified, owner-bound DHT observer
-result for the CP34 ADNL identity, with a current lifetime and a public unicast
-address. The observer must verify the DHT signature/owner; merely copying an
-address and labelling it "network" is not an implementation. The default runtime
-has no such observer and returns unknown.
+## DHT and offline location installation
 
-The optional readers use **DB-IP Lite City** and **DB-IP Lite ASN**, both under
-**Creative Commons Attribution 4.0**. See the publisher's
-[licence and downloads](https://db-ip.com/db/lite.php). The page includes the
-required DB-IP attribution link. Location is approximate; an ASN organization is
-not a proven physical facility. No paid or online lookup service is used.
+The query process invokes the existing `dht-resolve` with key name `address`,
+index zero and the CP34 ADNL id. That client checks DHT key/value signatures,
+expiry and requested-key binding. The adapter also checks the returned serialized
+owner key hashes to the requested id. Only public unicast UDP addresses qualify.
+Failures become unknown and are negatively cached; one peer cannot stop indexing.
 
-An operator can supply the offline MMDB files through `QUERY_GEO_CITY_DATABASE`
-and `QUERY_GEO_ASN_DATABASE`; both must be regular files no larger than 512 MiB.
-Keep downloads outside Git, pin their digests in the deployment inventory, and
-retain the licence/date. Installing databases alone does not supply a verified
-network observer, and does not make location coverage available.
+Lookups are serialized, at least two seconds apart, with a five-second native
+query timeout and a 20-second process ceiling. Positive results live at most
+five minutes (or the published address-list expiry); failures retry after one
+minute. Each statistics refresh resolves at most four current identities, rotating
+through the set; cached observations remain visible until their recorded expiry.
+The cache is bounded to 256 identities. `QUERY_DHT_PORT` selects a free
+unprivileged local UDP port (default 2380). Permit outbound DHT traffic and its
+replies; never expose a validator console or provide consensus keys.
 
-## Deployment / resource considerations
+Install **DB-IP Lite City** and **DB-IP Lite ASN** MMDB files outside Git. Both
+are **Creative Commons Attribution 4.0**; obtain the current Lite downloads from
+[the database publisher](https://db-ip.com/db/lite.php), decompress locally,
+record their SHA-256/date/licence in the deployment inventory, and set
+`QUERY_GEO_CITY_DATABASE` and `QUERY_GEO_ASN_DATABASE`. Both regular files are
+required and each is capped at 512 MiB. Their metadata must name the Lite family.
+For a host deployment after the existing database setup, build the two native
+clients and check the downloaded files before setting the environment:
 
-Deploy the matching publisher schema and page together before public sampling.
-The open initial schema is extended in place before launch; an older partial
-file is refused rather than silently defaulted.
+```bash
+cmake --build <node-build> --target lite-client dht-resolve
+sha256sum <city.mmdb> <asn.mmdb>
+QUERY_GLOBAL_CONFIG=<global-config.json> \
+QUERY_LITE_CLIENT=<node-build>/lite-client/lite-client \
+QUERY_DHT_RESOLVE=<node-build>/dht/dht-resolve \
+QUERY_GEO_CITY_DATABASE=<city.mmdb> \
+QUERY_GEO_ASN_DATABASE=<asn.mmdb> pnpm query:start
+```
 
-Query schema migration 9 adds nullable creator/protocol columns, a term-time
-index, and the bounded per-term statistics table. Take the normal database backup
-before migrating. An old query binary cannot open a newer schema: rollback needs
-the pre-migration database backup or a fresh reindex, never a validator reset.
-Production observations are collected during block indexing, not by coordinator
-sampling or public browser RPC. Economics refreshes with the existing contract
-sync cadence and is retained once per term. The public history omits repeated
-per-validator payloads. Projection currently bounds candidate statistics at 256
-identities; it refuses larger projections rather than silently truncating them.
+Use the actual installed binary paths if the build layout differs. Restart the
+query process through the normal deployment procedure to reload the databases.
+The page provides the required DB-IP attribution. No paid or online IP lookup is
+used. ASN/provider is not a proven physical data centre.
 
-The offline database readers can consume up to their configured file sizes in
-memory; leave them unset until the observer integration exists. No performance
-improvement or live deployment is claimed by fixture tests.
+For a host query process, the native executable paths and public config are
+ordinary read-only files. The default query container does not bundle native
+clients or databases: mount a reviewed directory read-only through a deployment
+override, containing executables built for that runtime (including required
+libraries), the public global config and MMDB files, and set the paths inside
+the container. The supplied compose file forwards the variables. A glibc binary
+cannot simply be copied into an Alpine runtime. No image build/deployment is
+performed by the tests. If native clients/config or geo files are absent, their
+respective observations remain explicitly unavailable.
+
+## Reward retention and database migration
+
+Frozen records are collected through the existing Elector snapshot cadence.
+When an election disappears, bounded binary search between the two named
+checkpoints locates its exact unfreeze block. Adjacent state reads supply the
+final allocation and credit delta; the finalized block id is kept with the
+realized record. This avoids transaction receipts and whole-account histories.
+If historical state was already pruned before this index observed the transition,
+it cannot reconstruct that delta; it preserves the old checkpoint, reports the
+gap, and retries. Run continuously or use an archive-capable source. There is no
+claim of complete reward history from before indexing began.
+
+Schema migration 10 adds the block-to-set index and bounded reward state to the
+statistics projection introduced in migration 9. Back up the query database
+before migrating. Rollback requires that backup or reindex; old binaries refuse
+newer schema versions. Reindexing the explorer never resets a validator.
+Statistics candidates cap at 256, Elector dictionary decoding at 4096 entries,
+and reward transition search at 64 disappearing elections per refresh (at most
+256 members per election). Full BOC
+reads add indexing I/O and must be capacity-tested in the deployment environment;
+fixture tests do not claim a performance improvement.
+
+The application projection is absent upstream. Native block/DHT retrieval and
+Elector distribution reuse the existing node paths; no consensus, contract,
+validator configuration or node software is changed.

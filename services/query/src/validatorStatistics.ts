@@ -1,3 +1,4 @@
+import { allocation, type RewardRecord } from "./validatorRewards.js";
 import { Buffer } from "buffer";
 import type { GeoRecord } from "./validatorGeo.js";
 import type { ValidatorMember, ValidatorSetConfig, ValidatorSetSnapshot } from "./types.js";
@@ -24,22 +25,24 @@ export function concentration(members: { id: string; weight: string }[], denomin
   for (const row of ordered) { if (weight * denominator > total * numerator) break; weight += row.amount; set.push(row.id); }
   return { coefficient: total ? set.length : null, members: set, weight: weight.toString(), total_weight: total.toString() };
 }
-export function production(produced: number, total: number, leaders: number, attributed: number, setBound = true) {
+export function production(produced: number, total: number, leaders: number, attributed: number, setBound = true, weightShare?: number) {
   if (![produced, total, attributed].every((v) => Number.isSafeInteger(v) && v >= 0) || produced > attributed || attributed > total) throw new Error("Invalid production counts");
   if (!Number.isSafeInteger(leaders) || leaders < 1) throw new Error("Invalid leader count");
   // Simplex rotates uniform leader windows, not stake-weighted slots. This is
   // a distribution reference, not a reconstruction of scheduled/empty slots.
-  const expected = total / leaders;
+  const uniformReference = total / leaders;
+  if(weightShare!==undefined&&(!Number.isFinite(weightShare)||weightShare<0||weightShare>1))throw new Error("Invalid production weight share");
+  const expected = weightShare===undefined ? uniformReference : total*weightShare;
   const ratio = setBound && attributed === total && expected && total ? produced / expected * 100 : null;
-  return { set_bound: setBound, leader_slots: null, skipped_slots: null, skip_rate: null, produced, expected, ratio, shortfall_percent: ratio === null ? null : Math.max(0, 100 - ratio), attributed, observed_blocks: total };
+  return { uniform_reference:uniformReference, set_bound: setBound, leader_slots: null, skipped_slots: null, skip_rate: null, produced, expected, ratio, shortfall_percent: ratio === null ? null : Math.max(0, 100 - ratio), attributed, observed_blocks: total };
 }
 export function termProgress(since: number, until: number, now: number, beginBefore: number | null, endBefore: number | null) {
   if (![since, until, now].every(Number.isSafeInteger) || until <= since) throw new Error("Invalid term interval");
   return { since, until, percent: Math.max(0, Math.min(100, 100 * (now - since) / (until - since))), remaining_seconds: Math.max(0, until - now),
     election_opens_at: beginBefore === null ? null : until - beginBefore, election_closes_at: endBefore === null ? null : until - endBefore };
 }
-export interface ProductionCounts { total: number; attributed: number; members: Record<string, number>; set_bound?: boolean }
-export function statistics(snapshot: ValidatorSetSnapshot, economics: ValidatorEconomics | null, counts: ProductionCounts, now: number) {
+export interface ProductionCounts { total: number; attributed: number; members: Record<string, number>; set_bound?: boolean; software?: Record<string,{version:number;capabilities:string;blocks:number}[]> }
+export function statistics(snapshot: ValidatorSetSnapshot, economics: ValidatorEconomics | null, counts: ProductionCounts, now: number, rewards?: RewardRecord[]) {
   const set = snapshot.validator_set;
   if (!set) throw new Error("Current validator set unavailable");
   const members = set.validators.map((m) => ({ id: memberId(m), weight: m.weight }));
@@ -48,7 +51,7 @@ export function statistics(snapshot: ValidatorSetSnapshot, economics: ValidatorE
   const active = economics?.elector.past.find((p) => p.election_id === economics.elector.active_id);
   if (active && (active.members.length !== members.length || active.members.some((m) => !members.some((v) => v.id === m.id && v.weight === m.weight)))) throw new Error("Frozen members differ from elected weights");
   const candidates = new Map(set.validators.map(m => [memberId(m), m]));
-  for (const id of [...(economics?.elector.past.flatMap(p => p.members.map(m => m.id)) ?? []), ...(economics?.elector.election?.members.map(m => m.id) ?? [])]) {
+  for (const id of [...(economics?.elector.past.flatMap(p => p.members.map(m => m.id)) ?? []), ...(economics?.elector.election?.members.map(m => m.id) ?? []), ...(rewards?.map(r=>r.validator_id)??[])]) {
     if (!candidates.has(id)) candidates.set(id, {validator_id:id,public_key:null,adnl_address:"",weight:"0",cumulative_weight:"0"});
   }
   if (candidates.size > 256) throw new Error("Validator statistics exceed the 256-member projection bound");
@@ -65,27 +68,19 @@ export function statistics(snapshot: ValidatorSetSnapshot, economics: ValidatorE
     const activating = economics && !unresolvedFinished ? (futureStake + pending).toString() : null;
     const held = frozenHeld === undefined || unresolvedFinished ? null : (frozenHeld + pending).toString();
     const deactivating = economics ? economics.elector.past.filter(p=>p.election_id<economics.elector.active_id).reduce((n,p)=>n+BigInt(p.members.find(m=>m.id===id)?.stake??"0"),0n).toString() : null;
-    const rewardHistory = economics?.elector.past.flatMap((p) => {
-      const member = p.members.find((v) => v.id === id); if (!member) return [];
-      const bonus = member.banned ? 0n : BigInt(p.total_stake) ? BigInt(p.bonuses) * BigInt(member.stake) / BigInt(p.total_stake) : 0n;
-      const rate = percent(bonus, BigInt(member.stake));
-      const apy = member.banned || rate === null || !p.stake_held ? null : (Math.pow(1 + Number(bonus) / Number(BigInt(member.stake)), 31557600 / p.stake_held) - 1) * 100;
-      return [{ election_id: p.election_id, stake: member.stake, allocated_bonus: bonus.toString(), realized_reward: null,
-        unfreeze_at: p.unfreeze_at, banned: member.banned, estimated_apy: apy !== null && Number.isFinite(apy) ? apy : null,
-        source: "Elector retained allocation; not a payment receipt" }];
-    }) ?? [];
+    const rewardHistory = rewards ? rewards.filter(r=>r.validator_id===id) : (economics?.elector.past.flatMap(p=>allocation(p).filter(r=>r.validator_id===id)) ?? []);
     return { elected: set.validators.some(v => memberId(v) === id), validator_id: id, pool: `-1:${id}`, weight: m.weight, weight_share: percent(BigInt(m.weight), BigInt(set.total_weight)),
       active_stake: frozen?.stake ?? (economics ? "0" : null), activating_stake: activating,
       held_stake: held, deactivating_stake: deactivating,
       returned_credit: economics ? economics.elector.credits[creditOwner] ?? "0" : null,
       delegator_count: null, commission_percent: null, rewards: rewardHistory,
-      production: set.validators.some(v=>memberId(v)===id) ? production(counts.members[id] ?? 0, counts.total, members.length, counts.attributed, counts.set_bound === true) : {...production(0,0,members.length,0,false),expected:null,observed_blocks:counts.total},
-      client_version: null, protocol_version: null, location: null as GeoRecord | null };
+      production: set.validators.some(v=>memberId(v)===id) ? production(counts.members[id] ?? 0, counts.total, members.length, counts.attributed, counts.set_bound === true, Number(BigInt(m.weight))/Number(BigInt(set.total_weight))) : {...production(0,0,members.length,0,false),expected:null,observed_blocks:counts.total},
+      client_version: null, protocol_version: counts.software?.[id]?.[0]?.version ?? null, protocol_reports:counts.software?.[id] ?? [], location: null as GeoRecord | null };
   });
   return { version: 1 as const, observed_mc_seqno: snapshot.observed_mc_seqno, observed_at: snapshot.observed_at,
     sources: { weight: "chain: CP34", stake: economics ? "chain: Elector at named checkpoint" : "unavailable: Elector snapshot",
-      production: counts.attributed ? "chain: attributed masterchain blocks" : "unavailable: header RPC prunes BlockExtra",
-      software: "unavailable: client release not encoded in gen_software", location: "unavailable: verified network DHT observer not exposed" },
+      production: counts.attributed ? "chain: attributed masterchain blocks" : "unavailable: configure the native block reader",
+      software: "chain: protocol version/capabilities from produced blocks; client release not broadcast", location: "network: signed DHT address list plus optional offline databases" },
     term: termProgress(set.utime_since, set.utime_until, now, economics?.timing.begin_before ?? null, economics?.timing.end_before ?? null),
     elected_count: members.length, total_weight: set.total_weight, total_stake: active?.total_stake ?? null,
     total_effective_stake: active?.total_stake ?? null, open_election_stake: economics?.elector.election?.total_stake ?? null,

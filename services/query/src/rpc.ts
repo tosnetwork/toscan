@@ -1,3 +1,6 @@
+import { Cell } from "@ton/core";
+import { decodeBlockObservation, type BlockReader } from "./blockObservation.js";
+import { memberId } from "./validatorStatistics.js";
 import { decodeNodeTokenData, decodeNodeTokenPositions } from "./nodeTokens.js";
 import { boundedText } from "./response.js";
 import type {
@@ -30,6 +33,7 @@ export interface RpcOptions {
   baseUrl: string;
   apiKey?: string;
   timeoutMs?: number;
+  blockReader?: BlockReader;
   requestsPerSecond?: number;
 }
 
@@ -162,16 +166,33 @@ export class TosRpc {
     if (creator !== undefined && !/^[0-9a-f]{64}$/.test(creator)) throw new Error("Invalid block creator");
     const software = header.gen_software;
     if (software && (!Number.isSafeInteger(software.version) || software.version < 0 || !/^[0-9]+$/.test(software.capabilities))) throw new Error("Invalid block software");
+    let observation: ReturnType<typeof decodeBlockObservation> | null = null;
+    let setHash: string | null = null;
+    if (this.options.blockReader) {
+      observation = decodeBlockObservation(await this.options.blockReader(id), id);
+      // A switching block is produced by the PRE-state set, not its new CP34.
+      if (workchain === -1) {
+        const previous = await this.blockId(-1, shard, seqno - 1);
+        const config = await this.call<{ config: { bytes: string }; validator_set: import("./types.js").ValidatorSetConfig }>("getConfigParam", {param:34,seqno:seqno-1});
+        const after = await this.blockId(-1, shard, seqno - 1);
+        if (previous.root_hash !== after.root_hash || previous.file_hash !== after.file_hash) throw new Error("Production set checkpoint changed");
+        const roots = Cell.fromBoc(Buffer.from(config.config.bytes,"base64"));
+        if (roots.length !== 1 || !config.validator_set?.validators.length) throw new Error("Production set unavailable");
+        setHash = roots[0]!.hash().toString("hex");
+        if (observation.creator_id && !config.validator_set.validators.some(m=>memberId(m)===observation!.creator_id)) throw new Error("Creator is not in the producing validator set");
+      }
+    }
     return {
       workchain,
       shard,
       seqno,
       root_hash: id.root_hash,
       file_hash: id.file_hash,
-      gen_utime: genUtime,
-      creator_id: header.id && creator && !/^0{64}$/.test(creator) ? creator : null,
-      software_version: header.id ? software?.version ?? null : null,
-      software_capabilities: header.id ? software?.capabilities ?? null : null,
+      gen_utime: observation?.gen_utime ?? genUtime,
+      production_set_hash: setHash,
+      creator_id: observation ? observation.creator_id : header.id && creator && !/^0{64}$/.test(creator) ? creator : null,
+      software_version: observation ? observation.software?.version ?? null : header.id ? software?.version ?? null : null,
+      software_capabilities: observation ? observation.software?.capabilities ?? null : header.id ? software?.capabilities ?? null : null,
       observed_mc_seqno: observedMcSeqno,
       transactions,
     };

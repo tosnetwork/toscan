@@ -48,7 +48,7 @@ suite("PostgreSQL projection", () => {
     db = new ProjectionDb(databaseUrl!);
     await db.migrate();
     await db.migrate();
-    expect(await db.schemaVersion()).toBe(9);
+    expect(await db.schemaVersion()).toBe(10);
     await db.resetChain();
     await db.pool.query("TRUNCATE explorer_address_labels");
   });
@@ -471,4 +471,17 @@ suite("PostgreSQL projection", () => {
     }
   });
 
+
+ it("binds counts to producing sets, bounds protocol variants without losing counts, and retains rewards",async()=>{
+  const hash="production-set";
+  const blocks=Array.from({length:17},(_,i)=>({...block(900+i,`variant-${i}`),creator_id:"a".repeat(64),production_set_hash:hash,software_version:i,software_capabilities:String(i)}));
+  await db.applyBundles(blocks.map(b=>bundle(b.seqno,[b])));
+  const other={...block(920,"other-set"),creator_id:"a".repeat(64),production_set_hash:"other-set",software_version:99,software_capabilities:"99"};await db.applyBundle(bundle(other.seqno,[other]));
+  const groups=await db.productionCounts(0,0,hash);
+  expect(groups.reduce((n,g)=>n+g.count,0)).toBe(17);
+  expect(groups.filter(g=>g.software_version!==null)).toHaveLength(16);
+  expect(groups.find(g=>g.software_version===null)?.count).toBe(1);
+  const state={seqno:920,elector:{active_id:1,active_hash:"h",credits:{},election:null,past:[]},records:[]};
+  await db.recordValidatorRewardState(state);expect(await db.validatorRewardState()).toEqual(state);
+ });
 });

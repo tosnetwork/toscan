@@ -113,3 +113,28 @@ describe("block attribution boundary", () => {
     await expect(rpc.masterchainBundle(id.shard,1)).rejects.toThrow(/identity differs/);
   });
 });
+
+it("attributes a switching block to the pre-state stable validator id, not its PQ key id",async()=>{
+ const {beginCell}=await import("@ton/core");const {createHash}=await import("node:crypto");
+ const empty=beginCell().endCell(),creator="a".repeat(64);
+ const info=beginCell().storeUint(0x9bc7a987,32).storeUint(0,32).storeBit(false).storeUint(0,7).storeUint(1,8)
+ .storeUint(2,32).storeUint(0,32).storeUint(0,2).storeUint(0,6).storeInt(-1,32).storeUint(0,64)
+ .storeUint(1700000000,32).storeUint(0,128).storeUint(0,32).storeUint(1,32).storeUint(1,32).storeUint(1,32)
+ .storeUint(0xc4,8).storeUint(16,32).storeUint(123,64).storeRef(empty).endCell();
+ const extra=beginCell().storeUint(0x4a33f6fd,32).storeBuffer(Buffer.alloc(32)).storeBuffer(Buffer.from(creator,"hex")).storeBit(false).storeRef(empty).storeRef(empty).storeRef(empty).endCell();
+ const root=beginCell().storeUint(0x11ef55aa,32).storeInt(2,32).storeRef(info).storeRef(empty).storeRef(empty).storeRef(extra).endCell(),bytes=root.toBoc();
+ const id={workchain:-1,shard:"-9223372036854775808",seqno:2,root_hash:root.hash().toString("hex"),file_hash:createHash("sha256").update(bytes).digest("hex")};
+ const calls:Record<string,unknown>[]=[];
+ vi.stubGlobal("fetch",vi.fn(async(input:string|URL|Request,init?:RequestInit)=>{
+  const method=new URL(String(input)).pathname.slice(1),body=JSON.parse(String(init?.body));calls.push({method,...body});
+  if(method==="shards")return response({shards:[]});
+  if(method==="getBlockTransactionsExt")return response({id,incomplete:false,transactions:[]});
+  if(method==="getBlockHeader")return response({id,gen_utime:1700000000});
+  if(method==="lookupBlock")return response({...id,seqno:1});
+  if(method==="getConfigParam")return response({config:{bytes:empty.toBoc().toString("base64")},validator_set:{validators:[{validator_id:creator,key_id:"b".repeat(64)}]}});
+  throw new Error("Unexpected method");
+ }));
+ const rpc=new TosRpc({baseUrl:"http://node",blockReader:async()=>bytes});
+ expect((await rpc.masterchainBundle(id.shard,2)).blocks[0]).toMatchObject({creator_id:creator,software_version:16,software_capabilities:"123",production_set_hash:empty.hash().toString("hex")});
+ expect(calls.find(c=>c.method==="getConfigParam")).toMatchObject({param:34,seqno:1});
+});

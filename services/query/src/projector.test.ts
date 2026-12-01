@@ -249,3 +249,16 @@ describe("network observation isolation",()=>{
     expect(JSON.stringify(saved)).not.toContain("untrusted peer content");
   });
 });
+
+it("bounds DHT work per refresh and rotates through only current validator ADNL ids",async()=>{
+ const current=validatorSet("key",100);
+ current.total=9;current.main=9;current.total_weight="900";
+ current.validators=Array.from({length:9},(_,i)=>({...current.validators[0]!,validator_id:(i+1).toString(16).padStart(64,"0"),adnl_address:(i+20).toString(16).padStart(64,"0")}));
+ const observed:string[]=[];
+ const rpc={masterchainInfo:async()=>({last:nativeFixture.signature.id}),blockId:async()=>nativeFixture.signature.id,call:async(method:string,params:{param?:number})=>method==="getConfigParam"?{validator_set:params.param===34?current:null}:{signatures:[]}} as unknown as TosRpc;
+ const db={productionCounts:async()=>[],recordValidatorStatistics:async()=>{},recordValidatorSet:async()=>{}} as unknown as ProjectionDb;
+ const projector=new Projector(db,rpc,new Metrics(),{sourceUrl:"http://source",batchSize:1,pollMs:1,contractSyncMs:1,networkObserver:async id=>{observed.push(id);return null;}});
+ const sync=(projector as unknown as {syncValidators(seqno:number):Promise<void>}).syncValidators.bind(projector);
+ await sync(10);expect(observed).toEqual(current.validators.slice(0,4).map(v=>v.adnl_address));
+ await sync(11);expect(observed.slice(4)).toEqual(current.validators.slice(4,8).map(v=>v.adnl_address));
+});

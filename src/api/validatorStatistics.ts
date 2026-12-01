@@ -7,6 +7,7 @@ interface Statistics extends ValidatorStatistics {
   indexed_mc_seqno: number;
   block_time: number | null;
   economics_error: string | null;
+  rewards_error?: string | null;
   block_protocol_versions: {version:string;blocks:number}[];
 }
 export interface StatisticsResponse {ok:true;result:Statistics;history:Pick<Statistics,"term"|"observed_at"|"observed_mc_seqno"|"elected_count"|"total_stake"|"total_weight"|"block_protocol_versions">[]}
