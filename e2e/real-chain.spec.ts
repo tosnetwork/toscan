@@ -48,7 +48,7 @@ test("browser follows the real chain through PostgreSQL projection and node exec
   await expect(page.getByText("Registered agents")).toBeVisible();
   await expect(page.getByText("No indexed task lifecycle data yet.")).toHaveCount(0);
 
-  await page.goto("/validators");
+  await page.goto("/validators/sets");
   await expect(page.getByRole("heading", { name: "Validators" })).toBeVisible();
   await expect(page.getByRole("heading", { name: "Current validator round" })).toBeVisible();
   await expect(page.getByRole("heading", { name: "Current validator set" })).toBeVisible();

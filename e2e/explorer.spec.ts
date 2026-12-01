@@ -1,5 +1,5 @@
 import AxeBuilder from "@axe-core/playwright";
-import { expect, test } from "@playwright/test";
+import { expect, test } from "./fixtures";
 
 const address = "0:8a76df4d2f8a57a8b4b78f2d63156496dde6f17bb1a3df86f367dd2d6ab0a921";
 const agent = "0:4bd621937f6f00f68169ad5843924e092b3f89f84a1abf283113e0b9c97e41c2";
@@ -65,7 +65,7 @@ test("staking, validator history, analytics and localization are explorable", as
   await expect(page.getByText("Pool stake history")).toBeVisible();
   await expect(page.getByRole("heading", { name: "Nominator positions" })).toBeVisible();
 
-  await page.goto("/validators");
+  await page.goto("/validators/sets");
   await expect(page.getByRole("heading", { name: "Current validator round" })).toBeVisible();
   await expect(page.getByText("Active validators")).toBeVisible();
   await expect(page.getByText("Stake above the cap earns no additional reward")).toBeVisible();
@@ -184,7 +184,7 @@ test("grouped navigation and the expanded footer keep every product area discove
 test("primary public routes have no serious or critical accessibility violations", async ({ page }, testInfo) => {
   test.setTimeout(90_000);
   test.skip(testInfo.project.name !== "chromium", "One desktop accessibility pass covers the shared DOM.");
-  const routes = ["/", "/blocks", "/transactions", "/assets", "/assets/activity", "/contracts/verified", "/agents", "/tasks", "/disputes", "/services", "/economy", "/network", "/analytics", "/validators", "/validator/preview-validator-1", "/staking", `/staking/pool/${previewPool}`, "/governance", "/watchlist", "/api-docs", "/diagnostics"];
+  const routes = ["/", "/blocks", "/transactions", "/assets", "/assets/activity", "/contracts/verified", "/agents", "/tasks", "/disputes", "/services", "/economy", "/network", "/analytics", "/validators", "/validators/sets", "/validator/preview-validator-1", "/staking", `/staking/pool/${previewPool}`, "/governance", "/watchlist", "/api-docs", "/diagnostics"];
   for (const route of routes) {
     await page.goto(route);
     await expect(page.locator("main")).toBeVisible();
