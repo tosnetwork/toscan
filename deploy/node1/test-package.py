@@ -12,6 +12,13 @@ from pathlib import Path
 def main() -> None:
     with tempfile.TemporaryDirectory(prefix="toscan-package-") as directory:
         with tarfile.open(sys.argv[1], "r:gz") as archive:
+            if any(
+                "/.bin/" in item.name or item.name.endswith("/.modules.yaml")
+                for item in archive.getmembers()
+            ):
+                raise ValueError(
+                    "build-machine dependency metadata must not be shipped"
+                )
             archive.extractall(directory, filter="data")
         root = Path(directory) / "toscan"
         modules = [
