@@ -19,7 +19,8 @@ PORTS = {
 def check_ports(entries: list[tuple[str, str, int]]) -> None:
     # Wildcard binds conservatively catch non-loopback listeners too. Check both
     # address families; IPV6_V6ONLY keeps our IPv6 probe separate from IPv4.
-    # No reuse flags: another listener must never be hidden by the probe.
+    # TCP reuse permits TIME_WAIT restart; a bound listening socket still refuses.
+    # Never use SO_REUSEPORT or UDP reuse, which could hide a live listener.
     with ExitStack() as opened:
         for name, protocol, port in entries:
             kind = socket.SOCK_STREAM if protocol == "tcp" else socket.SOCK_DGRAM
@@ -29,6 +30,8 @@ def check_ports(entries: list[tuple[str, str, int]]) -> None:
             ):
                 try:
                     probe = opened.enter_context(socket.socket(family, kind))
+                    if kind == socket.SOCK_STREAM:
+                        probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
                     if family == socket.AF_INET6:
                         probe.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
                     probe.bind((address, port))

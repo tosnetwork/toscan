@@ -242,10 +242,15 @@ frontend deployment is required.
    Set the custom domain `<EXPLORER_HOST>`; workers.dev is disabled. The origin
    hostname and frontend hostname must be different. Re-deploy after setting
    variables. Verify the actual custom domain uses the reviewed Worker.
-7. Apply an edge rate-limit rule to API/data paths (initially 30 requests/s with
-   a short managed challenge/block); tune from measurements. The origin also has
-   fixed concurrency, body, response and time bounds. Do not expose a general
-   JSON-RPC proxy. Worker forwards neither browser cookies nor credentials.
+7. Apply a **per-client IP**, not shared-global, rate-limit rule to API/data
+   paths: initially 600 requests per 10 seconds, allowing an instantaneous burst
+   of at least 68. One page issues 6–7 parallel reads and a navigation can burst
+   20; do not configure a four-request or sub-20 burst limit at the edge. Use a
+   short block rather than an HTML challenge on JSON paths; tune from measurements.
+   The Worker adds no separate request-count limiter and allows 40 seconds for
+   the origin (above its 10-second queue wait plus 15-second upstream deadline).
+   The origin also has fixed concurrency, body, response and time bounds. Do not
+   expose a general JSON-RPC proxy. Worker forwards neither browser cookies nor credentials.
 
 Follow the current vendor guides for [tunnel tokens](https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/)
 and [Access service tokens](https://developers.cloudflare.com/cloudflare-one/access-controls/service-credentials/service-tokens/).
@@ -268,7 +273,25 @@ ss -lntp
 systemd-cgtop --iterations=3
 ```
 
-Secrets must be root 600. Query readiness can be 503 during catch-up; do not open
+Secrets must be root 600.
+
+The gateway runs at most **four** upstream reads at once and queues up to
+**64** waiting requests in FIFO order for at most **10 seconds**. The queue
+absorbs 7- and 20-read page bursts without increasing the four-response memory
+budget. Waiting request bodies remain paused (at most the stream's receive
+buffer, not an accumulated full response); timers and listeners are removed on
+grant, timeout or disconnect. Full/expired queues get 503. A permit is held until
+the response finishes or closes, so slow clients cannot build an unbounded pile
+of completed response buffers. Connections are capped at 72 (four active, 64
+waiters, four header readers), with 10-second headers, 20-second request-body and
+30-second idle-socket timeouts. Gateway MemoryMax stays at 128 MiB; confirm RSS
+under actual page traffic before promotion.
+
+TCP startup probes use SO_REUSEADDR so TIME_WAIT from a stopped service does not
+block its restart. They still refuse a live TCP listener; UDP never uses address
+reuse. No SO_REUSEPORT is enabled.
+
+Query readiness can be 503 during catch-up; do not open
 traffic until it is 200 and a recent block/transaction/address matches the node.
 No query metrics, source/operator routes or database should be reachable through
 the public Worker. Check node finality, RSS and disk again against phase 1.
@@ -422,7 +445,7 @@ Local tests cover shared allow-list routing, missing-file 404, schema/size refus
 atomic public replacement, credential stripping, redirect refusal and unit
 rendering. Run `pnpm check` and the PostgreSQL integration/recovery gates on a
 private test DB. Also run `python3 -m unittest discover -s deploy/node1` and
-`python3 deploy/node1/controls.py` (five assertion-failing rejection controls).
+`python3 deploy/node1/controls.py` (seven assertion-failing rejection controls).
 `systemd-analyze verify` checks rendered units with executable
 stubs when installation paths are absent; it is not an installation test. Host
 resource demand, actual console provisioning, tunnel connectivity and source

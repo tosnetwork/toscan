@@ -19,7 +19,7 @@ export default {
         if (Number(request.headers.get('content-length') ?? 0) > 65536) return new Response('Too large', { status: 413 });
         // Do not forward client credentials, cookies, host or redirects.
         const headers = { 'CF-Access-Client-Id': env.ACCESS_CLIENT_ID, 'CF-Access-Client-Secret': env.ACCESS_CLIENT_SECRET, 'Content-Type': 'application/json' };
-        const upstream = await fetch(`${origin.origin}${url.pathname}${url.search}`, { method: request.method, body: request.method === 'POST' ? request.body : undefined, headers, redirect: 'manual', signal: AbortSignal.timeout(20000) });
+        const upstream = await fetch(`${origin.origin}${url.pathname}${url.search}`, { method: request.method, body: request.method === 'POST' ? request.body : undefined, headers, redirect: 'manual', signal: AbortSignal.timeout(40000) });
         if (upstream.status >= 300 && upstream.status < 400) throw new Error('origin redirect');
         response = new Response(upstream.body, { status: upstream.status, headers: { 'Content-Type': kind === 'health' ? 'text/plain' : 'application/json', 'Cache-Control': 'no-store' } });
       } else if (url.pathname.startsWith('/tos-rpc') || url.pathname.startsWith('/tos-service-api') || url.pathname.startsWith('/data/')) response = new Response('Not found', { status: 404 });

@@ -97,6 +97,36 @@ class PortPreflight(unittest.TestCase):
         with socket.socket() as released:
             released.bind(("127.0.0.1", port))
 
+    def test_time_wait_allows_restart_but_a_live_reusable_listener_refuses(self):
+        import socket
+
+        import check_ports
+
+        with socket.socket() as listener:
+            listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            listener.bind(("127.0.0.1", 0))
+            port = listener.getsockname()[1]
+            listener.listen()
+            with socket.create_connection(("127.0.0.1", port)) as client:
+                accepted, _ = listener.accept()
+                with accepted:
+                    accepted.shutdown(socket.SHUT_WR)
+                    self.assertEqual(client.recv(1), b"")
+                # The server closes first, so its local port enters TIME_WAIT.
+            with self.assertRaisesRegex(RuntimeError, "fixture.*TCP"):
+                check_ports.check_ports([("fixture", "tcp", port)])
+        rows = Path("/proc/net/tcp").read_text().splitlines()[1:]
+        self.assertTrue(
+            any(
+                row.split()[1].endswith(f":{port:04X}") and row.split()[3] == "06"
+                for row in rows
+            )
+        )
+        try:
+            check_ports.check_ports([("fixture", "tcp", port)])
+        except RuntimeError as error:
+            self.fail(f"TIME_WAIT must allow a valid restart: {error}")
+
     def test_cli_refusal_is_clear_and_nonzero(self):
         import check_ports
 

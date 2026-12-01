@@ -1,10 +1,22 @@
 #!/usr/bin/env python3
-"""Run five local deployment rejection controls; restore sources on every exit."""
+"""Run seven local deployment rejection controls; restore sources on every exit."""
 
 import subprocess
 from pathlib import Path
 
 CONTROLS = (
+    (
+        "page burst queue",
+        "deploy/node1/edge.mjs",
+        "waiting.length >= 64",
+        "waiting.length >= 0",
+    ),
+    (
+        "TIME_WAIT restart",
+        "deploy/node1/check_ports.py",
+        "probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)",
+        "pass  # TCP address reuse removed",
+    ),
     (
         "occupied port",
         "deploy/node1/check_ports.py",
