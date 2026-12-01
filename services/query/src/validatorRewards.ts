@@ -1,10 +1,11 @@
+import { MAX_ELECTION_MEMBERS } from "./validatorLimits.js";
 /** Elector state-transition rewards: no wallet receipt or history scan required. */
 import type { ElectorState, FrozenElection } from "./validatorEconomics.js";
 import type { BlockId } from "./types.js";
 export interface RewardRecord { validator_id:string; owner:string; election_id:number; stake:string; allocated_bonus:string; realized_reward:string|null; credited_amount:string|null; unfreeze_at:number; banned:boolean; estimated_apy:number|null; credit_block:BlockId|null; source:string }
 export interface RewardState {seqno:number;elector:ElectorState;records:RewardRecord[]}
 export function allocation(p:FrozenElection):RewardRecord[]{
- if(p.members.length>256)throw new Error("Reward member bound exceeded");
+ if(p.members.length>MAX_ELECTION_MEMBERS)throw new Error("Reward member bound exceeded");
  return p.members.map(m=>{
   const bonus=m.banned?0n:BigInt(p.total_stake)?BigInt(p.bonuses)*BigInt(m.stake)/BigInt(p.total_stake):0n;
   const apy=m.banned||!p.stake_held||!BigInt(m.stake)?null:(Math.pow(1+Number(bonus)/Number(m.stake),31557600/p.stake_held)-1)*100;

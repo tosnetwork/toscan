@@ -60,6 +60,7 @@ function ratio(v:number|null|undefined){return v==null?"Unavailable":`${v.toFixe
     <p v-if="checked.error" role="status">Chain statistics unavailable: {{ checked.error }}</p><p v-else-if="!stats">Waiting for a named chain checkpoint.</p>
     <p v-if="!freshTally" role="status">Coordinator metrics unavailable: no fresh tally. Signing, uptime, delinquency and composite scores are unavailable; chain-only figures are independent.</p>
     <template v-if="stats">
+      <p v-if="stats.history_rows?.truncated" role="status">History truncated: showing {{ stats.history_rows.returned }} newest non-serving identities; {{ stats.history_rows.omitted }} older identities omitted. The full serving set is included.</p>
       <section class="metric-strip">
         <div title="Chain: current CP34 term; ordinal from coordinator schedule"><small>Term</small><strong>{{ currentTerm ? `${currentTerm.id}/${freshTally?.terms.length}` : freshTally ? 'Outside published schedule' : 'Coordinator schedule unavailable' }}</strong><span>{{ ratio(stats.term.percent) }} · {{ stats.term.remaining_seconds }} s remaining</span></div>
         <div title="Chain: checkpoint height"><small>Masterchain height</small><strong>{{ stats.observed_mc_seqno }}</strong><span>Indexed {{ stats.indexed_mc_seqno }}</span></div>

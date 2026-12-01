@@ -1,3 +1,4 @@
+import { MAX_ELECTION_MEMBERS, VALIDATOR_ROW_BUDGET } from "./validatorLimits.js";
 import { allocation, type RewardRecord } from "./validatorRewards.js";
 import { Buffer } from "buffer";
 import type { GeoRecord } from "./validatorGeo.js";
@@ -17,7 +18,7 @@ export function normalizedId(id: string): string {
 }
 export function memberId(member: ValidatorMember): string { return normalizedId(member.validator_id ?? member.public_key ?? ""); }
 export function concentration(members: { id: string; weight: string }[], denominator = 3n, numerator = 1n) {
-  if (members.length > 4096 || new Set(members.map((m) => m.id)).size !== members.length) throw new Error("Invalid concentration members");
+  if (members.length > MAX_ELECTION_MEMBERS || new Set(members.map((m) => m.id)).size !== members.length) throw new Error("Invalid concentration members");
   const ordered = members.map((m) => ({ ...m, amount: BigInt(m.weight) })).sort((a, b) => a.amount === b.amount ? a.id.localeCompare(b.id) : a.amount > b.amount ? -1 : 1);
   if (ordered.some((m) => m.amount <= 0n)) throw new Error("Nonpositive validator weight");
   const total = ordered.reduce((n, m) => n + m.amount, 0n);
@@ -51,10 +52,25 @@ export function statistics(snapshot: ValidatorSetSnapshot, economics: ValidatorE
   const active = economics?.elector.past.find((p) => p.election_id === economics.elector.active_id);
   if (active && (active.members.length !== members.length || active.members.some((m) => !members.some((v) => v.id === m.id && v.weight === m.weight)))) throw new Error("Frozen members differ from elected weights");
   const candidates = new Map(set.validators.map(m => [memberId(m), m]));
-  for (const id of [...(economics?.elector.past.flatMap(p => p.members.map(m => m.id)) ?? []), ...(economics?.elector.election?.members.map(m => m.id) ?? []), ...(rewards?.map(r=>r.validator_id)??[])]) {
-    if (!candidates.has(id)) candidates.set(id, {validator_id:id,public_key:null,adnl_address:"",weight:"0",cumulative_weight:"0"});
+  const historical = new Map<string,number>();
+  const remember=(id:string,election:number)=>{
+    if(!candidates.has(id))historical.set(id,Math.max(election,historical.get(id)??-1));
+  };
+  const bound=(size:number)=>{if(size>MAX_ELECTION_MEMBERS)throw new Error("Election exceeds the per-election projection bound");};
+  for(const past of economics?.elector.past??[]){bound(past.members.length);for(const m of past.members)remember(m.id,past.election_id);}
+  const open=economics?.elector.election;
+  if(open){bound(open.members.length);for(const m of open.members)remember(m.id,open.election_id);}
+  const rewardMembers=new Map<number,Set<string>>();
+  for(const r of rewards??[]){
+    const ids=rewardMembers.get(r.election_id)??new Set<string>();ids.add(r.validator_id);bound(ids.size);rewardMembers.set(r.election_id,ids);
+    remember(r.validator_id,r.election_id);
   }
-  if (candidates.size > 256) throw new Error("Validator statistics exceed the 256-member projection bound");
+  // Current membership is never evicted by retained history. Fill only the
+  // remaining ordinary response budget with the newest non-serving identities.
+  const limit=Math.max(0,VALIDATOR_ROW_BUDGET-candidates.size);
+  const selected=[...historical].sort((a,b)=>b[1]-a[1]||a[0].localeCompare(b[0])).slice(0,limit);
+  for(const [id] of selected)candidates.set(id,{validator_id:id,public_key:null,adnl_address:"",weight:"0",cumulative_weight:"0"});
+  const history_rows={total:historical.size,returned:selected.length,omitted:historical.size-selected.length,limit,truncated:historical.size>selected.length};
   const rows = [...candidates.values()].map((m) => {
     const id = memberId(m), frozen = active?.members.find((v) => v.id === id);
     const creditOwner = frozen?.owner ?? [...(economics?.elector.past ?? [])].sort((a,b)=>b.election_id-a.election_id).map(p=>p.members.find(v=>v.id===id)?.owner).find(v=>v!==undefined)
@@ -78,7 +94,7 @@ export function statistics(snapshot: ValidatorSetSnapshot, economics: ValidatorE
       production: set.validators.some(v=>memberId(v)===id) ? production(counts.members[id] ?? 0, counts.total, members.length, counts.attributed, counts.set_bound === true, Number(BigInt(m.weight))/Number(BigInt(set.total_weight))) : {...production(0,0,members.length,0,false),expected:null,observed_blocks:counts.total},
       client_version: null, protocol_version: counts.software?.[id]?.[0]?.version ?? null, protocol_reports:counts.software?.[id] ?? [], location: null as GeoRecord | null };
   });
-  return { version: 1 as const, observed_mc_seqno: snapshot.observed_mc_seqno, observed_at: snapshot.observed_at,
+  return { history_rows, version: 1 as const, observed_mc_seqno: snapshot.observed_mc_seqno, observed_at: snapshot.observed_at,
     sources: { weight: "chain: CP34", stake: economics ? "chain: Elector at named checkpoint" : "unavailable: Elector snapshot",
       production: counts.attributed ? "chain: attributed masterchain blocks" : "unavailable: configure the native block reader",
       software: "chain: protocol version/capabilities from produced blocks; client release not broadcast", location: "network: signed DHT address list plus optional offline databases" },

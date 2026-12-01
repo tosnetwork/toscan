@@ -22,3 +22,11 @@ it("does not let a matching global id hide a different zero state",()=>{
  const value=chainFixture();value.result.network.zero_state.root_hash="c".repeat(64);
  expect(()=>verifyStatistics(value,tally,fixture.generated_at)).toThrow(/different zero states/);
 });
+
+it("accepts full serving membership above the ordinary display budget",()=>{
+ const value=chainFixture();
+ const validators=Array.from({length:300},(_,i)=>({validator_id:(10000+i).toString(16).padStart(64,"0"),public_key:null,adnl_address:"a".repeat(64),weight:"1",cumulative_weight:String(i+1)}));
+ const set={utime_since:tally.terms[0]!.since,utime_until:tally.terms[0]!.until,total:300,main:300,total_weight:"300",validators};
+ value.result={...value.result,...statistics({observed_mc_seqno:42,observed_at:fixture.generated_at,validator_set:set,signatures:[]},null,{total:0,attributed:0,members:{}},fixture.generated_at)};
+ expect(()=>verifyStatistics(value,tally,fixture.generated_at)).not.toThrow();
+});

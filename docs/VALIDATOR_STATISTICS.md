@@ -123,10 +123,19 @@ Schema migration 10 adds the block-to-set index and bounded reward state to the
 statistics projection introduced in migration 9. Back up the query database
 before migrating. Rollback requires that backup or reindex; old binaries refuse
 newer schema versions. Reindexing the explorer never resets a validator.
-Statistics candidates cap at 256, Elector dictionary decoding at 4096 entries,
-and reward transition search at 64 disappearing elections per refresh (at most
-256 members per election). Full BOC
-reads add indexing I/O and must be capacity-tested in the deployment environment;
+Election membership, Elector dictionary decoding and reward allocation share a
+4096-member per-election safety bound. Serving membership is always returned in
+full. A normal 256-row response budget is filled with the newest non-serving
+identities (open/frozen/reward history), ranked by latest election id and then
+identity. When serving membership alone exceeds that budget, all serving rows
+remain and no historical rows are added; the API accepts up to 4096 serving rows.
+`history_rows` reports the non-serving total, returned count, omitted count and
+truncation flag, shown explicitly on the page. Reward transition search is bounded
+to 64 disappearing elections per refresh. Historical enrichment errors retain the
+last published checkpoint with its original age and a warning; they cannot skip
+governance or asset synchronization. Primary membership/proof refusals retain their
+existing behavior. Full BOC reads add indexing I/O and must be capacity-tested in
+the deployment environment;
 fixture tests do not claim a performance improvement.
 
 The application projection is absent upstream. Native block/DHT retrieval and

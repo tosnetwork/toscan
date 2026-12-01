@@ -1,3 +1,4 @@
+import * as economicsModule from "./validatorEconomics.js";
 import nativeFixture from "../../../src/api/fixtures/pq-native.json";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ProjectionDb } from "./db.js";
@@ -284,4 +285,36 @@ it("keeps valid DHT locations when serialized lookups start after the chain snap
   expect(rows.every(r=>r.location!==null && r.location_error===null)).toBe(true);
   expect(rows.map(r=>r.location!.observed_at)).toEqual([1700000002,1700000004,1700000006,1700000008]);
  }finally{vi.useRealTimers();}
+});
+
+it("continues governance and assets when optional validator statistics cannot be projected",async()=>{
+ const current=validatorSet("key",100);
+ const block={...nativeFixture.signature.id,seqno:10};
+ const rpc={masterchainInfo:async()=>({last:block}),blockId:async()=>block,call:async(method:string,params:{param?:number})=>method==="getConfigParam"?{validator_set:params.param===34?current:null}:{signatures:[]}} as unknown as TosRpc;
+ const db={checkpoint:async()=>({seqno:10,rootHash:null}),acquireProjectionLease:async()=>async()=>{},recordValidatorSet:async()=>{},productionCounts:async()=>{throw new Error("optional statistics unavailable");}} as unknown as ProjectionDb;
+ const projector=new Projector(db,rpc,new Metrics(),{sourceUrl:"http://source",batchSize:1,pollMs:1,contractSyncMs:1});
+ const stages=projector as unknown as {syncDnsHistory(n:number):Promise<void>;syncContracts():Promise<void>;syncStaking():Promise<void>;syncGovernance(n:number):Promise<void>;syncAssets():Promise<void>};
+ const spies=[vi.spyOn(stages,"syncDnsHistory").mockResolvedValue(),vi.spyOn(stages,"syncContracts").mockResolvedValue(),vi.spyOn(stages,"syncStaking").mockResolvedValue(),vi.spyOn(stages,"syncGovernance").mockResolvedValue(),vi.spyOn(stages,"syncAssets").mockResolvedValue(),vi.spyOn(console,"warn").mockImplementation(()=>{})];
+ try {
+  await expect(projector.cycle()).resolves.toBeUndefined();
+  expect(spies[3]).toHaveBeenCalledWith(10);expect(spies[4]).toHaveBeenCalledTimes(1);
+ }finally{for(const spy of spies)spy.mockRestore();}
+});
+
+it("publishes a fresh serving-set snapshot with over 256 retained historical identities",async()=>{
+ const current=validatorSet("key",100),serving=current.validators[0]!.validator_id!;
+ const block={...nativeFixture.signature.id,seqno:10};
+ const elector={active_id:100,active_hash:"hash",election:null,credits:{},past:[{election_id:100,unfreeze_at:300,stake_held:100,hash:"hash",total_stake:"100",bonuses:"1",members:[{id:serving,owner:serving,weight:"100",stake:"100",banned:false}]}]};
+ const records=Array.from({length:300},(_,i)=>({validator_id:(10000+i).toString(16).padStart(64,"0"),owner:(20000+i).toString(16).padStart(64,"0"),election_id:1+Math.floor(i/5),stake:"100",allocated_bonus:"1",realized_reward:"1",credited_amount:"101",unfreeze_at:50,banned:false,estimated_apy:1,credit_block:null,source:"Elector unfreeze"}));
+ const economy=vi.spyOn(economicsModule,"collectEconomics").mockResolvedValue({block,timing:{elected_for:100,begin_before:40,end_before:10,held_for:100},elector,current_set_hash:"hash"});
+ const saved:Record<string,unknown>[]=[];
+ const rpc={masterchainInfo:async()=>({last:block}),blockId:async()=>block,call:async(method:string,params:{param?:number})=>method==="getConfigParam"?{validator_set:params.param===34?current:null}:method==="getBlockHeader"?{global_id:2,gen_utime:150}:{signatures:[]}} as unknown as TosRpc;
+ const db={recordValidatorSet:async()=>{},productionCounts:async()=>[],validatorRewardState:async()=>({seqno:9,elector,records}),recordValidatorRewardState:async()=>{},recordValidatorStatistics:async(v:Record<string,unknown>)=>saved.push(v)} as unknown as ProjectionDb;
+ try{
+  const projector=new Projector(db,rpc,new Metrics(),{sourceUrl:"http://source",batchSize:1,pollMs:1,contractSyncMs:1});
+  await (projector as unknown as {syncValidators(n:number):Promise<void>}).syncValidators(10);
+  expect(saved).toHaveLength(1);
+  expect(saved[0]).toMatchObject({observed_mc_seqno:10,elected_count:1,history_rows:{total:300,returned:255,omitted:45,truncated:true}});
+  expect((saved[0]!.validators as Record<string,unknown>[])[0]).toMatchObject({validator_id:serving,elected:true,active_stake:"100"});
+ }finally{economy.mockRestore();}
 });

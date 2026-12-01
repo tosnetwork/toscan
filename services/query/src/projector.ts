@@ -211,6 +211,7 @@ export class Projector {
     };
     await this.db.recordValidatorSet(snapshot);
     if (snapshot.validator_set) {
+     try {
       let economics = null, economicsError: string | null = null;
       try { economics = await collectEconomics(this.rpc, target); }
       catch (error) { economicsError = error instanceof TosRpcError ? "RPC unavailable at the named checkpoint" : "Elector/config evidence rejected at the named checkpoint"; }
@@ -275,6 +276,11 @@ export class Projector {
         indexed_mc_seqno: this.metrics.indexed,
         block_protocol_versions: [...versions].map(([version, blocks]) => ({version,blocks})),
       });
+     } catch {
+      // Optional enrichment cannot starve governance/assets or relabel old data
+      // as fresh. The public reader still enforces the last snapshot's age.
+      console.warn("Validator statistics unavailable; retaining the last published checkpoint");
+     }
     }
 
   }

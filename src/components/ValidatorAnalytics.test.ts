@@ -9,10 +9,12 @@ const tally=parseUptime(fixture,fixture.generated_at);
 afterEach(()=>{vi.useRealTimers();vi.unstubAllGlobals();});
 it("renders real chain figures with sources, unknown coverage and no fabricated realized payments",async()=>{
  vi.useFakeTimers();vi.setSystemTime(new Date(fixture.generated_at*1000));
- const data=statistics({observed_at:fixture.generated_at,observed_mc_seqno:42,signatures:[],validator_set:{utime_since:tally.terms[0]!.since,utime_until:tally.terms[0]!.until,total:2,main:2,total_weight:"30",validators:[1,2].map(i=>({validator_id:String(i).repeat(64),public_key:null,adnl_address:String(i).repeat(64),weight:String(i*10),cumulative_weight:String(i===1?10:30)}))}},null,{total:4,attributed:0,members:{}},fixture.generated_at);
+ const historical=Array.from({length:300},(_,i)=>({validator_id:(10000+i).toString(16).padStart(64,"0"),owner:(20000+i).toString(16).padStart(64,"0"),election_id:1+Math.floor(i/5),stake:"100",allocated_bonus:"1",realized_reward:null,credited_amount:null,unfreeze_at:100,banned:false,estimated_apy:null,credit_block:null,source:"Elector allocation"}));
+ const data=statistics({observed_at:fixture.generated_at,observed_mc_seqno:42,signatures:[],validator_set:{utime_since:tally.terms[0]!.since,utime_until:tally.terms[0]!.until,total:2,main:2,total_weight:"30",validators:[1,2].map(i=>({validator_id:String(i).repeat(64),public_key:null,adnl_address:String(i).repeat(64),weight:String(i*10),cumulative_weight:String(i===1?10:30)}))}},null,{total:4,attributed:0,members:{}},fixture.generated_at,historical);
  vi.stubGlobal("fetch",vi.fn().mockResolvedValue({ok:true,json:async()=>({ok:true,result:{...data,network:{global_id:2,zero_state:{...tally.network.zero_state,workchain:-1,seqno:0}},checkpoint:{seqno:42,root_hash:"r",file_hash:"f"},indexed_mc_seqno:42,block_time:fixture.generated_at,economics_error:null,block_protocol_versions:[]},history:[]})}));
  const wrapper=mount(ValidatorAnalytics,{props:{tally}});await flushPromises();
  expect(wrapper.text()).toContain("Halting coefficient");
+ expect(wrapper.text()).toContain("History truncated: showing 254 newest non-serving identities; 46 older identities omitted");
  expect(wrapper.findAll(".data-table-wrap").every(w=>w.attributes("tabindex")==="0" && Boolean(w.attributes("aria-label")))).toBe(true);
  expect(wrapper.text()).toContain("Unknown: 100.00%");
  expect(wrapper.text()).toContain("Weight reference");

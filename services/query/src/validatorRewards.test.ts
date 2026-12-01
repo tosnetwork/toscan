@@ -28,5 +28,7 @@ it("does not invent a credit delta when recovery or other effects share the unfr
 });
 
 it("refuses unbounded per-election reward projections",()=>{
- expect(()=>allocation({...election,members:Array.from({length:257},()=>election.members[0]!)})).toThrow(/bound/);
+ const members=Array.from({length:4096},(_,i)=>({...election.members[0]!,id:String(i),stake:"1"}));
+ expect(allocation({...election,total_stake:"4096",members})).toHaveLength(4096);
+ expect(()=>allocation({...election,members:Array.from({length:4097},()=>election.members[0]!)})).toThrow(/bound/);
 });

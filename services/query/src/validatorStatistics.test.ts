@@ -118,3 +118,32 @@ it("resolves departed credit owners from retained rewards and never guesses an u
  elector.credits[id]="999";
  expect(statistics(snapshot(),economics,counts,1500).validators.find(v=>v.validator_id===id)?.returned_credit).toBeNull();
 });
+
+it("keeps the serving set fresh when valid elections contain over 256 distinct historical ids",()=>{
+ const f=fixture(),elector=decodeElector(boc(f.elector));
+ const pending="2".repeat(64),held="3".repeat(64);
+ elector.election!.members.push({id:pending,stake:"200"});elector.election!.total_stake="400";
+ elector.past.push({...elector.past[0]!,election_id:500,members:[{...elector.past[0]!.members[0]!,id:held,owner:held}]});
+ const rewards=Array.from({length:300},(_,i)=>({validator_id:(10000+i).toString(16).padStart(64,"0"),owner:(20000+i).toString(16).padStart(64,"0"),election_id:100+Math.floor(i/5),stake:"100",allocated_bonus:"7",realized_reward:"7",credited_amount:"107",unfreeze_at:200,banned:false,estimated_apy:1,credit_block:null,source:"Elector unfreeze"}));
+ const economics={block:{workchain:-1,shard:"s",seqno:10,root_hash:"r",file_hash:"f"},timing:decodeTiming(boc(f.timing)),elector,current_set_hash:f.currentSet.hash().toString("hex")};
+ const project=()=>statistics(snapshot(),economics,{total:0,attributed:0,members:{}},1500,rewards);
+ expect(project).not.toThrow();
+ const result=project();
+ expect(result.validators).toHaveLength(256);
+ expect(result.validators[0]).toMatchObject({validator_id:id,elected:true,weight:"100",active_stake:"1000",returned_credit:"99"});
+ expect(result).toMatchObject({elected_count:1,total_weight:"100",history_rows:{total:302,returned:255,omitted:47,truncated:true,limit:255}});
+ expect(result.validators.some(v=>v.validator_id===pending)).toBe(true);
+ expect(result.validators.some(v=>v.validator_id===held)).toBe(true);
+ expect(result.validators.some(v=>v.validator_id===rewards.at(-1)!.validator_id)).toBe(true);
+ expect(result.validators.some(v=>v.validator_id===rewards[0]!.validator_id)).toBe(false);
+ expect(project().validators.map(v=>v.validator_id)).toEqual(statistics(snapshot(),economics,{total:0,attributed:0,members:{}},1500,[...rewards].reverse()).validators.map(v=>v.validator_id));
+});
+
+it("keeps a valid serving set larger than the ordinary row budget intact",()=>{
+ const s=snapshot();
+ s.validator_set!.validators=Array.from({length:300},(_,i)=>({validator_id:(10000+i).toString(16).padStart(64,"0"),public_key:null,adnl_address:id,weight:"1",cumulative_weight:String(i+1)}));
+ s.validator_set!.total=300;s.validator_set!.main=300;s.validator_set!.total_weight="300";
+ const result=statistics(s,null,{total:0,attributed:0,members:{}},1500);
+ expect(result.validators).toHaveLength(300);expect(result.validators.every(v=>v.elected)).toBe(true);
+ expect(result.history_rows).toMatchObject({limit:0,truncated:false,omitted:0});
+});

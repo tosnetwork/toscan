@@ -1,3 +1,4 @@
+import { MAX_ELECTION_MEMBERS } from "./validatorLimits.js";
 /** Read-only Elector/CP15 projection at the query service's named checkpoint. */
 import { Cell, Dictionary, type Slice } from "@ton/core";
 import type { TosRpc } from "./rpc.js";
@@ -13,7 +14,7 @@ function end(slice: Slice): void { if (slice.remainingBits || slice.remainingRef
 const leaf = { serialize() { throw new Error("read-only Elector dictionary"); }, parse(s: Slice) { return s.asCell(); } };
 function dict(s: Slice, bits: number): Map<string, Cell> {
   const d = s.loadDict(Dictionary.Keys.BigUint(bits), leaf);
-  if (d.size > 4096) throw new Error("Elector dictionary exceeds projection bound");
+  if (d.size > MAX_ELECTION_MEMBERS) throw new Error("Elector dictionary exceeds projection bound");
   return new Map([...d].map(([k, v]) => [k.toString(16).padStart(bits / 4, "0"), v]));
 }
 export interface FrozenMember { id: string; owner: string; weight: string; stake: string; banned: boolean }
