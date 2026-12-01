@@ -142,7 +142,9 @@ private roster, probe endpoints or the ledger itself.
 
 The versioned schema is mirrored at
 [src/data/uptime/validators-uptime.v1.schema.json](../src/data/uptime/validators-uptime.v1.schema.json).
-Runtime validation rejects unknown fields/versions, inconsistent totals and
+The schema is compiled to a static validator during the Vite build, keeping
+runtime validation compatible with the deployed no-eval CSP. It rejects
+unknown fields/versions, inconsistent totals and
 publications older than six hours. Refresh at least every four hours even when
 a sample is pending. A missing, stale or invalid file produces an explicit error,
 not preview data. Probe observations bind to expected sample times; coincident

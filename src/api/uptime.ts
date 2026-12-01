@@ -1,5 +1,4 @@
-import Ajv2020 from "ajv/dist/2020";
-import schema from "@/data/uptime/validators-uptime.v1.schema.json";
+import validate from "virtual:uptime-schema";
 
 export type CellState = "signed" | "missed" | "excused" | "pending" | "not-elected";
 export interface UptimeCell {
@@ -30,7 +29,6 @@ export interface UptimeData {
   samples: { id: string; kind: "scheduled" | "handover"; start: number; status: "judged" | "PENDING" }[];
   validators: UptimeValidator[];
 }
-const validate = new Ajv2020({ allErrors: false }).compile<UptimeData>(schema);
 export const STALE_SECONDS = 6 * 3600;
 export const uptimeURL = import.meta.env.VITE_VALIDATORS_UPTIME_URL || "/data/validators-uptime.v1.json";
 export function parseUptime(value: unknown, now = Date.now() / 1000): UptimeData {
