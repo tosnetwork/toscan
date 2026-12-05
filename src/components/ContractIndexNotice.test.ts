@@ -53,3 +53,20 @@ it("stays quiet at the index's normal rhythm, when progress is unknown, and when
     wrapper.unmount();
   }
 });
+
+it("keeps the notice for the page view once shown, with the latest figures", async () => {
+  vi.useFakeTimers();
+  api.getExplorerStatus
+    .mockResolvedValueOnce(status({ masterchain_indexed: 59379, masterchain_head: 184370, masterchain_lag: 124991, observed_at: 1 }))
+    .mockResolvedValue(status({ masterchain_indexed: 184400, masterchain_head: 184410, masterchain_lag: 10, observed_at: 2 }));
+  const wrapper = mount(ContractIndexNotice);
+  await flushPromises();
+  expect(wrapper.find("[data-contract-index-lag]").exists()).toBe(true);
+  await vi.advanceTimersByTimeAsync(31_000);
+  await flushPromises();
+  expect(api.getExplorerStatus.mock.calls.length).toBeGreaterThan(1);
+  // Caught up, but the lists on this page were loaded while it was behind.
+  expect(wrapper.get("[data-contract-index-lag]").text()).toContain(`#${(184400).toLocaleString()}`);
+  wrapper.unmount();
+  vi.useRealTimers();
+});

@@ -17,14 +17,6 @@ function histogram(): Histogram {
   return { count: 0, sum: 0, buckets: LATENCY_BUCKETS.map(() => 0) };
 }
 
-/**
- * How far the source service's scan had reached when the contract, staking
- * and DNS projections were last committed, bounded by Query's own checkpoint
- * (DNS history is only applied up to it). Pages backed by those projections
- * lag the chain by at least head - indexed.
- */
-export interface ContractIndexProgress { indexed: number; head: number; observedAt: number }
-
 export class Metrics {
   head = 0;
   indexed = 0;
@@ -34,8 +26,6 @@ export class Metrics {
   lastProjectionSuccess = 0;
   lastProjectionError = 0;
   sourceHealthy = false;
-  /** The committed contract-index progress, mirrored for the lag gauge. */
-  contractIndex: ContractIndexProgress | null = null;
   private readonly requests = new Map<string, Histogram>();
   private readonly projections = histogram();
 
@@ -83,11 +73,6 @@ export class Metrics {
       `toscan_projection_last_error_unixtime ${this.lastProjectionError}`,
       "# TYPE toscan_projection_source_healthy gauge",
       `toscan_projection_source_healthy ${this.sourceHealthy ? 1 : 0}`,
-      ...(this.contractIndex === null ? [] : [
-        "# HELP toscan_contract_index_lag Masterchain blocks the source's contract index is behind its head.",
-        "# TYPE toscan_contract_index_lag gauge",
-        `toscan_contract_index_lag ${Math.max(0, this.contractIndex.head - this.contractIndex.indexed)}`,
-      ]),
       "# HELP toscan_query_duration_seconds Public query latency by stable route template.",
       "# TYPE toscan_query_duration_seconds histogram",
     ];

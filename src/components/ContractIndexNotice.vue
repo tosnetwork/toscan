@@ -1,6 +1,7 @@
 <script setup lang="ts">
-import { computed } from "vue";
+import { computed, ref, watch } from "vue";
 import { getExplorerStatus } from "@/api/explorer";
+import type { ExplorerIndexStatus } from "@/api/types";
 import { useAsyncData } from "@/composables/useAsyncData";
 import { useLocale } from "@/i18n";
 import { formatInteger } from "@/utils/format";
@@ -16,10 +17,15 @@ const props = defineProps<{
  */
 const CONTRACT_INDEX_NOTICE_LAG = 60;
 
+type Progress = NonNullable<ExplorerIndexStatus["contract_index"]>;
 const { data } = useAsyncData(getExplorerStatus, [], { refreshInterval: 30_000, retry: false });
-const behind = computed(() => {
-  const index = data.value?.contract_index;
-  return index && index.masterchain_lag > CONTRACT_INDEX_NOTICE_LAG ? index : null;
+// Once shown, the notice stays for this page view, with the latest figures:
+// the lists on the page were loaded while the index was behind and are not
+// reloaded when it catches up, so clearing it would vouch for them.
+const behind = ref<Progress | null>(null);
+watch(() => data.value?.contract_index, (index) => {
+  if (!index) return;
+  if (behind.value !== null || index.masterchain_lag > CONTRACT_INDEX_NOTICE_LAG) behind.value = index;
 });
 const { t } = useLocale();
 const progress = computed(() => behind.value

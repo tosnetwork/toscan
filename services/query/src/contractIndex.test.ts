@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { parseContractIndex, type ProjectionDb } from "./db.js";
-import { Metrics, type ContractIndexProgress } from "./metrics.js";
+import { parseContractIndex, type ContractIndexProgress, type ProjectionDb } from "./db.js";
+import { Metrics } from "./metrics.js";
 import { Projector } from "./projector.js";
 import { buildServer } from "./server.js";
 import type { TosRpc } from "./rpc.js";
@@ -31,26 +31,38 @@ function cycleHarness(checkpoint: number) {
   const projector = new Projector(db, {} as TosRpc, metrics, options);
   const internals = projector as unknown as Internals;
   const dnsHeights: number[] = [];
-  internals.syncDnsHistory = async (height) => { dnsHeights.push(height); };
+  const order: string[] = [];
+  const sample = internals.sampleContractIndex.bind(internals);
+  internals.sampleContractIndex = async () => { order.push("status"); return sample(); };
+  internals.syncDnsHistory = async (height) => { order.push("dns"); dnsHeights.push(height); };
   internals.syncContracts = async () => undefined;
   internals.syncStaking = async () => undefined;
   internals.syncValidators = async () => undefined;
   internals.syncGovernance = async () => undefined;
   internals.syncAssets = async () => undefined;
-  return { internals, metrics, committed, dnsHeights };
+  return { internals, metrics, committed, dnsHeights, order };
 }
 
 describe("sampling the source's progress", () => {
-  it("reads the scanned and head masterchain blocks with a deadline", async () => {
-    const calls: Array<{ url: string; signal?: AbortSignal | null }> = [];
-    vi.stubGlobal("fetch", async (input: string | URL, init?: RequestInit) => {
-      calls.push({ url: String(input), signal: init?.signal });
+  it("reads the scanned and head masterchain blocks", async () => {
+    const calls: string[] = [];
+    vi.stubGlobal("fetch", async (input: string | URL) => {
+      calls.push(String(input));
       return json({ ok: true, result: { masterchain_indexed: 59379, masterchain_head: 184370 } });
     });
     const progress = await (new Projector({} as ProjectionDb, {} as TosRpc, new Metrics(), options) as unknown as Internals).sampleContractIndex();
     expect(progress).toMatchObject({ indexed: 59379, head: 184370 });
-    expect(calls[0]?.url).toBe("http://source/explorer/status");
-    expect(calls[0]?.signal).toBeInstanceOf(AbortSignal);
+    expect(calls).toEqual(["http://source/explorer/status"]);
+  });
+
+  it("gives up on a source that does not answer in time", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    // A source that never answers unless the request is aborted.
+    vi.stubGlobal("fetch", (_input: string | URL, init?: RequestInit) => new Promise<Response>((_resolve, reject) => {
+      init?.signal?.addEventListener("abort", () => reject(init.signal?.reason));
+    }));
+    const projector = new Projector({} as ProjectionDb, {} as TosRpc, new Metrics(), { ...options, contractIndexTimeoutMs: 20 }) as unknown as Internals;
+    await expect(projector.sampleContractIndex()).resolves.toBeNull();
   });
 
   it("answers unknown, without throwing, when the source cannot say", async () => {
@@ -72,20 +84,20 @@ describe("sampling the source's progress", () => {
 describe("committing the progress in a projection cycle", () => {
   it("commits only after contracts and staking are written, bounded by the DNS height", async () => {
     vi.stubGlobal("fetch", async () => json({ ok: true, result: { masterchain_indexed: 200, masterchain_head: 200 } }));
-    const { internals, metrics, committed, dnsHeights } = cycleHarness(101);
+    const { internals, committed, dnsHeights, order } = cycleHarness(101);
     let releaseContracts!: () => void;
     internals.syncContracts = () => new Promise<void>((resolve) => { releaseContracts = resolve; });
     const cycle = internals.projectUnderLease("-9223372036854775808", 101);
     await vi.waitFor(() => expect(releaseContracts).toBeTypeOf("function"));
     // Records are still being written: nothing is published yet.
     expect(committed).toEqual([]);
-    expect(metrics.contractIndex).toBeNull();
     releaseContracts();
     await cycle;
+    // Progress was sampled before anything was read from the source.
+    expect(order).toEqual(["status", "dns"]);
     // The source scanned to 200, but DNS history was applied only up to 101.
     expect(dnsHeights).toEqual([101]);
     expect(committed).toEqual([expect.objectContaining({ indexed: 101, head: 200 })]);
-    expect(metrics.render()).toContain("toscan_contract_index_lag 99");
   });
 
   it("keeps the previous progress when a write fails", async () => {
@@ -99,28 +111,32 @@ describe("committing the progress in a projection cycle", () => {
   it("clears the progress when the source cannot say", async () => {
     vi.spyOn(console, "error").mockImplementation(() => undefined);
     vi.stubGlobal("fetch", async () => json({}, 503));
-    const { internals, metrics, committed } = cycleHarness(180);
-    metrics.contractIndex = { indexed: 1, head: 2, observedAt: 3 };
+    const { internals, committed } = cycleHarness(180);
     await internals.projectUnderLease("-9223372036854775808", 180);
     expect(committed).toEqual([null]);
-    expect(metrics.contractIndex).toBeNull();
-    expect(metrics.render()).not.toContain("toscan_contract_index_lag");
   });
 });
 
 describe("publishing the progress", () => {
-  it("serves the committed progress from shared metadata, with its lag", async () => {
-    const store: { value?: string } = {};
+  it("serves the committed progress uncached from shared metadata, its lag against the live checkpoint", async () => {
+    const meta = new Map<string, string>();
     const db = { pool: { query: async (sql: string) => ({
       rows: sql.includes("count(*)") ? [{ blocks: 1, transactions: 1, contracts: 0, assets: 0, latest_indexed_at: null }]
-        : sql.includes("'contract_index'") ? (store.value === undefined ? [] : [{ value: store.value }]) : [],
+        : sql.includes("projection_meta") ? [...meta].map(([key, value]) => ({ key, value })) : [],
     }) } } as unknown as ProjectionDb;
-    expect((await buildServer(db, new Metrics()).inject("/explorer/status")).json().result.contract_index).toBeNull();
-    store.value = JSON.stringify({ indexed: 59379, head: 184370, observedAt: 1796512199 });
-    // A fresh server (the status counts are cached per server) as a replica would see it.
-    expect((await buildServer(db, new Metrics()).inject("/explorer/status")).json().result.contract_index).toEqual({
-      masterchain_indexed: 59379, masterchain_head: 184370, masterchain_lag: 124991, observed_at: 1796512199,
-    });
+    const app = buildServer(db, new Metrics());
+    const progress = async () => (await app.inject("/explorer/status")).json().result.contract_index;
+    expect(await progress()).toBeNull();
+    meta.set("contract_index", JSON.stringify({ indexed: 59379, head: 184370, observedAt: 1796512199 }));
+    meta.set("master_seqno", "184370");
+    expect(await progress()).toEqual({ masterchain_indexed: 59379, masterchain_head: 184370, masterchain_lag: 124991, observed_at: 1796512199 });
+    // No newer progress committed (say a write keeps failing) while the chain moves on: the lag grows.
+    meta.set("master_seqno", "184500");
+    expect(await progress()).toMatchObject({ masterchain_head: 184500, masterchain_lag: 125121 });
+    // A chain reset deletes it; the same warm server stops serving it at once.
+    meta.delete("contract_index");
+    expect(await progress()).toBeNull();
+    await app.close();
   });
 
   it("ignores malformed stored progress", () => {

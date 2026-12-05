@@ -1,9 +1,15 @@
 import pg from "pg";
-import type { ContractIndexProgress } from "./metrics.js";
 import type { DnsDomainHistoryItem, ExplorerAsset, ExplorerContract, ExplorerStakingResponse, GovernanceSnapshot, TokenPosition, MasterchainBundle, NftPosition, ValidatorSetSnapshot } from "./types.js";
 
 const { Pool } = pg;
 const SCHEMA_VERSION = 12;
+
+/**
+ * How far the source service's scan had reached, at least, when the contract,
+ * staking and DNS projections were last committed; bounded by Query's own
+ * checkpoint, up to which DNS history is applied.
+ */
+export interface ContractIndexProgress { indexed: number; head: number; observedAt: number }
 
 export function parseContractIndex(value: string | undefined): ContractIndexProgress | null {
   if (value === undefined) return null;

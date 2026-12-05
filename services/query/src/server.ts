@@ -330,7 +330,7 @@ export function buildServer(
   app.get("/metrics", async (_request, reply) => reply.type("text/plain; version=0.0.4").send(metrics.render()));
 
   app.get("/explorer/status", async () => {
-    const [counts, checkpoints, progressRows] = await Promise.all([
+    const [counts, checkpoints, metaRows] = await Promise.all([
       statusCounts("counts", async () => (await db.pool.query(`SELECT
         (SELECT count(*) FROM explorer_blocks)::int blocks,
         (SELECT count(*) FROM explorer_transactions)::int transactions,
@@ -338,11 +338,15 @@ export function buildServer(
         (SELECT count(*) FROM explorer_assets)::int assets,
         (SELECT max(indexed_at) FROM explorer_blocks) latest_indexed_at`)).rows),
       statusCounts("checkpoints", async () => (await db.pool.query("SELECT workchain, shard::text, max(seqno)::int seqno FROM explorer_blocks GROUP BY workchain,shard ORDER BY workchain,shard")).rows),
-      // Committed by the lease holder; read from shared metadata so every
-      // replica, and every page after a chain reset, sees the same value.
-      statusCounts("contract_index", async () => (await db.pool.query("SELECT value FROM projection_meta WHERE key = 'contract_index'")).rows),
+      // Committed by the lease holder; read uncached from shared metadata so
+      // every replica sees the current value, and none after a chain reset.
+      db.pool.query<{ key: string; value: string }>("SELECT key, value FROM projection_meta WHERE key IN ('contract_index', 'master_seqno')").then((result) => result.rows),
     ]);
-    const progress = parseContractIndex(progressRows[0]?.value as string | undefined);
+    const meta = new Map(metaRows.map((row) => [row.key, row.value]));
+    const progress = parseContractIndex(meta.get("contract_index"));
+    // The lag grows with the chain even while no newer progress is committed.
+    const checkpoint = Number(meta.get("master_seqno") ?? 0);
+    const head = progress === null ? 0 : Math.max(progress.head, Number.isSafeInteger(checkpoint) ? checkpoint : 0);
     const count = counts[0]!;
     return { ok: true, result: {
       blocks: count.blocks,
@@ -356,8 +360,8 @@ export function buildServer(
       checkpoints: checkpoints.map((row) => ({ shard: `${row.workchain}:${row.shard}`, seqno: row.seqno })),
       contract_index: progress === null ? null : {
         masterchain_indexed: progress.indexed,
-        masterchain_head: progress.head,
-        masterchain_lag: Math.max(0, progress.head - progress.indexed),
+        masterchain_head: head,
+        masterchain_lag: Math.max(0, head - progress.indexed),
         observed_at: progress.observedAt,
       },
     } };

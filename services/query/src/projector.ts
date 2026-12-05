@@ -6,7 +6,8 @@ import { statistics, normalizedId, memberId } from "./validatorStatistics.js";
 import { NodeTokenResponseError } from "./nodeTokens.js";
 import { setTimeout as delay } from "node:timers/promises";
 import { ProjectionDb } from "./db.js";
-import { Metrics, type ContractIndexProgress } from "./metrics.js";
+import { Metrics } from "./metrics.js";
+import type { ContractIndexProgress } from "./db.js";
 import { pqSignatures } from "./pq.js";
 import type { PqSignatures } from "./pq.js";
 import { TosRpc, TosRpcError } from "./rpc.js";
@@ -36,6 +37,8 @@ interface ProjectorOptions {
   batchSize: number;
   pollMs: number;
   contractSyncMs: number;
+  /** Deadline for the advisory read of the source's progress. */
+  contractIndexTimeoutMs?: number;
   assetScanBatch?: number;
 }
 
@@ -104,14 +107,12 @@ export class Projector {
     let checkpoint = await this.db.checkpoint();
     if (checkpoint.seqno > headSeqno) {
       await this.db.resetChain();
-      this.metrics.contractIndex = null;
       checkpoint = { seqno: 0, rootHash: null };
     } else if (checkpoint.seqno > 0 && checkpoint.rootHash) {
       const canonical = await this.rpc.blockId(-1, masterShard, checkpoint.seqno);
       if (canonical.root_hash !== checkpoint.rootHash) {
         await this.db.resetChain();
-        this.metrics.contractIndex = null;
-        checkpoint = { seqno: 0, rootHash: null };
+          checkpoint = { seqno: 0, rootHash: null };
       }
     }
 
@@ -128,20 +129,22 @@ export class Projector {
       this.metrics.indexed = checkpoint.seqno;
     }
 
+    const contractSyncDue = Date.now() - this.lastContractSync >= this.options.contractSyncMs;
+    // Sample the source's progress before reading anything from it (DNS
+    // history, contracts, staking), so every record read afterwards is at
+    // least that far along; commit it only once those writes succeed. The
+    // published height is therefore never ahead of the projected data. A
+    // failed write keeps the previous, lower height, and the lag is measured
+    // against the live checkpoint when served, so it keeps growing.
+    const scanned = contractSyncDue ? await this.sampleContractIndex() : null;
     const dnsHeight = this.metrics.indexed;
     await this.syncDnsHistory(dnsHeight);
 
-    if (Date.now() - this.lastContractSync >= this.options.contractSyncMs) {
-      // Sample the source's progress before reading its records, and commit
-      // it only once they are written: what is published is never ahead of
-      // what was projected. A failed write keeps the previous progress, which
-      // still describes the data in place.
-      const scanned = await this.sampleContractIndex();
+    if (contractSyncDue) {
       await this.syncContracts();
       await this.syncStaking();
-      const progress = scanned === null ? null : { ...scanned, indexed: Math.min(scanned.indexed, dnsHeight) };
-      await this.db.setContractIndex(progress);
-      this.metrics.contractIndex = progress;
+      // DNS history is applied only up to Query's own checkpoint.
+      await this.db.setContractIndex(scanned === null ? null : { ...scanned, indexed: Math.min(scanned.indexed, dnsHeight) });
       await this.syncValidators(headSeqno);
       await this.syncGovernance(headSeqno);
       this.lastContractSync = Date.now();
@@ -174,7 +177,7 @@ export class Projector {
       // Advisory and under the writer lease: never let it hold up projection.
       const response = await fetch(new URL("/explorer/status", this.options.sourceUrl), {
         headers: { accept: "application/json" },
-        signal: AbortSignal.timeout(CONTRACT_INDEX_STATUS_TIMEOUT_MS),
+        signal: AbortSignal.timeout(this.options.contractIndexTimeoutMs ?? CONTRACT_INDEX_STATUS_TIMEOUT_MS),
       });
       if (!response.ok) throw new Error(`source status failed (${response.status})`);
       const body = await response.json() as { result?: { masterchain_indexed?: unknown; masterchain_head?: unknown } };
