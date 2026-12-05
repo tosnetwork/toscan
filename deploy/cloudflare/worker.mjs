@@ -2,6 +2,9 @@ import { route } from '../node1/routes.mjs';
 const security = {
   'Content-Security-Policy': "default-src 'self'; connect-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'",
   'X-Content-Type-Options': 'nosniff', 'X-Frame-Options': 'DENY',
+  // HTTPS only for a year once seen, so a first plain-HTTP request cannot be
+  // used to downgrade later visits. Subdomains are left to their own policy.
+  'Strict-Transport-Security': 'max-age=31536000',
   'Referrer-Policy': 'strict-origin-when-cross-origin',
   'Permissions-Policy': 'camera=(), microphone=(), geolocation=(), payment=()',
 };
