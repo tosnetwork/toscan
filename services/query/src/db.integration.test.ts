@@ -48,7 +48,7 @@ suite("PostgreSQL projection", () => {
     db = new ProjectionDb(databaseUrl!);
     await db.migrate();
     await db.migrate();
-    expect(await db.schemaVersion()).toBe(11);
+    expect(await db.schemaVersion()).toBe(12);
     await db.resetChain();
     await db.pool.query("TRUNCATE explorer_address_labels");
   });
@@ -306,6 +306,55 @@ suite("PostgreSQL projection", () => {
     const removed = await app.inject(`/explorer/assets/activity?asset=${encodeURIComponent(master)}`);
     expect(removed.json().result.map((event: { event_type: string }) => event.event_type).sort()).toEqual(["observed", "removed"]);
     await app.close();
+  });
+
+  it("converts assets stored under the former jetton name when migrating to schema 12", async () => {
+    const tables = [["explorer_assets", "'jetton','nft_item','nft_collection'"], ["explorer_asset_positions", "'jetton','nft_item'"], ["explorer_asset_position_events", "'jetton','nft_item'"]] as const;
+    await db.pool.query("TRUNCATE explorer_assets, explorer_asset_positions, explorer_asset_position_events");
+    // Rewind to the schema 11 shape and data a database migrated before 12 holds.
+    await db.pool.query("DELETE FROM projection_schema_migrations WHERE version=12");
+    for (const [table, kinds] of tables) {
+      await db.pool.query(`ALTER TABLE ${table} DROP CONSTRAINT ${table}_kind_check`);
+      await db.pool.query(`ALTER TABLE ${table} ADD CONSTRAINT ${table}_kind_check CHECK (kind IN (${kinds}))`);
+    }
+    await db.pool.query("DROP INDEX explorer_assets_name_prefix");
+    await db.pool.query("CREATE INDEX explorer_assets_name_prefix ON explorer_assets(lower(COALESCE(data->>'jetton_name',data->>'jetton_symbol','')) text_pattern_ops)");
+    const master = `0:${"ca".repeat(32)}`, item = `0:${"cb".repeat(32)}`, owner = `0:${"cc".repeat(32)}`;
+    await db.pool.query(
+      `INSERT INTO explorer_assets(address,kind,updated_at,data) VALUES
+        ($1,'jetton',1,'{"@type":"ext.tokens.jettonMasterData","total_supply":"5","mintable":false,"admin_address":"","jetton_content":"c","jetton_wallet_code":"w","jetton_name":"Legacy Credit","jetton_symbol":"LC"}'),
+        ($2,'nft_item',2,'{"@type":"ext.tokens.nftItemData","init":true,"index":1,"collection_address":"0:c","owner_address":"0:o","individual_content":"x"}')`,
+      [master, item],
+    );
+    await db.pool.query("INSERT INTO explorer_asset_positions VALUES ($1,$2,'0:wallet','jetton',9),($1,$3,NULL,'nft_item',8)", [owner, master, item]);
+    await db.pool.query("INSERT INTO explorer_asset_position_events(owner_address,asset_address,position_address,kind,event_type,last_lt,observed_at) VALUES ($1,$2,'0:wallet','jetton','observed',9,1)", [owner, master]);
+
+    await db.migrate();
+    await db.migrate();
+    expect(await db.schemaVersion()).toBe(12);
+    for (const [table] of tables) {
+      const kinds = await db.pool.query(`SELECT DISTINCT kind FROM ${table} ORDER BY kind`);
+      expect(kinds.rows.map((row) => row.kind), table).not.toContain("jetton");
+    }
+    for (const statement of [
+      "INSERT INTO explorer_assets(address,kind,updated_at,data) VALUES ('0:x','jetton',1,'{}')",
+      "INSERT INTO explorer_asset_positions(owner_address,asset_address,kind,last_lt) VALUES ('0:x','0:y','jetton',1)",
+      "INSERT INTO explorer_asset_position_events(owner_address,asset_address,kind,event_type,last_lt,observed_at) VALUES ('0:x','0:y','jetton','observed',1,1)",
+    ]) {
+      await expect(db.pool.query(statement), statement).rejects.toThrow(/kind_check/);
+    }
+    const stored = await db.pool.query("SELECT kind, data FROM explorer_assets WHERE address=$1", [master]);
+    expect(stored.rows[0]).toEqual({ kind: "token", data: { "@type": "ext.tokens.tokenMasterData", total_supply: "5", mintable: false, admin_address: "", token_content: "c", token_wallet_code: "w", token_name: "Legacy Credit", token_symbol: "LC" } });
+    expect((await db.pool.query("SELECT data->>'@type' type FROM explorer_assets WHERE address=$1", [item])).rows[0].type).toBe("ext.tokens.nftItemData");
+    const index = await db.pool.query("SELECT indexdef FROM pg_indexes WHERE indexname='explorer_assets_name_prefix'");
+    expect(index.rows[0].indexdef).toContain("token_name");
+
+    const app = buildServer(db, new Metrics());
+    expect((await app.inject("/explorer/assets?kind=token")).json().result).toEqual([expect.objectContaining({ address: master, kind: "token" })]);
+    expect((await app.inject("/explorer/assets?kind=jetton")).statusCode).toBe(400);
+    expect((await app.inject("/explorer/search/suggest?q=legacy")).json().result).toEqual(expect.arrayContaining([expect.objectContaining({ title: "Legacy Credit", subtitle: "token", value: master })]));
+    await app.close();
+    await db.pool.query("TRUNCATE explorer_assets, explorer_asset_positions, explorer_asset_position_events");
   });
 
   it("serves only build attestations whose deployed code was matched by the importer", async () => {
