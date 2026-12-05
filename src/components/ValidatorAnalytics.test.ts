@@ -56,6 +56,6 @@ it("revalidates cached figures against the current tally before refresh complete
  fetcher.mockRejectedValueOnce(new Error("offline"));
  await wrapper.get("button").trigger("click");await flushPromises();
  expect(wrapper.find("table").exists()).toBe(false);
- expect(wrapper.text()).toContain("offline");
+ expect(wrapper.text()).toContain("The explorer data service is unreachable");
  wrapper.unmount();
 });

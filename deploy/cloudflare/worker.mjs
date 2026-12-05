@@ -25,8 +25,11 @@ export default {
           send = (path, init) => fetch(`${origin.origin}${path}`, { ...init, headers: { ...init.headers, 'CF-Access-Client-Id': env.ACCESS_CLIENT_ID, 'CF-Access-Client-Secret': env.ACCESS_CLIENT_SECRET } });
         }
         if (Number(request.headers.get('content-length') ?? 0) > 65536) return new Response('Too large', { status: 413 });
-        // Do not forward client credentials, cookies, host or redirects.
+        // Do not forward client credentials, cookies, host or redirects. The
+        // visitor address comes only from Cloudflare, never from the request.
         const headers = { 'Content-Type': 'application/json' };
+        const visitor = request.headers.get('CF-Connecting-IP');
+        if (visitor) headers['X-Toscan-Client-Ip'] = visitor;
         const upstream = await send(`${url.pathname}${url.search}`, { method: request.method, body: request.method === 'POST' ? request.body : undefined, headers, redirect: 'manual', signal: AbortSignal.timeout(40000) });
         if (upstream.status >= 300 && upstream.status < 400) throw new Error('origin redirect');
         response = new Response(upstream.body, { status: upstream.status, headers: { 'Content-Type': kind === 'health' ? 'text/plain' : 'application/json', 'Cache-Control': 'no-store' } });

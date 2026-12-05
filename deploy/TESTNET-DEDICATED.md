@@ -103,6 +103,21 @@ second exceeds it on its own. Cycles then fail with `Rate limit exceeded
 source service logs `rpc_error_category=rate_limit` scan errors. A chain that
 was already about 90,000 blocks old took about 3.5 hours to index.
 
+Public reads must not share that budget. The Worker passes each visitor's
+address, taken only from Cloudflare's `CF-Connecting-IP`, as
+`X-Toscan-Client-Ip`. The edge forwards a well-formed address to the node as
+`X-Real-IP` on node reads. Start the node with `--json-rpc-trust-proxy-headers`
+so it charges each visitor's own budget. The node honours the header only from
+a loopback peer. Query and the source service send no such header and keep the
+`127.0.0.1` budget for indexing. Without the flag the header is ignored and
+every visitor shares the gateway's budget: a few busy visitors then see `Rate
+limit exceeded (per-IP)` and slow the indexer.
+
+The edge runs at most twelve upstream reads at once, with 64 waiting. With all
+twelve holding the largest allowed reply (8 MiB) for a slow client it peaked
+near 305 MiB, so its unit has `MemoryHigh=320M` and `MemoryMax=384M`. Typical
+replies are a few kilobytes and it runs near 40 MiB.
+
 Once `readyz` is 200, switch to the steady-state values and restart
 `toscan-query`. They still index faster than the chain produces, and leave
 budget for the source service and public readers. Starting the explorer

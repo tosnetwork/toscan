@@ -5,14 +5,78 @@ import { Metrics } from "./metrics.js";
 import { CONTRACT_KINDS } from "./projector.js";
 
 const MAX_PAGE = 200;
+// An OFFSET costs a scan of every skipped row, so deep pages must use the
+// keyset cursor each list returns; the offset window stays bounded.
+export const MAX_OFFSET = 10_000;
+const MAX_SEQNO = 2_147_483_647;
 const ADDRESS = /^-?\d+:[0-9a-f]{64}$/i;
 
-function page(query: Record<string, unknown>): { offset: number; limit: number } {
+// Lists that return next_cursor bound their offset window; lists the browser
+// still pages by offset keep the wider bound until they move to cursors.
+const MAX_LEGACY_OFFSET = 10_000_000;
+function page(query: Record<string, unknown>, cursorCapable = false): { offset: number; limit: number } {
   const rawOffset = Number(query.offset ?? 0);
   const rawLimit = Number(query.limit ?? 50);
-  const offset = Number.isFinite(rawOffset) ? Math.min(10_000_000, Math.max(0, Math.floor(rawOffset))) : 0;
+  const offset = Number.isFinite(rawOffset) ? Math.max(0, Math.floor(rawOffset)) : 0;
+  if (cursorCapable && offset > MAX_OFFSET && query.cursor === undefined) {
+    throw Object.assign(new Error(`offset is limited to ${MAX_OFFSET}; follow next_cursor for deeper pages`), { statusCode: 400 });
+  }
   const limit = Number.isFinite(rawLimit) ? Math.min(MAX_PAGE, Math.max(1, Math.floor(rawLimit))) : 50;
-  return { offset, limit };
+  return { offset: Math.min(offset, cursorCapable ? MAX_OFFSET : MAX_LEGACY_OFFSET), limit };
+}
+
+// A cached total can trail the table. A non-empty offset page proves the table
+// holds at least offset + rows; a cursor page proves nothing about position.
+function atLeast(total: number, offset: number | null, rows: number): number {
+  return offset === null || rows === 0 ? total : Math.max(total, offset + rows);
+}
+
+/**
+ * Stale-while-revalidate cache for whole-table aggregates, keyed by a fixed set
+ * of names. A value is fresh for freshMs. After that the last value is returned
+ * at once while one refresh runs, so concurrent readers never queue the same
+ * scan. A value older than maxStaleMs is never served: readers wait for the
+ * refresh and see its failure. After a failed refresh no new one starts for
+ * cooldownMs, so a failing database is not asked again on every request.
+ */
+export function aggregateCache<T>(
+  freshMs: number,
+  { maxStaleMs = freshMs * 10, cooldownMs = 5_000, now = Date.now }: { maxStaleMs?: number; cooldownMs?: number; now?: () => number } = {},
+) {
+  const entries = new Map<string, { at: number; value: T }>();
+  const running = new Map<string, Promise<T>>();
+  const failedAt = new Map<string, { at: number; error: unknown }>();
+  const refresh = (key: string, load: () => Promise<T>): Promise<T> => {
+    let pending = running.get(key);
+    if (!pending) {
+      pending = load().then((value) => {
+        entries.set(key, { at: now(), value });
+        failedAt.delete(key);
+        return value;
+      }, (error: unknown) => {
+        failedAt.set(key, { at: now(), error });
+        throw error;
+      }).finally(() => running.delete(key));
+      // One handler per refresh, so a background refresh never goes unhandled.
+      pending.catch(() => undefined);
+      running.set(key, pending);
+    }
+    return pending;
+  };
+  return async (key: string, load: () => Promise<T>): Promise<T> => {
+    const entry = entries.get(key);
+    const age = entry ? now() - entry.at : Number.POSITIVE_INFINITY;
+    const failure = failedAt.get(key);
+    const cooling = failure !== undefined && now() - failure.at < cooldownMs;
+    if (!entry || age >= maxStaleMs) {
+      // Nothing servable: share the running refresh, or repeat the recent
+      // failure without asking the database again.
+      if (cooling && !running.has(key)) throw failure.error;
+      return refresh(key, load);
+    }
+    if (age >= freshMs && !cooling) void refresh(key, load);
+    return entry.value;
+  };
 }
 
 function encodeCursor(kind: string, values: Record<string, string | number>): string {
@@ -75,7 +139,14 @@ function matchesValidator(member: Record<string, unknown>, identity: string): bo
   return member.validator_id === identity || member.public_key === identity;
 }
 
+// A key ID or ADNL address names a validator only through the set that carried
+// it; resolve it to the stable identity before reading any history.
+function matchesValidatorAlias(member: Record<string, unknown>, alias: string): boolean {
+  return matchesValidator(member, alias) || member.key_id === alias || member.adnl_address === alias;
+}
+
 function canonicalValidatorPublicKey(value: string): string {
+  if (/^[0-9a-fA-F]{64}$/.test(value)) return Buffer.from(value, "hex").toString("base64");
   if (!/^[A-Za-z0-9_-]{43}$/.test(value)) return value;
   const decoded = Buffer.from(value, "base64url");
   return decoded.length === 32 ? decoded.toString("base64") : value;
@@ -217,6 +288,11 @@ export function buildServer(
   readiness: ReadinessOptions = { maxLag: 2, maxStaleSeconds: 30 },
 ): FastifyInstance {
   const app = Fastify({ logger: true, trustProxy: true, bodyLimit: 65_536 });
+  // Whole-table counts and the activity series grow with the chain; serve them
+  // from a short-lived cache instead of scanning on every request.
+  const totals = aggregateCache<number>(30_000);
+  const statusCounts = aggregateCache<QueryResultRow[]>(15_000);
+  const analyticsSeries = aggregateCache<QueryResultRow[]>(60_000);
   const requestStarted = new WeakMap<object, bigint>();
   app.addHook("onRequest", async (request) => { requestStarted.set(request, process.hrtime.bigint()); });
   app.addHook("onResponse", async (request, reply) => {
@@ -255,15 +331,15 @@ export function buildServer(
 
   app.get("/explorer/status", async () => {
     const [counts, checkpoints] = await Promise.all([
-      db.pool.query(`SELECT
+      statusCounts("counts", async () => (await db.pool.query(`SELECT
         (SELECT count(*) FROM explorer_blocks)::int blocks,
         (SELECT count(*) FROM explorer_transactions)::int transactions,
         (SELECT count(*) FROM explorer_contracts)::int contracts,
         (SELECT count(*) FROM explorer_assets)::int assets,
-        (SELECT max(indexed_at) FROM explorer_blocks) latest_indexed_at`),
-      db.pool.query("SELECT workchain, shard::text, max(seqno)::int seqno FROM explorer_blocks GROUP BY workchain,shard ORDER BY workchain,shard"),
+        (SELECT max(indexed_at) FROM explorer_blocks) latest_indexed_at`)).rows),
+      statusCounts("checkpoints", async () => (await db.pool.query("SELECT workchain, shard::text, max(seqno)::int seqno FROM explorer_blocks GROUP BY workchain,shard ORDER BY workchain,shard")).rows),
     ]);
-    const count = counts.rows[0];
+    const count = counts[0]!;
     return { ok: true, result: {
       blocks: count.blocks,
       transactions: count.transactions,
@@ -273,13 +349,13 @@ export function buildServer(
       masterchain_head: metrics.head || null,
       masterchain_indexed: metrics.indexed || null,
       masterchain_lag: metrics.head ? Math.max(0, metrics.head - metrics.indexed) : null,
-      checkpoints: checkpoints.rows.map((row) => ({ shard: `${row.workchain}:${row.shard}`, seqno: row.seqno })),
+      checkpoints: checkpoints.map((row) => ({ shard: `${row.workchain}:${row.shard}`, seqno: row.seqno })),
     } };
   });
 
   app.get("/explorer/blocks", async (request) => {
     const query = request.query as Record<string, unknown>;
-    const { offset, limit } = page(query);
+    const { offset, limit } = page(query, true);
     const cursor = decodeCursor(query, "blocks");
     const values: unknown[] = [];
     let where = "";
@@ -293,11 +369,11 @@ export function buildServer(
     values.push(cursor ? 0 : offset, limit);
     const [rows, total] = await Promise.all([
       db.pool.query(`${BLOCK_SELECT}${where} ORDER BY b.observed_mc_seqno DESC,b.workchain,b.shard,b.seqno DESC OFFSET $${values.length - 1} LIMIT $${values.length}`, values),
-      db.pool.query("SELECT count(*)::int total FROM explorer_blocks"),
+      totals("blocks", async () => (await db.pool.query("SELECT count(*)::int total FROM explorer_blocks")).rows[0].total as number),
     ]);
     const last = rows.rows.at(-1);
     return {
-      ok: true, total: total.rows[0].total, offset: cursor ? 0 : offset, limit,
+      ok: true, total: atLeast(total, cursor ? null : offset, rows.rows.length), offset: cursor ? 0 : offset, limit,
       next_cursor: rows.rows.length === limit && last ? encodeCursor("blocks", {
         observed: last.observed_mc_seqno, workchain: last.workchain, shard: String(last.shard), seqno: last.seqno,
       }) : null,
@@ -307,7 +383,7 @@ export function buildServer(
 
   app.get("/explorer/transactions", async (request) => {
     const query = request.query as Record<string, unknown>;
-    const { offset, limit } = page(query);
+    const { offset, limit } = page(query, true);
     const cursor = decodeCursor(query, "transactions");
     const filters: string[] = [];
     const values: unknown[] = [];
@@ -337,11 +413,13 @@ export function buildServer(
     values.push(cursor ? 0 : offset, limit);
     const [rows, total] = await Promise.all([
       db.pool.query(`${TX_SELECT}${pagedWhere} ORDER BY t.indexed_at DESC,t.lt DESC,t.hash OFFSET $${values.length - 1} LIMIT $${values.length}`, values),
-      db.pool.query(`SELECT count(*)::int total FROM explorer_transactions t${where}`, countValues),
+      where
+        ? db.pool.query(`SELECT count(*)::int total FROM explorer_transactions t${where}`, countValues).then((result) => result.rows[0].total as number)
+        : totals("transactions", async () => (await db.pool.query("SELECT count(*)::int total FROM explorer_transactions")).rows[0].total as number),
     ]);
     const last = rows.rows.at(-1);
     return {
-      ok: true, total: total.rows[0].total, offset: cursor ? 0 : offset, limit,
+      ok: true, total: atLeast(total, cursor ? null : offset, rows.rows.length), offset: cursor ? 0 : offset, limit,
       next_cursor: rows.rows.length === limit && last ? encodeCursor("transactions", {
         indexed: String(last.indexed_at), lt: String(last.lt), hash: last.hash,
       }) : null,
@@ -585,8 +663,8 @@ export function buildServer(
   });
 
   app.get<{ Params: { publicKey: string } }>("/explorer/validators/:publicKey", async (request, reply) => {
-    const publicKey = canonicalValidatorPublicKey(request.params.publicKey);
-    if (!/^[A-Za-z0-9_+\-/=]{8,256}$/.test(publicKey)) {
+    const alias = canonicalValidatorPublicKey(request.params.publicKey);
+    if (!/^[A-Za-z0-9_+\-/=]{8,256}$/.test(alias)) {
       throw Object.assign(new Error("invalid validator public key"), { statusCode: 400 });
     }
     const [sets, cycles, overview] = await Promise.all([
@@ -599,6 +677,34 @@ export function buildServer(
       ),
       db.pool.query("SELECT data FROM explorer_staking_overview WHERE singleton=true"),
     ]);
+    // Resolve what was asked for to one validator. An exact validator ID or
+    // public key wins over a key ID or ADNL address. The validator then
+    // includes every entry linked to it through an unchanged validator ID
+    // (across key rotation) or an unchanged public key (across a node upgrade
+    // that added the derived ID). Two such entries in one set are two
+    // validators, so the request is ambiguous.
+    type Member = Record<string, unknown>;
+    const lists: Member[][] = sets.rows.flatMap((row) => {
+      const snapshot = row.data as { validator_set?: { validators?: Member[] } | null; next_validator_set?: { validators?: Member[] } | null };
+      return [snapshot.validator_set?.validators ?? [], snapshot.next_validator_set?.validators ?? []];
+    });
+    const everyone = lists.flat();
+    let seeds = everyone.filter((member) => matchesValidator(member, alias));
+    if (!seeds.length) seeds = everyone.filter((member) => matchesValidatorAlias(member, alias));
+    const ids = new Set<unknown>(), keys = new Set<unknown>();
+    const link = (member: Member) => {
+      if (typeof member.validator_id === "string" && member.validator_id) ids.add(member.validator_id);
+      if (typeof member.public_key === "string" && member.public_key) keys.add(member.public_key);
+    };
+    seeds.forEach(link);
+    const belongs = (member: Member) => ids.has(member.validator_id) || keys.has(member.public_key);
+    for (let size = -1; size !== ids.size + keys.size;) {
+      size = ids.size + keys.size;
+      everyone.filter(belongs).forEach(link);
+    }
+    if (lists.some((list) => list.filter(belongs).length > 1)) {
+      return reply.code(409).send({ ok: false, error: { message: "this key names more than one validator in the retained history; open the validator by its identity" } });
+    }
     const history: Array<Record<string, unknown> & { observed_mc_seqno: number; observed_at: number }> = sets.rows.flatMap((row) => {
       const snapshot = row.data as {
         observed_mc_seqno: number;
@@ -606,8 +712,8 @@ export function buildServer(
         validator_set?: { total_weight?: string; validators?: Array<Record<string, unknown>> } | null;
         next_validator_set?: { total_weight?: string; validators?: Array<Record<string, unknown>> } | null;
       };
-      const currentMember = snapshot.validator_set?.validators?.find((candidate) => matchesValidator(candidate, publicKey));
-      const nextMember = snapshot.next_validator_set?.validators?.find((candidate) => matchesValidator(candidate, publicKey));
+      const currentMember = snapshot.validator_set?.validators?.find(belongs);
+      const nextMember = snapshot.next_validator_set?.validators?.find(belongs);
       const member = currentMember ?? nextMember;
       return member ? [{
         observed_mc_seqno: snapshot.observed_mc_seqno ?? row.observed_mc_seqno,
@@ -629,8 +735,8 @@ export function buildServer(
       signatures_available?: boolean;
       signature_unavailable_reason?: string;
     } | undefined;
-    const currentlySelected = Boolean(latest?.validator_set?.validators?.some((candidate) => matchesValidator(candidate, publicKey)));
-    const selectedForNextSet = Boolean(latest?.next_validator_set?.validators?.some((candidate) => matchesValidator(candidate, publicKey)));
+    const currentlySelected = Boolean(latest?.validator_set?.validators?.some(belongs));
+    const selectedForNextSet = Boolean(latest?.next_validator_set?.validators?.some(belongs));
     return { ok: true, result: {
       identity: history[0]?.validator_id ?? history[0]?.public_key,
       validator_id: history[0]?.validator_id ?? null,
@@ -673,26 +779,40 @@ export function buildServer(
     };
     const selected = windows[window];
     if (!selected) throw Object.assign(new Error("unsupported analytics window"), { statusCode: 400 });
-    const since = Math.floor(Date.now() / 1000) - selected.seconds;
-    const [activity, contracts, assets] = await Promise.all([
-      db.pool.query(
-        `SELECT extract(epoch from date_trunc($1,to_timestamp(b.gen_utime)))::bigint::text bucket,
-                count(DISTINCT (b.workchain,b.shard,b.seqno))::int blocks,
-                count(t.hash)::int transactions,
-                COALESCE(sum(t.fee),0)::text fees
-         FROM explorer_blocks b LEFT JOIN explorer_transactions t
-           ON t.workchain=b.workchain AND t.shard=b.shard AND t.seqno=b.seqno
-         WHERE b.gen_utime >= $2
-         GROUP BY 1 ORDER BY 1`,
+    // Blocks are unique per (workchain, shard, seqno), so counting blocks and
+    // their transactions in two plain aggregations gives the same series as one
+    // DISTINCT join, without sorting every joined row. One statement keeps both
+    // aggregates on the same snapshot.
+    const activity = await analyticsSeries(window, async () => {
+      const since = Math.floor(Date.now() / 1000) - selected.seconds;
+      const result = await db.pool.query(
+        `WITH b AS MATERIALIZED (
+           SELECT workchain, shard, seqno,
+                  extract(epoch from date_trunc($1,to_timestamp(gen_utime)))::bigint bucket
+           FROM explorer_blocks WHERE gen_utime >= $2),
+         blocks AS (SELECT bucket, count(*)::int blocks FROM b GROUP BY bucket),
+         transactions AS (
+           SELECT b.bucket, count(*)::int transactions, COALESCE(sum(t.fee),0)::text fees
+           FROM explorer_transactions t
+           JOIN b ON t.workchain=b.workchain AND t.shard=b.shard AND t.seqno=b.seqno
+           GROUP BY b.bucket)
+         SELECT blocks.bucket::text bucket, blocks.blocks,
+                COALESCE(transactions.transactions,0)::int transactions,
+                COALESCE(transactions.fees,'0') fees
+         FROM blocks LEFT JOIN transactions ON transactions.bucket=blocks.bucket
+         ORDER BY blocks.bucket`,
         [selected.bucket, since],
-      ),
+      );
+      return result.rows;
+    });
+    const [contracts, assets] = await Promise.all([
       db.pool.query("SELECT kind,count(*)::int count FROM explorer_contracts GROUP BY kind ORDER BY kind"),
       db.pool.query("SELECT kind,count(*)::int count FROM explorer_assets GROUP BY kind ORDER BY kind"),
     ]);
     return { ok: true, result: {
       window,
       bucket_seconds: selected.bucket === "hour" ? 3_600 : 86_400,
-      activity: activity.rows.map((row) => ({ ...row, bucket: Number(row.bucket) })),
+      activity: activity.map((row) => ({ ...row, bucket: Number(row.bucket) })),
       contracts: contracts.rows,
       assets: assets.rows,
     } };
@@ -758,7 +878,7 @@ export function buildServer(
 
   app.get("/explorer/assets", async (request) => {
     const query = request.query as Record<string, unknown>;
-    const { offset, limit } = page(query);
+    const { offset, limit } = page(query, true);
     const kind = query.kind === undefined ? null : String(query.kind);
     if (kind && !["jetton", "nft_item", "nft_collection"].includes(kind)) {
       throw Object.assign(new Error("unsupported asset kind"), { statusCode: 400 });
@@ -930,7 +1050,7 @@ export function buildServer(
       throw Object.assign(new Error("unsupported explorer contract kind"), { statusCode: 400 });
     }
     const query = request.query as Record<string, unknown>;
-    const { offset, limit } = page(query);
+    const { offset, limit } = page(query, true);
     const cursor = decodeCursor(query, `contracts:${kind}`);
     const filters = ["kind=$1"];
     const values: unknown[] = [kind];
@@ -1008,8 +1128,9 @@ export function buildServer(
       ),
       db.pool.query("SELECT hash,account,lt::text FROM explorer_transactions WHERE lower(hash) LIKE $1 ORDER BY indexed_at DESC LIMIT 3", [prefix]),
       db.pool.query("SELECT DISTINCT ON (hash) hash,kind,source,destination FROM explorer_messages WHERE lower(hash) LIKE $1 ORDER BY hash,created_lt DESC LIMIT 3", [prefix]),
-      /^\d+$/.test(q)
+      /^\d{1,10}$/.test(q) && Number(q) <= MAX_SEQNO
         ? db.pool.query("SELECT workchain,shard::text,seqno,root_hash FROM explorer_blocks WHERE seqno=$1 ORDER BY workchain,shard LIMIT 3", [Number(q)])
+        : /^\d+$/.test(q) ? Promise.resolve({ rows: [] as QueryResultRow[] })
         : db.pool.query("SELECT workchain,shard::text,seqno,root_hash FROM explorer_blocks WHERE lower(root_hash) LIKE $1 OR lower(file_hash) LIKE $1 ORDER BY observed_mc_seqno DESC LIMIT 3", [prefix]),
       db.pool.query("SELECT address,compiler,repository_url FROM explorer_contract_verifications WHERE address LIKE $1 ORDER BY verified_at DESC LIMIT 3", [prefix]),
     ]);

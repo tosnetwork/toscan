@@ -58,7 +58,7 @@ UMask=0077
         "edge": (
             "toscan-edge",
             f"{tools}/node {release}/deploy/node1/edge.mjs",
-            "MemoryHigh=96M\nMemoryMax=128M\nCPUQuota=10%\nEnvironmentFile=/etc/toscan/edge.env\n",
+            "MemoryHigh=320M\nMemoryMax=384M\nCPUQuota=25%\nEnvironmentFile=/etc/toscan/edge.env\n",
         ),
         "tunnel": (
             "toscan-tunnel",

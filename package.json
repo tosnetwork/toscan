@@ -37,6 +37,7 @@
     "test:watch": "vitest",
     "test:e2e": "playwright test",
     "test:e2e:real-chain": "playwright test --config playwright.real-chain.config.ts",
+    "test:e2e:robustness": "playwright test --config playwright.robustness.config.ts",
     "stack:up": "python3 scripts/dev-stack.py up",
     "stack:stop": "python3 scripts/dev-stack.py stop",
     "stack:status": "python3 scripts/dev-stack.py status",

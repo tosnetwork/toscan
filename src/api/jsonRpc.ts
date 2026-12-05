@@ -81,7 +81,7 @@ export class JsonRpcClient {
       try {
         payload = JSON.parse(text) as RpcSuccess<T> | RpcFailure | RestFailure;
       } catch (error) {
-        throw new TransportError(`TOS RPC returned an invalid response (${response.status})`, error);
+        throw new TransportError(`The TOS node returned an unreadable answer (HTTP ${response.status}).`, error);
       }
       if (!payload || typeof payload !== "object") throw new TransportError("TOS RPC returned an invalid envelope");
       if ("error" in payload) {
@@ -91,7 +91,7 @@ export class JsonRpcClient {
         throw new RpcError(payload.error.message, payload.error.code, payload.error.data, payload.error_info);
       }
       if (!response.ok) {
-        throw new TransportError(`TOS RPC request failed (${response.status})`);
+        throw new TransportError(`The TOS node is temporarily unavailable (HTTP ${response.status}).`);
       }
       if (!("result" in payload)) throw new TransportError("TOS RPC returned an invalid envelope");
       return payload.result;

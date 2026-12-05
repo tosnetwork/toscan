@@ -1,3 +1,4 @@
+import { parseSeqno } from "@/api/identifiers";
 export type SearchTarget =
   | { name: "domain"; params: { name: string } }
   | { name: "address"; params: { address: string } }
@@ -20,7 +21,9 @@ export function resolveSearch(input: string): SearchTarget {
   if (RAW_ADDRESS.test(query) || FRIENDLY_ADDRESS.test(query)) {
     return { name: "address", params: { address: query } };
   }
-  if (/^\d+$/.test(query)) {
+  // A plain number is a masterchain block number only within the seqno range;
+  // anything larger cannot be a block, so let the index search answer instead.
+  if (parseSeqno(query) !== null) {
     return {
       name: "block",
       params: { workchain: "-1", shard: "-9223372036854775808", seqno: query },
