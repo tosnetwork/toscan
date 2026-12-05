@@ -12,6 +12,9 @@ import { compact, formatInteger, formatTos } from "@/utils/format";
 import { useLocale } from "@/i18n";
 
 const { data, loading, error, refresh } = useAsyncData(getHome, [], { refreshInterval: 12_000 });
+// A block that exists and is still served: the latest one on this page. A
+// fixed number would either sit above the head or be pruned from the node.
+const hintSeqno = computed(() => data.value?.blocks[0]?.seqno);
 const visibleTransactions = computed(() => data.value?.transactions.slice(0, 6) ?? []);
 const { t } = useLocale();
 </script>
@@ -22,7 +25,7 @@ const { t } = useLocale();
     <div class="container hero-content">
       <h1>{{ t('The TOS Network Explorer') }}</h1>
       <GlobalSearch hero />
-      <div class="search-hints"><span>{{ t('Try a masterchain seqno') }}</span><code>1</code><span>{{ t('or a TOS address') }}</span></div>
+      <div class="search-hints"><span>{{ t('Try a masterchain seqno') }}</span><code v-if="hintSeqno !== undefined" data-search-hint>{{ hintSeqno }}</code><span>{{ t('or a TOS address') }}</span></div>
     </div>
   </section>
 
