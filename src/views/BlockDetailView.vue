@@ -12,12 +12,18 @@ import { getBlock, getBlockTransactionsPage } from "@/api/explorer";
 import { useAsyncData } from "@/composables/useAsyncData";
 import { useCursorPagination } from "@/composables/useCursorPagination";
 import { compact, formatDate, formatInteger } from "@/utils/format";
+import { parseSeqno } from "@/api/identifiers";
 
 const route = useRoute();
 const identity = computed(() => `${route.params.workchain}:${route.params.shard}:${route.params.seqno}`);
-const chainLabel = computed(() => Number(route.params.workchain) === -1 ? "Masterchain" : `Workchain ${route.params.workchain}`);
+// Strict parsing: anything that is not a plain integer becomes NaN, which the
+// loader rejects as invalid input without a request.
+const workchain = computed(() => /^-?\d{1,10}$/.test(String(route.params.workchain)) ? Number(route.params.workchain) : Number.NaN);
+const seqno = computed(() => parseSeqno(String(route.params.seqno)) ?? Number.NaN);
+const seqnoLabel = computed(() => Number.isNaN(seqno.value) ? "" : `#${formatInteger(seqno.value)}`);
+const chainLabel = computed(() => workchain.value === -1 ? "Masterchain" : workchain.value === 0 ? "Basechain" : Number.isNaN(workchain.value) ? "Block" : `Workchain ${workchain.value}`);
 const { data, loading, error, refresh } = useAsyncData(() => getBlock(
-  Number(route.params.workchain), String(route.params.shard), Number(route.params.seqno),
+  workchain.value, String(route.params.shard), seqno.value,
 ), [identity]);
 const transactionLimit = 50;
 const transactionPagination = useCursorPagination(transactionLimit);
@@ -27,9 +33,9 @@ const {
   error: transactionsError,
   refresh: refreshTransactions,
 } = useAsyncData(() => getBlockTransactionsPage(
-  Number(route.params.workchain),
+  workchain.value,
   String(route.params.shard),
-  Number(route.params.seqno),
+  seqno.value,
   transactionPagination.offset.value,
   transactionLimit,
   transactionPagination.cursor.value,
@@ -39,8 +45,8 @@ watch(identity, () => transactionPagination.reset());
 
 <template>
   <div class="container page-container">
-    <nav class="breadcrumbs" aria-label="Breadcrumb"><RouterLink to="/blocks">Blocks</RouterLink><AppIcon name="chevron" :size="13" /><span>#{{ formatInteger(Number(route.params.seqno)) }}</span></nav>
-    <PageHeading :title="`Block ${formatInteger(Number(route.params.seqno))}`" description="Finalized block and its indexed transactions." :eyebrow="chainLabel">
+    <nav class="breadcrumbs" aria-label="Breadcrumb"><RouterLink to="/blocks">Blocks</RouterLink><AppIcon name="chevron" :size="13" /><span>{{ seqnoLabel || "Invalid block" }}</span></nav>
+    <PageHeading :title="Number.isNaN(seqno) ? 'Block' : `Block ${formatInteger(seqno)}`" description="Finalized block and its indexed transactions." :eyebrow="chainLabel">
       <span v-if="data" class="status-badge" data-tone="positive">Finalized</span>
     </PageHeading>
     <LoadState :loading="loading" :error="error" @retry="refresh">

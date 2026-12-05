@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { ProjectionDb } from "./db.js";
 import { Metrics } from "./metrics.js";
-import { buildServer } from "./server.js";
+import { aggregateCache, buildServer } from "./server.js";
 
 function database(): ProjectionDb {
   return {
@@ -119,5 +119,107 @@ describe("bounded validator statistics read model",()=>{
     expect(result.history[0]).not.toHaveProperty("validators");
     expect(result.history[0].elected_count).toBe(21);
     await app.close();
+  });
+});
+
+describe("boundary and extreme inputs", () => {
+  function recording(rows: (sql: string) => unknown[] = () => []) {
+    const queries: string[] = [];
+    const db = { pool: { query: async (sql: string) => { queries.push(sql); return { rows: rows(sql) }; } } } as unknown as ProjectionDb;
+    return { db, queries };
+  }
+
+  it("limits cursor-less offsets so a request cannot force a full scan", async () => {
+    const { db, queries } = recording((sql) => sql.includes("count(*)") ? [{ total: 0 }] : []);
+    const app = buildServer(db, new Metrics());
+    for (const path of ["/explorer/blocks", "/explorer/transactions", "/explorer/governance/history", "/explorer/assets"]) {
+      const response = await app.inject(`${path}?offset=10001`);
+      expect(response.statusCode, path).toBe(400);
+      expect(response.json().error.message).toMatch(/next_cursor/);
+    }
+    expect(queries).toHaveLength(0);
+    expect((await app.inject("/explorer/blocks?offset=10000")).statusCode).toBe(200);
+    for (const offset of ["-5", "abc", "NaN", "Infinity", "1e309"]) {
+      expect((await app.inject(`/explorer/blocks?offset=${offset}`)).statusCode, offset).toBe(200);
+    }
+    await app.close();
+  });
+
+  it("does not send an out-of-range block number to PostgreSQL from suggestions", async () => {
+    const { db, queries } = recording();
+    const app = buildServer(db, new Metrics());
+    for (const q of ["9999999999999999", "2147483648", "99999999999999999999999999"]) {
+      const response = await app.inject(`/explorer/search/suggest?q=${q}`);
+      expect(response.statusCode, q).toBe(200);
+      expect(response.json().result).toEqual([]);
+    }
+    expect(queries.some((sql) => sql.includes("WHERE seqno=$1"))).toBe(false);
+    await app.inject("/explorer/search/suggest?q=2147483647");
+    expect(queries.some((sql) => sql.includes("WHERE seqno=$1"))).toBe(true);
+    await app.close();
+  });
+
+  it("serves unfiltered list totals from the aggregate cache", async () => {
+    const { db, queries } = recording((sql) => sql.includes("count(*)") ? [{ total: 42 }] : []);
+    const app = buildServer(db, new Metrics());
+    for (let index = 0; index < 5; index += 1) expect((await app.inject("/explorer/blocks")).json().total).toBe(42);
+    expect(queries.filter((sql) => sql === "SELECT count(*)::int total FROM explorer_blocks")).toHaveLength(1);
+    await app.close();
+  });
+
+  it("finds a validator by key ID or ADNL address as well as by identity", async () => {
+    const member = { validator_id: "identity", public_key: null, key_id: "m8GdYX7socCaLwbvFWhX029nYn5WrqdxzmsOkSqGX8I=", adnl_address: "1oZ+eM5MLJv3GT9h3E0gkQQOSB8kSg8cpQ+nk8glzaI=", weight: "1" };
+    const { db } = recording((sql) => sql.includes("FROM explorer_validator_sets") ? [{ observed_mc_seqno: 10, observed_at: "1", data: { observed_mc_seqno: 10, observed_at: 1, validator_set: { total_weight: "1", validators: [member] } } }] : []);
+    const app = buildServer(db, new Metrics());
+    for (const key of ["identity", "m8GdYX7socCaLwbvFWhX029nYn5WrqdxzmsOkSqGX8I", "1oZ-eM5MLJv3GT9h3E0gkQQOSB8kSg8cpQ-nk8glzaI"]) {
+      const response = await app.inject(`/explorer/validators/${key}`);
+      expect(response.statusCode, key).toBe(200);
+      expect(response.json().result.validator_id).toBe("identity");
+    }
+    expect((await app.inject(`/explorer/validators/${"cd".repeat(32)}`)).statusCode).toBe(404);
+    await app.close();
+  });
+
+  it("builds the activity series from separate block and transaction aggregates", async () => {
+    const { db, queries } = recording((sql) => {
+      if (sql.includes("FROM explorer_transactions t JOIN")) return [{ bucket: "7200", transactions: 5, fees: "9" }];
+      if (sql.includes("count(*)::int blocks")) return [{ bucket: "7200", blocks: 3 }, { bucket: "3600", blocks: 2 }];
+      return [];
+    });
+    const app = buildServer(db, new Metrics());
+    const response = await app.inject("/explorer/analytics?window=24h");
+    expect(response.json().result.activity).toEqual([
+      { bucket: 3600, blocks: 2, transactions: 0, fees: "0" },
+      { bucket: 7200, blocks: 3, transactions: 5, fees: "9" },
+    ]);
+    await app.inject("/explorer/analytics?window=24h");
+    expect(queries.filter((sql) => sql.includes("count(*)::int blocks"))).toHaveLength(1);
+    expect((await app.inject("/explorer/analytics?window=1y")).statusCode).toBe(400);
+    await app.close();
+  });
+});
+
+describe("aggregate cache", () => {
+  it("coalesces concurrent reads, serves stale values while one refresh runs, and recovers from a failed refresh", async () => {
+    let clock = 0;
+    const cache = aggregateCache<number>(1_000, () => clock);
+    let calls = 0;
+    let release: (value: number) => void = () => undefined;
+    const slow = () => { calls += 1; return new Promise<number>((resolve) => { release = resolve; }); };
+    const first = Promise.all([cache("k", slow), cache("k", slow)]);
+    release(1);
+    expect(await first).toEqual([1, 1]);
+    expect(calls).toBe(1);
+    clock = 2_000;
+    expect(await cache("k", slow)).toBe(1);
+    expect(await cache("k", slow)).toBe(1);
+    expect(calls).toBe(2);
+    release(2);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(await cache("k", slow)).toBe(2);
+    clock = 4_000;
+    expect(await cache("k", async () => { throw new Error("database down"); })).toBe(2);
+    await expect(cache("other", async () => { throw new Error("database down"); })).rejects.toThrow("database down");
   });
 });

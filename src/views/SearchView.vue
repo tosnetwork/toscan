@@ -9,7 +9,8 @@ import { useAsyncData } from "@/composables/useAsyncData";
 const route = useRoute();
 const router = useRouter();
 const query = computed(() => String(route.query.q ?? "").trim());
-const { data, loading, error, refresh } = useAsyncData(() => searchExplorer(query.value), [query]);
+// An empty query has nothing to look up: show the search box instead of asking the API.
+const { data, loading, error, refresh } = useAsyncData(() => query.value ? searchExplorer(query.value) : Promise.resolve(null), [query]);
 
 watch(data, (hit) => {
   if (!hit) return;
@@ -56,6 +57,12 @@ watch(data, (hit) => {
 <template>
   <div class="container narrow-page">
     <LoadState v-if="loading || error" :loading="loading" :error="error" @retry="refresh" />
+    <section v-else-if="!query" class="surface search-empty">
+      <span class="empty-mark">?</span>
+      <h1>Search the TOS Network</h1>
+      <p>Enter an address, transaction or block hash, block number, message hash or .tos domain.</p>
+      <GlobalSearch hero />
+    </section>
     <section v-else-if="!data" class="surface search-empty">
       <span class="empty-mark">?</span>
       <h1>No indexed result</h1>

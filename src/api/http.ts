@@ -1,4 +1,5 @@
 import { TransportError } from "./jsonRpc";
+import { HttpStatusError } from "./failure";
 
 export class HttpClient {
   constructor(
@@ -14,12 +15,18 @@ export class HttpClient {
     });
     try {
       const response = await this.fetcher(url, { headers: { Accept: "application/json" } });
-      const payload = (await response.json()) as T & { error?: { message?: string } };
-      if (!response.ok) throw new Error(payload.error?.message ?? `Request failed (${response.status})`);
-      return payload;
+      if (!response.ok) {
+        const failure = await response.json().catch(() => null) as { error?: { message?: unknown } } | null;
+        const message = typeof failure?.error?.message === "string" ? failure.error.message
+          : response.status >= 500 ? `The explorer data service is temporarily unavailable (HTTP ${response.status}).`
+            : `The explorer data service refused this request (HTTP ${response.status}).`;
+        throw new HttpStatusError(message, response.status);
+      }
+      return (await response.json()) as T;
     } catch (error) {
       if (error instanceof TransportError) throw error;
-      throw new TransportError(error instanceof Error ? error.message : "TOS service API is unavailable", error);
+      if (error instanceof SyntaxError) throw new TransportError("The explorer data service returned an unreadable answer.", error);
+      throw new TransportError("The explorer data service is unreachable. Check your connection; the page retries automatically.", error);
     }
   }
 }

@@ -3,6 +3,8 @@ import { HttpClient } from "./http";
 import { PqExplorer } from "./pqExplorer";
 import type { DecodedConfig } from "./pq";
 import { JsonRpcClient, TransportError } from "./jsonRpc";
+import { ExplorerFailure, isMissingBlock, isMissingTransaction, orNotFound } from "./failure";
+import { requireAddress, requireBlockId, requireHash, requireLogicalTime } from "./identifiers";
 import type {
   AccountAgent,
   AccountCapability,
@@ -79,7 +81,15 @@ const rpc = new JsonRpcClient({
 });
 export const pqExplorer = new PqExplorer(rpc);
 const serviceApi = new HttpClient(import.meta.env.VITE_TOS_SERVICE_API_URL || "/tos-service-api");
-const previewEnabled = import.meta.env.VITE_ENABLE_PREVIEW === "true" || (import.meta.env.DEV && import.meta.env.VITE_ENABLE_PREVIEW !== "false");
+const TRANSACTION_NOT_FOUND = "No transaction with this account, logical time and hash exists on the chain.";
+const CONTRACT_LABELS: Record<string, string> = {
+  agent_account: "Agent Account",
+  task_escrow: "Task",
+  service_actor: "Service",
+  dispute: "Dispute",
+  capability_registry: "capability registry",
+};
+const previewEnabled =import.meta.env.VITE_ENABLE_PREVIEW === "true" || (import.meta.env.DEV && import.meta.env.VITE_ENABLE_PREVIEW !== "false");
 
 async function withPreview<T>(live: () => Promise<T>, preview: () => T | Promise<T>): Promise<T> {
   if (runtime.mode.value === "preview") return preview();
@@ -215,10 +225,11 @@ export async function getIndexedContract<T extends object>(
   kind: string,
   address: string,
 ): Promise<ExplorerContract<T>> {
+  requireAddress(address);
   return withPreview(async () => {
-    const response = await serviceApi.get<{ ok: boolean; result: ExplorerContract<T> }>(
+    const response = await orNotFound(serviceApi.get<{ ok: boolean; result: ExplorerContract<T> }>(
       `/explorer/contracts/${encodeURIComponent(kind)}/${encodeURIComponent(address)}`,
-    );
+    ), `No ${CONTRACT_LABELS[kind] ?? "contract of this kind"} is indexed at this address. Open it as an address to see its account state.`);
     return response.result;
   }, () => {
     const fallback = kind === "agent_account"
@@ -257,18 +268,25 @@ function mapBlock(id: BlockId, header: BlockHeader, transactions: BlockTransacti
   };
 }
 
-// A block number typed into search may be beyond the chain head. Say so in plain
-// words instead of showing the node's lookup error; other failures are unchanged.
+// A block number typed into search may be beyond the chain head, or name a block
+// the node does not hold. Say so in plain words instead of showing the node's
+// lookup error; any other failure is unchanged.
 async function lookupLiveBlock(workchain: number, shard: string, seqno: number): Promise<BlockId> {
   try {
     return await rpc.call<BlockId>("lookupBlock", { workchain, shard, seqno });
   } catch (error) {
-    if (workchain !== -1) throw error;
-    const head = await rpc.call<MasterchainInfo>("getMasterchainInfo").then((info) => info.last.seqno, () => null);
-    if (head !== null && seqno > head) {
-      throw new Error(`Block #${seqno.toLocaleString("en-US")} has not been produced yet. The latest masterchain block is #${head.toLocaleString("en-US")}.`);
+    if (!isMissingBlock(error)) throw error;
+    const number = seqno.toLocaleString("en-US");
+    if (workchain === -1) {
+      const head = await rpc.call<MasterchainInfo>("getMasterchainInfo").then((info) => info.last.seqno, () => null);
+      if (head !== null && seqno > head) {
+        throw new ExplorerFailure(`Block #${number} has not been produced yet. The latest masterchain block is #${head.toLocaleString("en-US")}.`, "not_found");
+      }
+      if (seqno === 0) throw new ExplorerFailure("Block #0 is the network's zero state. It is not a produced block, so it has no block page.", "not_found");
+      throw new ExplorerFailure(`Masterchain block #${number} is not available from this node.`, "not_found");
     }
-    throw error;
+    if (workchain === 0) throw new ExplorerFailure(`Basechain block #${number} was not found in this shard. It may not have been produced yet.`, "not_found");
+    throw new ExplorerFailure(`Workchain ${workchain} has no block #${number}. This network has the masterchain (-1) and the basechain (0).`, "not_found");
   }
 }
 
@@ -402,6 +420,7 @@ export async function getBlocks(limit = 20): Promise<BlockSummary[]> {
 }
 
 export async function getBlock(workchain: number, shard: string, seqno: number): Promise<BlockDetail> {
+  requireBlockId(workchain, shard, seqno);
   return withPreview(() => getLiveBlock(workchain, shard, seqno), () => getPreviewBlock(seqno));
 }
 
@@ -413,6 +432,7 @@ export async function getBlockTransactionsPage(
   limit = 50,
   cursor?: string,
 ): Promise<Page<TransactionSummary>> {
+  requireBlockId(workchain, shard, seqno);
   return withPreview(
     () => prefer(
       () => listIndexedBlockTransactions(workchain, shard, seqno, offset, limit, cursor),
@@ -499,6 +519,9 @@ export async function getAccountTransactionsPage(
 }
 
 export async function getTransaction(account: string, lt: string, hash: string): Promise<TransactionDetail> {
+  requireAddress(account);
+  requireLogicalTime(lt);
+  requireHash(hash, "transaction hash");
   return withPreview<TransactionDetail>(async () => {
     const indexed = await optional(
       serviceApi.get<{ ok: boolean; result: ExplorerTransaction }>("/explorer/transaction", { hash })
@@ -511,6 +534,9 @@ export async function getTransaction(account: string, lt: string, hash: string):
         limit: 1,
         lt,
         hash,
+      }).catch((error: unknown) => {
+        if (isMissingTransaction(error)) throw new ExplorerFailure(TRANSACTION_NOT_FOUND, "not_found");
+        throw error;
       }),
       indexed
         ? optional(rpc.call<BlockHeader>("getBlockHeader", {
@@ -521,7 +547,7 @@ export async function getTransaction(account: string, lt: string, hash: string):
         : Promise.resolve(null),
     ]);
     const transaction = Array.isArray(response) ? response[0] : response.transactions[0];
-    if (!transaction) throw new Error("Transaction not found");
+    if (!transaction) throw new ExplorerFailure(TRANSACTION_NOT_FOUND, "not_found");
     return {
       account,
       lt,
@@ -535,9 +561,10 @@ export async function getTransaction(account: string, lt: string, hash: string):
 }
 
 export async function getMessage(hash: string): Promise<ExplorerMessage> {
+  requireHash(hash, "message hash");
   return withPreview(
-    () => serviceApi.get<{ ok: boolean; result: ExplorerMessage }>("/explorer/message", { hash })
-      .then((value) => value.result),
+    () => orNotFound(serviceApi.get<{ ok: boolean; result: ExplorerMessage }>("/explorer/message", { hash })
+      .then((value) => value.result), "No message with this hash has been indexed. Indexed messages are those carried by indexed transactions."),
     () => {
       const occurrences = previewTransactions.flatMap((transaction) => {
         const raw = getPreviewTransaction(transaction.account, transaction.lt, transaction.hash).raw;
@@ -671,10 +698,11 @@ function previewRewardCycles(): StakingCycle[] {
 }
 
 export async function getNominatorPoolDetail(address: string): Promise<NominatorPoolDetail> {
+  requireAddress(address);
   return withPreview(
-    () => serviceApi.get<{ ok: boolean; result: NominatorPoolDetail }>(
+    () => orNotFound(serviceApi.get<{ ok: boolean; result: NominatorPoolDetail }>(
       `/explorer/staking/pools/${encodeURIComponent(address)}`,
-    ).then((value) => value.result),
+    ).then((value) => value.result), "No Nominator Pool is indexed at this address. Open it as an address to see its account state."),
     () => {
       const pool = previewPool();
       if (address !== pool.address) throw new Error("Nominator Pool not found");
@@ -749,9 +777,9 @@ export async function getProjectedValidators(): Promise<ValidatorDashboard> {
 export async function getValidatorDetail(publicKey: string): Promise<ValidatorDetail> {
   const routeKey = publicKey.replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
   return withPreview(
-    () => serviceApi.get<{ ok: boolean; result: ValidatorDetail }>(
+    () => orNotFound(serviceApi.get<{ ok: boolean; result: ValidatorDetail }>(
       `/explorer/validators/${encodeURIComponent(routeKey)}`,
-    ).then((value) => value.result),
+    ).then((value) => value.result), "No validator with this identity, public key, key ID or ADNL address appears in the retained validator-set history."),
     async () => {
       const current = await getProjectedValidators();
       const member = current.validator_set?.validators.find((candidate) => candidate.public_key === publicKey);
@@ -918,6 +946,7 @@ export async function getGovernanceConfig(): Promise<GovernanceConfigProof> {
 }
 
 export async function getAccount(address: string): Promise<AccountDetail> {
+  requireAddress(address);
   return withPreview(async () => {
     const info = await rpc.call<AccountInfo>("getAddressInformation", { address });
     const [capability, agents, events, jettons, nfts, indexedTransactions] = await Promise.all([
@@ -984,8 +1013,9 @@ export async function getSearchSuggestions(query: string, limit = 8): Promise<Ex
 }
 
 export async function getToken(address: string, previewHint?: string): Promise<TokenData> {
+  requireAddress(address);
   return withPreview(
-    () => rpc.call<unknown>("getTokenData", { address }).then(decodeNodeTokenData),
+    () => orNotFound(rpc.call<unknown>("getTokenData", { address }).then(decodeNodeTokenData), "This address is not a token or NFT contract. Open it as an address to see its account state."),
     () => getPreviewToken(address, previewHint),
   );
 }
@@ -1034,9 +1064,9 @@ export async function getDnsDomainsPage(
 
 export async function getDnsDomain(name: string): Promise<DnsDomainDetail> {
   return withPreview(
-    () => serviceApi.get<{ ok: boolean; result: DnsDomainDetail }>(
+    () => orNotFound(serviceApi.get<{ ok: boolean; result: DnsDomainDetail }>(
       `/explorer/dns/domains/${encodeURIComponent(name)}`,
-    ).then((response) => response.result),
+    ).then((response) => response.result), `${name} is not a registered .tos domain in the indexed history.`),
     () => { throw new Error("DNS domain history is unavailable in preview mode"); },
   );
 }

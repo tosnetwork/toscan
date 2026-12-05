@@ -5,14 +5,49 @@ import { Metrics } from "./metrics.js";
 import { CONTRACT_KINDS } from "./projector.js";
 
 const MAX_PAGE = 200;
+// An OFFSET costs a scan of every skipped row, so deep pages must use the
+// keyset cursor each list returns; the offset window stays bounded.
+export const MAX_OFFSET = 10_000;
+const MAX_SEQNO = 2_147_483_647;
 const ADDRESS = /^-?\d+:[0-9a-f]{64}$/i;
 
 function page(query: Record<string, unknown>): { offset: number; limit: number } {
   const rawOffset = Number(query.offset ?? 0);
   const rawLimit = Number(query.limit ?? 50);
-  const offset = Number.isFinite(rawOffset) ? Math.min(10_000_000, Math.max(0, Math.floor(rawOffset))) : 0;
+  const offset = Number.isFinite(rawOffset) ? Math.max(0, Math.floor(rawOffset)) : 0;
+  if (offset > MAX_OFFSET && query.cursor === undefined) {
+    throw Object.assign(new Error(`offset is limited to ${MAX_OFFSET}; follow next_cursor for deeper pages`), { statusCode: 400 });
+  }
   const limit = Number.isFinite(rawLimit) ? Math.min(MAX_PAGE, Math.max(1, Math.floor(rawLimit))) : 50;
-  return { offset, limit };
+  return { offset: Math.min(offset, MAX_OFFSET), limit };
+}
+
+/**
+ * Stale-while-revalidate cache for whole-table aggregates. A value is fresh for
+ * freshMs; after that the last value is still returned at once while a single
+ * refresh runs, so concurrent readers never queue the same scan. Only the first
+ * read, or one after a failed refresh with nothing cached, waits for the query.
+ */
+export function aggregateCache<T>(freshMs: number, now: () => number = Date.now) {
+  const entries = new Map<string, { at: number; value: T }>();
+  const running = new Map<string, Promise<T>>();
+  return async (key: string, load: () => Promise<T>): Promise<T> => {
+    const entry = entries.get(key);
+    const refresh = () => {
+      let pending = running.get(key);
+      if (!pending) {
+        pending = load().then((value) => {
+          entries.set(key, { at: now(), value });
+          return value;
+        }).finally(() => running.delete(key));
+        running.set(key, pending);
+      }
+      return pending;
+    };
+    if (!entry) return refresh();
+    if (now() - entry.at >= freshMs) refresh().catch(() => undefined);
+    return entry.value;
+  };
 }
 
 function encodeCursor(kind: string, values: Record<string, string | number>): string {
@@ -72,7 +107,8 @@ function hashCandidates(raw: string): string[] {
 }
 
 function matchesValidator(member: Record<string, unknown>, identity: string): boolean {
-  return member.validator_id === identity || member.public_key === identity;
+  return member.validator_id === identity || member.public_key === identity
+    || member.key_id === identity || member.adnl_address === identity;
 }
 
 function canonicalValidatorPublicKey(value: string): string {
@@ -217,6 +253,11 @@ export function buildServer(
   readiness: ReadinessOptions = { maxLag: 2, maxStaleSeconds: 30 },
 ): FastifyInstance {
   const app = Fastify({ logger: true, trustProxy: true, bodyLimit: 65_536 });
+  // Whole-table counts and the activity series grow with the chain; serve them
+  // from a short-lived cache instead of scanning on every request.
+  const totals = aggregateCache<number>(30_000);
+  const statusCounts = aggregateCache<QueryResultRow[]>(15_000);
+  const analyticsSeries = aggregateCache<QueryResultRow[]>(60_000);
   const requestStarted = new WeakMap<object, bigint>();
   app.addHook("onRequest", async (request) => { requestStarted.set(request, process.hrtime.bigint()); });
   app.addHook("onResponse", async (request, reply) => {
@@ -255,15 +296,15 @@ export function buildServer(
 
   app.get("/explorer/status", async () => {
     const [counts, checkpoints] = await Promise.all([
-      db.pool.query(`SELECT
+      statusCounts("counts", async () => (await db.pool.query(`SELECT
         (SELECT count(*) FROM explorer_blocks)::int blocks,
         (SELECT count(*) FROM explorer_transactions)::int transactions,
         (SELECT count(*) FROM explorer_contracts)::int contracts,
         (SELECT count(*) FROM explorer_assets)::int assets,
-        (SELECT max(indexed_at) FROM explorer_blocks) latest_indexed_at`),
-      db.pool.query("SELECT workchain, shard::text, max(seqno)::int seqno FROM explorer_blocks GROUP BY workchain,shard ORDER BY workchain,shard"),
+        (SELECT max(indexed_at) FROM explorer_blocks) latest_indexed_at`)).rows),
+      statusCounts("checkpoints", async () => (await db.pool.query("SELECT workchain, shard::text, max(seqno)::int seqno FROM explorer_blocks GROUP BY workchain,shard ORDER BY workchain,shard")).rows),
     ]);
-    const count = counts.rows[0];
+    const count = counts[0]!;
     return { ok: true, result: {
       blocks: count.blocks,
       transactions: count.transactions,
@@ -273,7 +314,7 @@ export function buildServer(
       masterchain_head: metrics.head || null,
       masterchain_indexed: metrics.indexed || null,
       masterchain_lag: metrics.head ? Math.max(0, metrics.head - metrics.indexed) : null,
-      checkpoints: checkpoints.rows.map((row) => ({ shard: `${row.workchain}:${row.shard}`, seqno: row.seqno })),
+      checkpoints: checkpoints.map((row) => ({ shard: `${row.workchain}:${row.shard}`, seqno: row.seqno })),
     } };
   });
 
@@ -293,11 +334,11 @@ export function buildServer(
     values.push(cursor ? 0 : offset, limit);
     const [rows, total] = await Promise.all([
       db.pool.query(`${BLOCK_SELECT}${where} ORDER BY b.observed_mc_seqno DESC,b.workchain,b.shard,b.seqno DESC OFFSET $${values.length - 1} LIMIT $${values.length}`, values),
-      db.pool.query("SELECT count(*)::int total FROM explorer_blocks"),
+      totals("blocks", async () => (await db.pool.query("SELECT count(*)::int total FROM explorer_blocks")).rows[0].total as number),
     ]);
     const last = rows.rows.at(-1);
     return {
-      ok: true, total: total.rows[0].total, offset: cursor ? 0 : offset, limit,
+      ok: true, total, offset: cursor ? 0 : offset, limit,
       next_cursor: rows.rows.length === limit && last ? encodeCursor("blocks", {
         observed: last.observed_mc_seqno, workchain: last.workchain, shard: String(last.shard), seqno: last.seqno,
       }) : null,
@@ -337,11 +378,13 @@ export function buildServer(
     values.push(cursor ? 0 : offset, limit);
     const [rows, total] = await Promise.all([
       db.pool.query(`${TX_SELECT}${pagedWhere} ORDER BY t.indexed_at DESC,t.lt DESC,t.hash OFFSET $${values.length - 1} LIMIT $${values.length}`, values),
-      db.pool.query(`SELECT count(*)::int total FROM explorer_transactions t${where}`, countValues),
+      where
+        ? db.pool.query(`SELECT count(*)::int total FROM explorer_transactions t${where}`, countValues).then((result) => result.rows[0].total as number)
+        : totals("transactions", async () => (await db.pool.query("SELECT count(*)::int total FROM explorer_transactions")).rows[0].total as number),
     ]);
     const last = rows.rows.at(-1);
     return {
-      ok: true, total: total.rows[0].total, offset: cursor ? 0 : offset, limit,
+      ok: true, total, offset: cursor ? 0 : offset, limit,
       next_cursor: rows.rows.length === limit && last ? encodeCursor("transactions", {
         indexed: String(last.indexed_at), lt: String(last.lt), hash: last.hash,
       }) : null,
@@ -673,26 +716,35 @@ export function buildServer(
     };
     const selected = windows[window];
     if (!selected) throw Object.assign(new Error("unsupported analytics window"), { statusCode: 400 });
-    const since = Math.floor(Date.now() / 1000) - selected.seconds;
-    const [activity, contracts, assets] = await Promise.all([
-      db.pool.query(
-        `SELECT extract(epoch from date_trunc($1,to_timestamp(b.gen_utime)))::bigint::text bucket,
-                count(DISTINCT (b.workchain,b.shard,b.seqno))::int blocks,
-                count(t.hash)::int transactions,
-                COALESCE(sum(t.fee),0)::text fees
-         FROM explorer_blocks b LEFT JOIN explorer_transactions t
-           ON t.workchain=b.workchain AND t.shard=b.shard AND t.seqno=b.seqno
-         WHERE b.gen_utime >= $2
-         GROUP BY 1 ORDER BY 1`,
-        [selected.bucket, since],
-      ),
+    // Blocks are unique per (workchain, shard, seqno), so counting blocks and
+    // their transactions in two plain aggregations gives the same series as one
+    // DISTINCT join, without sorting every joined row.
+    const activity = await analyticsSeries(window, async () => {
+      const since = Math.floor(Date.now() / 1000) - selected.seconds;
+      const bucket = "extract(epoch from date_trunc($1,to_timestamp(b.gen_utime)))::bigint::text";
+      const [blocks, transactions] = await Promise.all([
+        db.pool.query(`SELECT ${bucket} bucket, count(*)::int blocks FROM explorer_blocks b WHERE b.gen_utime >= $2 GROUP BY 1`, [selected.bucket, since]),
+        db.pool.query(
+          `SELECT ${bucket} bucket, count(*)::int transactions, COALESCE(sum(t.fee),0)::text fees
+           FROM explorer_transactions t JOIN explorer_blocks b
+             ON t.workchain=b.workchain AND t.shard=b.shard AND t.seqno=b.seqno
+           WHERE b.gen_utime >= $2 GROUP BY 1`,
+          [selected.bucket, since],
+        ),
+      ]);
+      const byBucket = new Map(transactions.rows.map((row) => [row.bucket as string, row]));
+      return blocks.rows
+        .map((row) => ({ bucket: row.bucket as string, blocks: row.blocks as number, transactions: (byBucket.get(row.bucket)?.transactions as number | undefined) ?? 0, fees: (byBucket.get(row.bucket)?.fees as string | undefined) ?? "0" }))
+        .sort((a, b) => Number(a.bucket) - Number(b.bucket));
+    });
+    const [contracts, assets] = await Promise.all([
       db.pool.query("SELECT kind,count(*)::int count FROM explorer_contracts GROUP BY kind ORDER BY kind"),
       db.pool.query("SELECT kind,count(*)::int count FROM explorer_assets GROUP BY kind ORDER BY kind"),
     ]);
     return { ok: true, result: {
       window,
       bucket_seconds: selected.bucket === "hour" ? 3_600 : 86_400,
-      activity: activity.rows.map((row) => ({ ...row, bucket: Number(row.bucket) })),
+      activity: activity.map((row) => ({ ...row, bucket: Number(row.bucket) })),
       contracts: contracts.rows,
       assets: assets.rows,
     } };
@@ -1008,8 +1060,9 @@ export function buildServer(
       ),
       db.pool.query("SELECT hash,account,lt::text FROM explorer_transactions WHERE lower(hash) LIKE $1 ORDER BY indexed_at DESC LIMIT 3", [prefix]),
       db.pool.query("SELECT DISTINCT ON (hash) hash,kind,source,destination FROM explorer_messages WHERE lower(hash) LIKE $1 ORDER BY hash,created_lt DESC LIMIT 3", [prefix]),
-      /^\d+$/.test(q)
+      /^\d{1,10}$/.test(q) && Number(q) <= MAX_SEQNO
         ? db.pool.query("SELECT workchain,shard::text,seqno,root_hash FROM explorer_blocks WHERE seqno=$1 ORDER BY workchain,shard LIMIT 3", [Number(q)])
+        : /^\d+$/.test(q) ? Promise.resolve({ rows: [] as QueryResultRow[] })
         : db.pool.query("SELECT workchain,shard::text,seqno,root_hash FROM explorer_blocks WHERE lower(root_hash) LIKE $1 OR lower(file_hash) LIKE $1 ORDER BY observed_mc_seqno DESC LIMIT 3", [prefix]),
       db.pool.query("SELECT address,compiler,repository_url FROM explorer_contract_verifications WHERE address LIKE $1 ORDER BY verified_at DESC LIMIT 3", [prefix]),
     ]);
