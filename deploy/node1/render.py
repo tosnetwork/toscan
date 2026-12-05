@@ -72,6 +72,15 @@ UMask=0077
     (output / "toscan.slice").write_text(
         "[Unit]\nDescription=Explorer resource ceiling; TOS node has priority\n\n[Slice]\nMemoryHigh=3G\nMemoryMax=3584M\nMemorySwapMax=0\nCPUQuota=150%\nCPUWeight=10\nIOWeight=10\n"
     )
+    (output / "toscan-backup.service").write_text(
+        "[Unit]\nDescription=Daily TOSCAN backup\nAfter=postgresql@16-main.service\n\n"
+        f"[Service]\nType=oneshot\nExecStart=/usr/bin/python3 {release}/deploy/node1/backup.py\n"
+        "Nice=10\nIOSchedulingClass=idle\nCPUWeight=10\nIOWeight=10\nNoNewPrivileges=true\n"
+        "ProtectSystem=strict\nReadWritePaths=/var/backups\nProtectHome=true\nPrivateTmp=true\n"
+    )
+    (output / "toscan-backup.timer").write_text(
+        "[Unit]\nDescription=Daily TOSCAN backup\n\n[Timer]\nOnCalendar=*-*-* 03:30:00 UTC\nPersistent=true\n\n[Install]\nWantedBy=timers.target\n"
+    )
     (output / "postgresql-16-main.conf").write_text(
         f"[Service]\nExecStartPre=/usr/bin/python3 {release}/deploy/node1/check_ports.py database\nRestart=on-failure\nRestartSec=10\nSlice=toscan.slice\nMemoryHigh=1280M\nMemoryMax=1536M\nCPUQuota=60%\nCPUWeight=10\nIOWeight=10\nNice=15\n"
     )

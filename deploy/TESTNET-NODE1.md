@@ -163,7 +163,7 @@ Render only explorer units. This does not start anything:
 ```bash
 python3 "$APP/deploy/node1/check_ports.py" all
 python3 "$APP/deploy/node1/render.py" /srv/toscan-units --release "$APP"
-install -m 0644 /srv/toscan-units/toscan*.service /srv/toscan-units/toscan.slice /etc/systemd/system/
+install -m 0644 /srv/toscan-units/toscan*.service /srv/toscan-units/toscan*.timer /srv/toscan-units/toscan.slice /etc/systemd/system/
 install -d -m 0755 /etc/systemd/system/postgresql@16-main.service.d
 install -m 0644 /srv/toscan-units/postgresql-16-main.conf /etc/systemd/system/postgresql@16-main.service.d/toscan.conf
 install -m 0644 /srv/toscan-units/postgresql.conf /etc/postgresql/16/main/conf.d/toscan.conf
@@ -265,8 +265,9 @@ UDP/replies permitted under existing host policy.
 
 ```bash
 stat -c '%U %a' /etc/toscan/query.env /etc/toscan/edge.env /etc/toscan/tunnel-token
-systemd-analyze verify /srv/toscan-units/toscan*.service /srv/toscan-units/toscan.slice
+systemd-analyze verify /srv/toscan-units/toscan*.service /srv/toscan-units/toscan*.timer /srv/toscan-units/toscan.slice
 systemctl enable --now toscan-source.service toscan-query.service toscan-edge.service toscan-tunnel.service
+systemctl enable --now toscan-backup.timer
 systemctl is-active toscan-source toscan-query toscan-edge toscan-tunnel
 curl --fail http://localhost:18081/explorer/staking
 curl --fail http://localhost:18082/healthz
@@ -409,15 +410,26 @@ No unmeasured disk-size promise fits a 77 GiB volume. Set a daily alert and insp
 hourly during catch-up. Source retains 345600 blocks; PostgreSQL is not bounded by
 that source setting, so the disk alert is mandatory.
 
-Before upgrades, back up the explorer only to a separately provisioned backup
-volume, not another file on a nearly full root filesystem:
+`toscan-backup.timer` runs `backup.py` daily at 03:30 UTC while the explorer
+keeps serving. It writes `toscan-<UTC>.dump` (`pg_dump -Fc`, checked with
+`pg_restore --list`) and `toscan-source-<UTC>.tar.gz` to `/var/backups/toscan`
+(root, 0700), and keeps the newest three of each. The source service writes its
+SQLite index continuously, so the script never archives that file directly: it
+copies each database with SQLite's online backup API, read-only and under one
+read lock, checks the copy with `PRAGMA integrity_check`, and archives the
+copies. Outputs are written as hidden `.part` files and renamed only after they
+verify, so a failed run leaves no file that looks like a backup and keeps the
+older ones. A failure fails the unit; check it with
+`systemctl status toscan-backup`.
+
+Before upgrades, run it once and check the result:
 
 ```bash
-runuser -u postgres -- pg_dump -p 18080 -Fc toscan > <BACKUP_VOLUME>/toscan.dump
-systemctl stop toscan-source
-cp -a /var/lib/toscan-source <BACKUP_VOLUME>/toscan-source
-systemctl start toscan-source
+systemctl start toscan-backup && journalctl -u toscan-backup -n 3 -o cat
 ```
+
+Prefer a separately provisioned backup volume to another directory on a nearly
+full root filesystem: `backup.py --dest <BACKUP_VOLUME>` writes there instead.
 
 Record hashes; test `pg_restore` into a separate temporary database before calling
 recovery ready. Include root-only envs/tokens in the secret manager, separately

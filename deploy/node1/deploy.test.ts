@@ -107,6 +107,11 @@ describe('native deployment boundaries', () => {
       expect(await readFile(join(out, `toscan-${name}.service`), 'utf8')).toContain(`ExecStartPre=/usr/bin/python3 /opt/toscan/releases/60cd8be8c6f40201e70c3a457e3ebb035810dfbf/deploy/node1/check_ports.py ${name}`);
     }
     expect(await readFile(join(out, 'postgresql-16-main.conf'), 'utf8')).toContain('check_ports.py database');
+    const backup = await readFile(join(out, 'toscan-backup.service'), 'utf8');
+    expect(backup).toContain('ExecStart=/usr/bin/python3 /opt/toscan/releases/60cd8be8c6f40201e70c3a457e3ebb035810dfbf/deploy/node1/backup.py');
+    expect(backup).toContain('Type=oneshot');
+    expect(backup).toContain('ProtectSystem=strict');
+    expect(await readFile(join(out, 'toscan-backup.timer'), 'utf8')).toContain('OnCalendar=*-*-* 03:30:00 UTC');
     expect(await readFile(join(out, 'toscan-tunnel.service'), 'utf8')).toContain('--metrics 127.0.0.1:18085');
     const edge = await readFile('deploy/node1/edge.mjs', 'utf8');
     expect(edge).toContain("server.listen(18083, '127.0.0.1')");
