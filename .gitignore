@@ -10,3 +10,6 @@ __pycache__/
 *.py[cod]
 *.log
 .local
+
+# Local Wrangler deployment configs (account-specific IDs)
+deploy/cloudflare/*.local.jsonc

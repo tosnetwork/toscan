@@ -3,9 +3,14 @@ import nativeFixture from "../../../src/api/fixtures/pq-native.json";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ProjectionDb } from "./db.js";
 import { Metrics } from "./metrics.js";
-import { CONTRACT_KINDS, Projector, unavailablePqSignatures } from "./projector.js";
-import type { TosRpc } from "./rpc.js";
+import { CONTRACT_KINDS, Projector, isMissingConfigParam, isWalletIndexDisabled, unavailablePqSignatures } from "./projector.js";
+import { TosRpcError, type TosRpc } from "./rpc.js";
 import type { DnsDomainHistoryItem, GovernanceSnapshot, ValidatorSetConfig, ValidatorSetSnapshot } from "./types.js";
+
+// Typed node errors as the TosRpc adapter raises them from a JSON-RPC error object.
+const rpcError = (method: string, message: string, code: number, reason: string, status = 200, retryable = false) =>
+  new TosRpcError(`${method} failed (${status}): ${message}`, status, code, { schema_version: 1, reason, retryable });
+const absentParam = (id: number) => rpcError("getConfigParam", `config param ${id} not found`, -32004, "CONFIG_PARAM_ABSENT");
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -116,7 +121,7 @@ describe("validator projection", () => {
       masterchainInfo: async () => ({last: nativeFixture.signature.id}),
       blockId: async (_wc: number, _shard: string, seqno: number) => ({ ...nativeFixture.signature.id, seqno }),
       call: async (method: string, params: { param?: number }) => {
-        if (method === "getConfigParam" && params.param === 36) throw new Error("getConfigParam failed (500): config param 36 not found");
+        if (method === "getConfigParam" && params.param === 36) throw absentParam(36);
         if (method === "getConfigParam") return { validator_set: current };
         return { signatures: [] };
       },
@@ -137,7 +142,8 @@ describe("governance projection", () => {
     const snapshots: GovernanceSnapshot[] = [];
     const rpc = {
       call: async (_method: string, params: { param?: number }) => {
-        if (params.param === 36) throw new Error("getConfigParam failed (500): config param 36 not found");
+        // The node reports an absent parameter as a typed JSON-RPC error inside HTTP 200.
+        if (params.param === 36) throw absentParam(36);
         return { config: { bytes: `cell-${params.param}` } };
       },
     } as unknown as TosRpc;
@@ -371,4 +377,94 @@ it("does not let a pending DHT/statistics lookup delay subsequent core indexing"
   expect(checkpoint.seqno).toBe(3);expect(spies[4]).toHaveBeenCalledTimes(3);
   finish(null);await optional;
  }finally{if(finish)finish(null);await optional;for(const spy of spies)spy.mockRestore();}
+});
+
+describe("missing configuration parameters", () => {
+  it("treats only the typed absence of the requested parameter as missing", () => {
+    expect(isMissingConfigParam(absentParam(36), 36)).toBe(true);
+    expect(isMissingConfigParam(absentParam(36), 43)).toBe(false);
+    expect(isMissingConfigParam(absentParam(360), 36)).toBe(false);
+    // Matching text with another code, reason or status is a failure, not an absence.
+    expect(isMissingConfigParam(rpcError("getConfigParam", "config param 36 not found", -32603, "UPSTREAM_UNAVAILABLE", 200, true), 36)).toBe(false);
+    expect(isMissingConfigParam(rpcError("getConfigParam", "config param 36 not found", -32004, "NOT_FOUND"), 36)).toBe(false);
+    expect(isMissingConfigParam(rpcError("getConfigParam", "config param 36 not found", -32004, "CONFIG_PARAM_ABSENT", 500), 36)).toBe(false);
+    expect(isMissingConfigParam(new TosRpcError("getConfigParam failed (500): config param 36 not found", 500, -32603), 36)).toBe(false);
+    expect(isMissingConfigParam(new Error("getConfigParam failed (200): config param 36 not found"), 36)).toBe(false);
+    expect(isMissingConfigParam(new TosRpcError("getConfigParam failed (429): rate limited", 429), 36)).toBe(false);
+    // A matching code and reason that is retryable, or of an unknown schema, is not definitive.
+    expect(isMissingConfigParam(rpcError("getConfigParam", "config param 36 not found", -32004, "CONFIG_PARAM_ABSENT", 200, true), 36)).toBe(false);
+    expect(isMissingConfigParam(new TosRpcError("getConfigParam failed (200): config param 36 not found", 200, -32004, { schema_version: 2, reason: "CONFIG_PARAM_ABSENT", retryable: false }), 36)).toBe(false);
+  });
+});
+
+describe("asset projection without a wallet index", () => {
+  const disabled = (method: string) => rpcError(method, "wallet index disabled on this node", -32601, "METHOD_NOT_FOUND");
+  const setup = (rpcMethods: { accountTokens?: () => Promise<unknown>; accountNfts?: () => Promise<unknown> }) => {
+    const replaceAssetSnapshot = vi.fn();
+    const pendingAssetAccounts = vi.fn(async () => ["-1:aa", "-1:bb"]);
+    const rpc = {
+      accountTokens: vi.fn(rpcMethods.accountTokens ?? (async () => [])),
+      accountNfts: vi.fn(rpcMethods.accountNfts ?? (async () => [])),
+      tokenData: async () => { throw rpcError("getTokenData", "not a token", -32004, "NOT_FOUND"); },
+    };
+    const db = { pendingAssetAccounts, replaceAssetSnapshot } as unknown as ProjectionDb;
+    const projector = new Projector(db, rpc as unknown as TosRpc, new Metrics(), { sourceUrl: "http://source", batchSize: 1, pollMs: 1, contractSyncMs: 1 });
+    return { rpc, replaceAssetSnapshot, pendingAssetAccounts, run: () => (projector as unknown as { syncAssets(): Promise<void> }).syncAssets() };
+  };
+
+  it("pauses without recording empty holdings, warns once and retries the same accounts", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const { replaceAssetSnapshot, pendingAssetAccounts, run } = setup({ accountTokens: async () => { throw disabled("getAccountTokens"); } });
+    await expect(run()).resolves.toBeUndefined();
+    await expect(run()).resolves.toBeUndefined();
+    expect(replaceAssetSnapshot).not.toHaveBeenCalled();
+    expect(pendingAssetAccounts).toHaveBeenCalledTimes(2);
+    expect(warn).toHaveBeenCalledTimes(1);
+    warn.mockRestore();
+  });
+
+  it("pauses when only the NFT listing is refused", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const { replaceAssetSnapshot, run } = setup({ accountNfts: async () => { throw disabled("getAccountNfts"); } });
+    await expect(run()).resolves.toBeUndefined();
+    expect(replaceAssetSnapshot).not.toHaveBeenCalled();
+    warn.mockRestore();
+  });
+
+  it("records holdings once the wallet index answers", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    let indexed = false;
+    const { replaceAssetSnapshot, run } = setup({ accountTokens: async () => { if (!indexed) throw disabled("getAccountTokens"); return []; } });
+    await run();
+    expect(replaceAssetSnapshot).not.toHaveBeenCalled();
+    indexed = true;
+    await run();
+    expect(replaceAssetSnapshot.mock.calls.map((call) => call[0])).toEqual(["-1:aa", "-1:bb"]);
+    warn.mockRestore();
+  });
+
+  it("still fails the cycle on any other error", async () => {
+    const { run } = setup({ accountTokens: async () => { throw new TosRpcError("getAccountTokens failed (502): upstream unavailable", 502); } });
+    await expect(run()).rejects.toThrow("upstream unavailable");
+  });
+
+  it("fails the cycle when a genuine failure settles after a refusal", async () => {
+    const { replaceAssetSnapshot, run } = setup({
+      accountTokens: async () => { throw disabled("getAccountTokens"); },
+      accountNfts: async () => { await new Promise((resolve) => setTimeout(resolve, 5)); throw new TosRpcError("getAccountNfts failed (502): upstream unavailable", 502); },
+    });
+    await expect(run()).rejects.toThrow("getAccountNfts failed (502)");
+    expect(replaceAssetSnapshot).not.toHaveBeenCalled();
+  });
+
+  it("recognises only the typed wallet index refusal of the holdings methods", () => {
+    expect(isWalletIndexDisabled(disabled("getAccountTokens"))).toBe(true);
+    expect(isWalletIndexDisabled(disabled("getAccountNfts"))).toBe(true);
+    expect(isWalletIndexDisabled(disabled("getTokenData"))).toBe(false);
+    expect(isWalletIndexDisabled(rpcError("getAccountTokens", "wallet index disabled on this node", -32603, "UPSTREAM_UNAVAILABLE", 200, true))).toBe(false);
+    expect(isWalletIndexDisabled(rpcError("getAccountTokens", "wallet index disabled on this node", -32601, "METHOD_NOT_FOUND", 500))).toBe(false);
+    expect(isWalletIndexDisabled(new Error("getAccountTokens failed (200): wallet index disabled on this node"))).toBe(false);
+    expect(isWalletIndexDisabled(rpcError("getAccountTokens", "wallet index disabled on this node", -32601, "METHOD_NOT_FOUND", 200, true))).toBe(false);
+    expect(isWalletIndexDisabled(rpcError("getAccountTokens", "node not synced", -32603, "UPSTREAM_UNAVAILABLE", 200, true))).toBe(false);
+  });
 });

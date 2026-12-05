@@ -1,23 +1,23 @@
 import { describe, expect, it } from "vitest";
 import { beginCell, Dictionary, type Cell } from "@ton/core";
-import { collectEconomics, decodeElector, decodeTiming } from "./validatorEconomics.js";
+import { collectEconomics, decodeElector, decodeTiming, readGenesisSetHash } from "./validatorEconomics.js";
 import { composite, concentration, production, statistics, termProgress, weightedGroups } from "./validatorStatistics.js";
 import type { ValidatorSetSnapshot } from "./types.js";
 import type { TosRpc } from "./rpc.js";
 const id = "1".repeat(64), owner = "2".repeat(64);
 const value = {serialize(c:Cell,b:ReturnType<typeof beginCell>) { b.storeSlice(c.beginParse()); },parse() { throw new Error("test encoder only"); }};
-function fixture() {
+function fixture(active: { id?: number; hash?: Buffer; past?: boolean; pastHash?: Buffer } = {}) {
   const currentSet = beginCell().storeUint(0x12,8).endCell();
   const frozen = Dictionary.empty(Dictionary.Keys.BigUint(256),value);
   frozen.set(BigInt(`0x${id}`),beginCell().storeBuffer(Buffer.from(owner,"hex")).storeUint(100,64).storeCoins(1000).storeBit(false).endCell());
   const past = Dictionary.empty(Dictionary.Keys.Uint(32),value);
-  past.set(1000,beginCell().storeUint(2000,32).storeUint(1000,32).storeBuffer(currentSet.hash()).storeDict(frozen).storeCoins(1000).storeCoins(50).storeDict(null).endCell());
+  if (active.past !== false) past.set(1000,beginCell().storeUint(2000,32).storeUint(1000,32).storeBuffer(active.pastHash ?? currentSet.hash()).storeDict(frozen).storeCoins(1000).storeCoins(50).storeDict(null).endCell());
   const members = Dictionary.empty(Dictionary.Keys.BigUint(256),value);
   members.set(BigInt(`0x${id}`),beginCell().storeCoins(200).storeUint(1200,32).storeUint(65536,32).storeBuffer(Buffer.alloc(32)).storeBuffer(Buffer.alloc(32)).storeUint(1,16).storeRef(beginCell().endCell()).endCell());
   const election = beginCell().storeUint(2000,32).storeUint(1900,32).storeCoins(100).storeCoins(200).storeDict(members).storeBit(false).storeBit(false).endCell();
   const credits = Dictionary.empty(Dictionary.Keys.BigUint(256),value);
   credits.set(BigInt(`0x${owner}`),beginCell().storeCoins(99).endCell());
-  const elector = beginCell().storeMaybeRef(election).storeDict(credits).storeDict(past).storeCoins(500).storeUint(1000,32).storeBuffer(currentSet.hash()).endCell();
+  const elector = beginCell().storeMaybeRef(election).storeDict(credits).storeDict(past).storeCoins(500).storeUint(active.id ?? 1000,32).storeBuffer(active.hash ?? currentSet.hash()).endCell();
   const timing=beginCell().storeUint(1000,32).storeUint(300,32).storeUint(100,32).storeUint(1000,32).endCell();
   return {currentSet,elector,timing};
 }
@@ -86,6 +86,38 @@ describe("validator statistics",()=>{
     expect((await collectEconomics(rpc,block)).elector.active_id).toBe(1000);
     expect(calls.every(c=>c.seqno===10)).toBe(true);
     changed=true;await expect(collectEconomics(rpc,block)).rejects.toThrow(/checkpoint changed/);
+  });
+  it("accepts the unelected active set only when it is the network's genesis set",async()=>{
+    const block={workchain:-1,shard:"s",seqno:10,root_hash:"r",file_hash:"f"};
+    const read=(f:ReturnType<typeof fixture>,genesis?:string)=>collectEconomics({blockId:async()=>block,call:async(method:string,params:Record<string,unknown>)=>{
+      if(method==="getAddressInformation")return {data:boc(f.elector)};
+      const c=params.param===1?beginCell().storeBuffer(Buffer.alloc(32,3)).endCell():params.param===15?f.timing:f.currentSet;
+      return {config:{bytes:boc(c)}};
+    }} as unknown as TosRpc,block,genesis);
+    const other=Buffer.alloc(32,7);
+    const genesisHash=fixture().currentSet.hash().toString("hex");
+    // Genesis term before any election: active id 0, no frozen record.
+    const first=await read(fixture({id:0,past:false}),genesisHash);
+    expect(first.elector).toMatchObject({active_id:0,past:[]});
+    expect(statistics(snapshot(),first,{total:0,attributed:0,members:{}},1500).validators[0]).toMatchObject({validator_id:id,active_stake:"0"});
+    // Genesis term with the first upcoming set already frozen: its stake is activating, not active.
+    const upcoming=await read(fixture({id:0,pastHash:other}),genesisHash);
+    expect(statistics(snapshot(),upcoming,{total:0,attributed:0,members:{}},1500).validators[0]).toMatchObject({active_stake:"0",activating_stake:"1200"});
+    // The Elector writes the same tuple for a set installed after elections by governance;
+    // with the genesis set unknown or different it is still rejected.
+    await expect(read(fixture({id:0,pastHash:other}),Buffer.alloc(32,8).toString("hex"))).rejects.toThrow(/commitments differ/);
+    await expect(read(fixture({id:0,past:false}))).rejects.toThrow(/commitments differ/);
+    // Other mismatches are unchanged.
+    await expect(read(fixture({id:0,past:false,hash:Buffer.alloc(32,9)}),genesisHash)).rejects.toThrow(/commitments differ/);
+    await expect(read(fixture({id:1000,past:false}),genesisHash)).rejects.toThrow(/commitments differ/);
+    await expect(read(fixture({id:2000}),genesisHash)).rejects.toThrow(/commitments differ/);
+  });
+  it("reads the genesis set from the first masterchain block",async()=>{
+    const f=fixture();const calls:Record<string,unknown>[]=[];
+    const rpc={call:async(method:string,params:Record<string,unknown>)=>{calls.push({method,...params});return {config:{bytes:boc(f.currentSet)}};}} as unknown as TosRpc;
+    expect(await readGenesisSetHash(rpc)).toBe(f.currentSet.hash().toString("hex"));
+    expect(calls).toEqual([{method:"getConfigParam",param:34,seqno:1}]);
+    await expect(readGenesisSetHash({call:async()=>({})} as unknown as TosRpc)).rejects.toThrow(/Genesis validator set unavailable/);
   });
   it("keeps unknown location/version stake in concentration denominators",()=>{
     expect(weightedGroups([{weight:"30",group:"A"},{weight:"70",group:null}])).toContainEqual({group:"Unknown",weight:"70",share:70});

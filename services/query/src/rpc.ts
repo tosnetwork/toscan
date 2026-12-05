@@ -17,12 +17,16 @@ import type {
   TokenData,
 } from "./types.js";
 
+interface RpcErrorInfo { schema_version: number; reason: string; retryable: boolean }
+
 interface RpcEnvelope<T> {
   ok?: boolean;
   result?: T;
-  error?: string | { message?: string };
+  // A JSON-RPC error object carries its typed reason in `data`; older envelopes
+  // put the code and reason beside a string error instead.
+  error?: string | { message?: string; code?: number; data?: RpcErrorInfo };
   code?: number;
-  error_info?: { schema_version: number; reason: string; retryable: boolean };
+  error_info?: RpcErrorInfo;
 }
 
 export class TosRpcError extends Error {
@@ -79,8 +83,14 @@ export class TosRpc {
       if (response.status === 429) { await response.body?.cancel(); throw new TosRpcError(`${method} failed (429): rate limited`, 429); }
       const payload = JSON.parse(await boundedText(response, 16 * 1024 * 1024)) as RpcEnvelope<T>;
       if (!response.ok || payload.error || payload.result === undefined) {
-        const detail = typeof payload.error === "string" ? payload.error : payload.error?.message;
-        throw new TosRpcError(`${method} failed (${response.status}): ${detail ?? "invalid response"}`, response.status, payload.code, payload.error_info);
+        const structured = typeof payload.error === "object" && payload.error !== null ? payload.error : undefined;
+        const detail = typeof payload.error === "string" ? payload.error : structured?.message;
+        throw new TosRpcError(
+          `${method} failed (${response.status}): ${detail ?? "invalid response"}`,
+          response.status,
+          structured?.code ?? payload.code,
+          structured?.data ?? payload.error_info,
+        );
       }
       return payload.result;
     } finally {

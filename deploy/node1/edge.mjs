@@ -1,4 +1,5 @@
-// Loopback-only read gateway. The tunnel's entire hostname also requires Access.
+// Loopback-only read gateway. It is reached only through the tunnel: either an
+// Access-protected hostname or a Workers VPC service with no public hostname.
 import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';

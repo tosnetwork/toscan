@@ -70,7 +70,16 @@ export function decodeElector(boc: string): ElectorState {
   }
   return { active_id, active_hash, election, credits, past };
 }
-export async function collectEconomics(rpc: TosRpc, block: BlockId): Promise<ValidatorEconomics> {
+// The validator set the network started with: ConfigParam 34 of the first
+// masterchain block. Nodes do not serve the zero state itself, and a node with
+// a short archive stops serving block 1, in which case no genesis set is known.
+export async function readGenesisSetHash(rpc: TosRpc): Promise<string> {
+  const result = await rpc.call<{ config?: { bytes?: string } }>("getConfigParam", { param: 34, seqno: 1 });
+  if (!result.config?.bytes) throw new Error("Genesis validator set unavailable");
+  return cell(result.config.bytes).hash().toString("hex");
+}
+
+export async function collectEconomics(rpc: TosRpc, block: BlockId, genesisSetHash?: string): Promise<ValidatorEconomics> {
   const read = async (param: number) => {
     const result = await rpc.call<{ config?: { bytes?: string } }>("getConfigParam", { param, seqno: block.seqno });
     if (!result.config?.bytes) throw new Error("Statistics config cell unavailable");
@@ -81,7 +90,15 @@ export async function collectEconomics(rpc: TosRpc, block: BlockId): Promise<Val
   const info = await rpc.call<{ data?: string }>("getAddressInformation", { address, seqno: block.seqno });
   if (!info.data) throw new Error("Elector account data unavailable");
   const elector = decodeElector(info.data), current_set_hash = cell(currentCell).hash().toString("hex");
-  if (elector.active_hash !== current_set_hash || !elector.past.some((p) => p.election_id === elector.active_id && p.hash === current_set_hash)) throw new Error("Elector and current set commitments differ");
+  // The genesis set is installed with the zero state, not by an election: until
+  // the first elected set takes office the Elector commits to it with active
+  // election id 0 and holds no frozen record for it. The Elector writes the same
+  // tuple for any set it did not elect (for example one installed by governance),
+  // so accept it only for the network's own genesis set. Every elected set must
+  // match its own frozen record.
+  const genesisSet = genesisSetHash !== undefined && current_set_hash === genesisSetHash
+    && elector.active_id === 0 && !elector.past.some((p) => p.election_id === 0);
+  if (elector.active_hash !== current_set_hash || (!genesisSet && !elector.past.some((p) => p.election_id === elector.active_id && p.hash === current_set_hash))) throw new Error("Elector and current set commitments differ");
   const after = await rpc.blockId(block.workchain, block.shard, block.seqno);
   if (after.root_hash !== block.root_hash || after.file_hash !== block.file_hash) throw new Error("Statistics checkpoint changed");
   return { block, timing: decodeTiming(timingCell), elector, current_set_hash };

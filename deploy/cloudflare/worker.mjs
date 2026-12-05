@@ -13,13 +13,21 @@ export default {
     try {
       if (kind === 'method') response = new Response('Method not allowed', { status: 405 });
       else if (kind) {
-        if (!env.ORIGIN || !env.ACCESS_CLIENT_ID || !env.ACCESS_CLIENT_SECRET) throw new Error('origin unavailable');
-        const origin = new URL(env.ORIGIN);
-        if (origin.protocol !== 'https:' || origin.pathname !== '/' || origin.username || origin.password || origin.search || origin.hash) throw new Error('invalid origin');
+        // Either a Workers VPC binding to the tunnel (the origin has no public
+        // hostname), or a public tunnel hostname protected by Access service auth.
+        let send;
+        if (env.ORIGIN_VPC) {
+          send = (path, init) => env.ORIGIN_VPC.fetch(`http://127.0.0.1:18083${path}`, init);
+        } else {
+          if (!env.ORIGIN || !env.ACCESS_CLIENT_ID || !env.ACCESS_CLIENT_SECRET) throw new Error('origin unavailable');
+          const origin = new URL(env.ORIGIN);
+          if (origin.protocol !== 'https:' || origin.pathname !== '/' || origin.username || origin.password || origin.search || origin.hash) throw new Error('invalid origin');
+          send = (path, init) => fetch(`${origin.origin}${path}`, { ...init, headers: { ...init.headers, 'CF-Access-Client-Id': env.ACCESS_CLIENT_ID, 'CF-Access-Client-Secret': env.ACCESS_CLIENT_SECRET } });
+        }
         if (Number(request.headers.get('content-length') ?? 0) > 65536) return new Response('Too large', { status: 413 });
         // Do not forward client credentials, cookies, host or redirects.
-        const headers = { 'CF-Access-Client-Id': env.ACCESS_CLIENT_ID, 'CF-Access-Client-Secret': env.ACCESS_CLIENT_SECRET, 'Content-Type': 'application/json' };
-        const upstream = await fetch(`${origin.origin}${url.pathname}${url.search}`, { method: request.method, body: request.method === 'POST' ? request.body : undefined, headers, redirect: 'manual', signal: AbortSignal.timeout(40000) });
+        const headers = { 'Content-Type': 'application/json' };
+        const upstream = await send(`${url.pathname}${url.search}`, { method: request.method, body: request.method === 'POST' ? request.body : undefined, headers, redirect: 'manual', signal: AbortSignal.timeout(40000) });
         if (upstream.status >= 300 && upstream.status < 400) throw new Error('origin redirect');
         response = new Response(upstream.body, { status: upstream.status, headers: { 'Content-Type': kind === 'health' ? 'text/plain' : 'application/json', 'Cache-Control': 'no-store' } });
       } else if (url.pathname.startsWith('/tos-rpc') || url.pathname.startsWith('/tos-service-api') || url.pathname.startsWith('/data/')) response = new Response('Not found', { status: 404 });

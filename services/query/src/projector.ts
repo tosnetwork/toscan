@@ -1,7 +1,7 @@
 import { Cell } from "@ton/core";
 import { locate, type GeoLookup, type NetworkObserver } from "./validatorGeo.js";
 import { allocation, reconcileRewards } from "./validatorRewards.js";
-import { collectEconomics, readElectorAt } from "./validatorEconomics.js";
+import { collectEconomics, readElectorAt, readGenesisSetHash } from "./validatorEconomics.js";
 import { statistics, normalizedId, memberId } from "./validatorStatistics.js";
 import { NodeTokenResponseError } from "./nodeTokens.js";
 import { setTimeout as delay } from "node:timers/promises";
@@ -37,10 +37,38 @@ interface ProjectorOptions {
   assetScanBatch?: number;
 }
 
+
+// An absent optional parameter (for example ConfigParam 36 outside an election's
+// handover window) is a typed method answer: JSON-RPC code -32004 with reason
+// CONFIG_PARAM_ABSENT inside HTTP 200. Only that exact answer for the requested
+// parameter is an absence; any other code, reason or status is a failure.
+// A definitive typed refusal: schema 1, not retryable. A retryable answer or an
+// unknown schema is never read as an absence or a missing capability.
+function definitive(error: TosRpcError, code: number, reason: string): boolean {
+  return error.status === 200 && error.code === code && error.errorInfo?.schema_version === 1
+    && error.errorInfo.reason === reason && error.errorInfo.retryable === false;
+}
+
+export function isMissingConfigParam(error: unknown, id: number): boolean {
+  return error instanceof TosRpcError
+    && definitive(error, -32004, "CONFIG_PARAM_ABSENT")
+    && error.message === `getConfigParam failed (200): config param ${id} not found`;
+}
+
+// Account holdings come from the wallet index, a separate service. A node
+// without one answers these methods with -32601 METHOD_NOT_FOUND and this exact
+// message; that is a capability gap, not a fault.
+export function isWalletIndexDisabled(error: unknown): boolean {
+  return error instanceof TosRpcError
+    && definitive(error, -32601, "METHOD_NOT_FOUND")
+    && /^getAccount(Tokens|Nfts) failed \(200\): wallet index disabled on this node$/.test(error.message);
+}
 export class Projector {
   private lastContractSync = 0;
   private pendingStatistics?: {snapshot:ValidatorSetSnapshot;target:BlockId;config:{validator_set?:ValidatorSetConfig;config?:{bytes:string}}};
   private statisticsBusy=false;
+  private walletIndexWarned = false;
+  private genesisSetHash?: string;
   private networkCursor = 0;
   private networkLocations = new Map<string,import("./validatorGeo.js").GeoRecord>();
 
@@ -189,7 +217,7 @@ export class Projector {
       this.rpc.call<{ validator_set?: ValidatorSetConfig; config?: {bytes:string} }>("getConfigParam", { param: 34, seqno: headSeqno }),
       this.rpc.call<{ validator_set?: ValidatorSetConfig }>("getConfigParam", { param: 36, seqno: headSeqno })
         .catch((error: unknown) => {
-          if (error instanceof Error && error.message === "getConfigParam failed (500): config param 36 not found") return null;
+          if (isMissingConfigParam(error, 36)) return null;
           throw error;
         }),
       this.rpc.call<{ "@type"?: string; signatures?: ValidatorSetSnapshot["signatures"]; signatures_available?: boolean; signature_unavailable_reason?: string }>(
@@ -237,7 +265,9 @@ export class Projector {
     if (snapshot.validator_set) {
      try {
       let economics = null, economicsError: string | null = null;
-      try { economics = await collectEconomics(this.rpc, target); }
+      // Immutable once read; unknown when the node no longer serves block 1.
+      if (this.genesisSetHash === undefined) this.genesisSetHash = await readGenesisSetHash(this.rpc).catch(() => undefined);
+      try { economics = await collectEconomics(this.rpc, target, this.genesisSetHash); }
       catch (error) { economicsError = error instanceof TosRpcError ? "RPC unavailable at the named checkpoint" : "Elector/config evidence rejected at the named checkpoint"; }
       const setHash=config.config?.bytes ? Cell.fromBoc(Buffer.from(config.config.bytes,"base64"))[0]!.hash().toString("hex") : economics?.current_set_hash;
       const raw = await this.db.productionCounts(snapshot.validator_set.utime_since, Math.max(snapshot.validator_set.utime_until,snapshot.observed_at+1),setHash,headSeqno);
@@ -316,7 +346,7 @@ export class Projector {
         "getConfigParam", { param: id, seqno: headSeqno },
       );
       const result = [36, 43, 48].includes(id) ? await request.catch((error: unknown) => {
-        if (error instanceof Error && error.message === `getConfigParam failed (500): config param ${id} not found`) return null;
+        if (isMissingConfigParam(error, id)) return null;
         throw error;
       }) : await request;
       return { id, bytes: result?.config?.bytes ?? null };
@@ -350,11 +380,28 @@ export class Projector {
   private async syncAssets(): Promise<void> {
     const accounts = await this.db.pendingAssetAccounts(this.options.assetScanBatch ?? 16);
     for (const owner of accounts) {
-      const [jettons, nfts, direct] = await Promise.all([
+      const settled = await Promise.allSettled([
         this.rpc.accountTokens(owner),
         this.rpc.accountNfts(owner),
         this.optionalToken(owner),
       ]);
+      const failures = settled.flatMap((result) => result.status === "rejected" ? [result.reason] : []);
+      // Any failure other than the wallet index refusal fails the cycle, even
+      // when a refusal settled first.
+      const fault = failures.findIndex((reason) => !isWalletIndexDisabled(reason));
+      if (fault >= 0) throw failures[fault];
+      const [tokens, items, token] = settled;
+      if (tokens.status === "rejected" || items.status === "rejected" || token.status === "rejected") {
+        // Without a wallet index the node cannot list holdings. Leave the
+        // accounts pending (no empty snapshot is recorded as if they held
+        // nothing) and let the rest of the projection keep serving.
+        if (!this.walletIndexWarned) {
+          console.warn("asset projection paused: the upstream node has no wallet index");
+          this.walletIndexWarned = true;
+        }
+        return;
+      }
+      const jettons = tokens.value, nfts = items.value, direct = token.value;
       const candidates = new Map<string, ExplorerAsset>();
       if (direct) candidates.set(direct.address, direct);
       const referenced = new Map<string, ExplorerAsset["kind"]>();
