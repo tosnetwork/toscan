@@ -265,25 +265,22 @@ class Backup(unittest.TestCase):
         thread = threading.Thread(target=writer)
         thread.start()
         try:
-            counts, at_first = [], None
+            counts, seen = [], 0
             for hour in range(5):
-                while committed[0] < (hour + 1) * 10 and thread.is_alive():
+                # Wait for commits made after the previous snapshot finished,
+                # so each snapshot must hold more rows than the one before.
+                while committed[0] < seen + 10 and thread.is_alive():
                     time.sleep(0.001)
                 written = backup.backup(self.dest, self.source, now=self.at(1, hour), run=self.postgres())
+                seen = committed[0]
                 counts.append(self.restored_rows(written[1]))
-                at_first = committed[0] if at_first is None else at_first
-            # The writer kept committing between and during the backups.
-            while committed[0] <= at_first + 10 and thread.is_alive():
-                time.sleep(0.001)
         finally:
             stop.set()
             thread.join()
         self.assertEqual(failures, [])
         self.assertTrue(all(count % 2 == 0 for count in counts), counts)
-        self.assertEqual(counts, sorted(counts))
+        self.assertTrue(all(earlier < later for earlier, later in zip(counts, counts[1:])), counts)
         self.assertGreater(counts[0], 2)
-        self.assertGreater(committed[0], at_first + 10)
-        self.assertLess(counts[0], counts[-1])
 
     def test_snapshot_creates_nothing_in_the_service_directory(self):
         before = sorted(path.name for path in self.source.iterdir())
