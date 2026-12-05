@@ -2,6 +2,7 @@
 """Run seven local deployment rejection controls; restore sources on every exit."""
 
 import subprocess
+import sys
 from pathlib import Path
 
 CONTROLS = (
@@ -46,6 +47,10 @@ CONTROLS = (
 
 
 def main() -> None:
+    # The port controls are caught only by tests that exercise the real probe,
+    # which run on Linux alone; elsewhere they would be reported as missed.
+    if not sys.platform.startswith("linux"):
+        raise SystemExit(f"controls need Linux (the port preflight tests run only there), not {sys.platform}")
     for label, name, before, after in CONTROLS:
         path = Path(name)
         original = path.read_text()
