@@ -22,7 +22,7 @@ const { t } = useLocale();
     <div class="container hero-content">
       <h1>{{ t('The TOS Network Explorer') }}</h1>
       <GlobalSearch hero />
-      <div class="search-hints"><span>{{ t('Try a masterchain seqno') }}</span><code>4281904</code><span>{{ t('or a TOS address') }}</span></div>
+      <div class="search-hints"><span>{{ t('Try a masterchain seqno') }}</span><code>1</code><span>{{ t('or a TOS address') }}</span></div>
     </div>
   </section>
 
