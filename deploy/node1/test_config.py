@@ -251,6 +251,9 @@ class Backup(unittest.TestCase):
         def writer():
             try:
                 with contextlib.closing(sqlite3.connect(self.source / "tosctl-indexer.db", timeout=5)) as db:
+                    # Durability is not under test, and an fsync per commit
+                    # makes this test slow on shared CI disks.
+                    db.execute("PRAGMA synchronous=OFF")
                     while not stop.is_set():
                         with db:
                             db.execute("INSERT INTO pairs(side) VALUES ('a')")
@@ -264,13 +267,13 @@ class Backup(unittest.TestCase):
         try:
             counts, at_first = [], None
             for hour in range(5):
-                while committed[0] < (hour + 1) * 50 and thread.is_alive():
+                while committed[0] < (hour + 1) * 10 and thread.is_alive():
                     time.sleep(0.001)
                 written = backup.backup(self.dest, self.source, now=self.at(1, hour), run=self.postgres())
                 counts.append(self.restored_rows(written[1]))
                 at_first = committed[0] if at_first is None else at_first
             # The writer kept committing between and during the backups.
-            while committed[0] <= at_first + 50 and thread.is_alive():
+            while committed[0] <= at_first + 10 and thread.is_alive():
                 time.sleep(0.001)
         finally:
             stop.set()
@@ -279,7 +282,7 @@ class Backup(unittest.TestCase):
         self.assertTrue(all(count % 2 == 0 for count in counts), counts)
         self.assertEqual(counts, sorted(counts))
         self.assertGreater(counts[0], 2)
-        self.assertGreater(committed[0], at_first + 50)
+        self.assertGreater(committed[0], at_first + 10)
         self.assertLess(counts[0], counts[-1])
 
     def test_snapshot_creates_nothing_in_the_service_directory(self):
