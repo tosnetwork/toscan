@@ -69,6 +69,20 @@ it("on a page that refreshes its records, clears once the index has caught up", 
   wrapper.unmount();
 });
 
+it("on a page that refreshes, keeps the notice when an answer carries no progress", async () => {
+  vi.useFakeTimers();
+  api.getContractIndexProgress
+    .mockResolvedValueOnce(index(59379, 184370))
+    .mockResolvedValue(null);
+  const wrapper = mount(ContractIndexNotice);
+  await flushPromises();
+  await vi.advanceTimersByTimeAsync(31_000);
+  await flushPromises();
+  expect(api.getContractIndexProgress.mock.calls.length).toBeGreaterThan(1);
+  expect(wrapper.find("[data-contract-index-lag]").exists()).toBe(true);
+  wrapper.unmount();
+});
+
 it("hides when the explorer switches to preview data, even with a live answer", async () => {
   api.getContractIndexProgress.mockResolvedValue(index(59379, 184370));
   const wrapper = mount(ContractIndexNotice, { props: { sticky: true } });

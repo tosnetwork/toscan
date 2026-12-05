@@ -20,6 +20,7 @@ export function unavailablePqSignatures(error: unknown): { signatures: []; signa
 }
 
 const CONTRACT_INDEX_STATUS_TIMEOUT_MS = 5_000;
+const CONTRACT_INDEX_WRITE_TIMEOUT_MS = 2_000;
 
 export const CONTRACT_KINDS = [
   "agent_account",
@@ -146,9 +147,11 @@ export class Projector {
       await this.syncStaking();
       // DNS history is applied only up to Query's own checkpoint.
       if (scanned !== null && dnsSynced) {
-        // Advisory: failing to record it must not fail the projection.
-        await this.db.setContractIndex({ ...scanned, indexed: Math.min(scanned.indexed, dnsHeight) })
+        // Advisory: failing, or taking long, to record it must not hold up
+        // or fail the projection.
+        const recorded = this.db.setContractIndex({ ...scanned, indexed: Math.min(scanned.indexed, dnsHeight) })
           .catch((error: unknown) => console.error("contract index progress not recorded", error));
+        await Promise.race([recorded, delay(CONTRACT_INDEX_WRITE_TIMEOUT_MS)]);
       }
       await this.syncValidators(headSeqno);
       await this.syncGovernance(headSeqno);

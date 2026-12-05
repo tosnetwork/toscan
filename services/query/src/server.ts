@@ -294,6 +294,10 @@ export function buildServer(
   // from a short-lived cache instead of scanning on every request.
   const totals = aggregateCache<number>(30_000);
   const statusCounts = aggregateCache<QueryResultRow[]>(15_000);
+  // One progress read in flight per process however often pages poll, so a
+  // stalled metadata query can never take more than one pooled connection;
+  // while it is stalled the status is served without progress (no notice).
+  const contractIndexRead = aggregateCache<Array<{ key: string; value: string }>>(2_000, { maxStaleMs: 2_000, cooldownMs: 2_000 });
   const analyticsSeries = aggregateCache<QueryResultRow[]>(60_000);
   const requestStarted = new WeakMap<object, bigint>();
   app.addHook("onRequest", async (request) => { requestStarted.set(request, process.hrtime.bigint()); });
@@ -344,8 +348,9 @@ export function buildServer(
       // every replica sees the current value, and none after a chain reset.
       // Advisory: if it fails or is slow, the status is served without it.
       Promise.race([
-        db.pool.query<{ key: string; value: string }>("SELECT key, value FROM projection_meta WHERE key IN ('contract_index', 'master_seqno')")
-          .then((result) => result.rows, () => [] as Array<{ key: string; value: string }>),
+        contractIndexRead("meta", async () => (await db.pool.query<{ key: string; value: string }>(
+          "SELECT key, value FROM projection_meta WHERE key IN ('contract_index', 'master_seqno')",
+        )).rows).catch(() => [] as Array<{ key: string; value: string }>),
         new Promise<Array<{ key: string; value: string }>>((resolve) => { setTimeout(() => resolve([]), CONTRACT_INDEX_READ_TIMEOUT_MS).unref(); }),
       ]),
     ]);

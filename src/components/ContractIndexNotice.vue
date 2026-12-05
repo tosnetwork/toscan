@@ -37,7 +37,8 @@ const { data } = useAsyncData(getContractIndexProgress, [], { refreshInterval: 3
 const behind = ref<Progress | null>(null);
 watch(data, (index) => {
   if (!props.sticky) {
-    behind.value = index && index.masterchain_lag > CONTRACT_INDEX_NOTICE_LAG ? index : null;
+    // No answer is not "caught up": only reported progress clears it.
+    if (index) behind.value = index.masterchain_lag > CONTRACT_INDEX_NOTICE_LAG ? index : null;
     return;
   }
   // Sticky: the page's lists were loaded while the index was behind and are
