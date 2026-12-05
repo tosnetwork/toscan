@@ -142,17 +142,23 @@ def _regular(path: Path) -> os.stat_result:
     return info
 
 
+def _too_large(name: str, size: int) -> BackupError:
+    return BackupError(
+        f"{name} is {size >> 20} MiB, above the {MAX_SNAPSHOT_BYTES >> 20} MiB in-memory snapshot limit; "
+        "raise MAX_SNAPSHOT_BYTES in backup.py together with the unit's MemoryMax"
+    )
+
+
 def _snapshot_sqlite(source: Path, target: Path) -> None:
     before = _regular(source)
+    # A cheap early refusal; the size that binds is checked below, inside the
+    # read transaction the copy uses.
     if before.st_size > MAX_SNAPSHOT_BYTES:
-        raise BackupError(
-            f"{source.name} is {before.st_size >> 20} MiB, above the {MAX_SNAPSHOT_BYTES >> 20} MiB in-memory snapshot limit; "
-            "raise MAX_SNAPSHOT_BYTES in backup.py together with the unit's MemoryMax"
-        )
+        raise _too_large(source.name, before.st_size)
     # Read-only: the backup never creates a journal in the service's directory.
     # A short lock wait: if the writer holds its lock this long, fail and let
     # the next run try, rather than queue behind it.
-    reader = sqlite3.connect(f"{source.resolve().as_uri()}?mode=ro", uri=True, timeout=10)
+    reader = sqlite3.connect(f"{source.resolve().as_uri()}?mode=ro", uri=True, timeout=10, isolation_level=None)
     try:
         memory = sqlite3.connect(":memory:")
     except BaseException:
@@ -162,7 +168,14 @@ def _snapshot_sqlite(source: Path, target: Path) -> None:
         # One step into memory: a consistent snapshot, and the source's read
         # lock covers only an in-memory copy, never a disk write or fsync, so
         # the service's writer waits a fraction of its 5 s busy timeout.
+        # Size and copy come from one read transaction, so the database cannot
+        # grow past the limit between the check and the copy.
+        reader.execute("BEGIN")
+        logical = reader.execute("PRAGMA page_count").fetchone()[0] * reader.execute("PRAGMA page_size").fetchone()[0]
+        if logical > MAX_SNAPSHOT_BYTES:
+            raise _too_large(source.name, logical)
         reader.backup(memory)
+        reader.execute("COMMIT")
         reader.close()
         after = _regular(source)
         if (before.st_dev, before.st_ino) != (after.st_dev, after.st_ino):

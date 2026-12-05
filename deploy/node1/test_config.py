@@ -444,6 +444,26 @@ class Backup(unittest.TestCase):
         with patch.object(backup, "MAX_SNAPSHOT_BYTES", size):
             backup.backup(self.dest, self.source, now=self.at(2), run=self.postgres())
 
+    def test_the_binding_size_check_uses_the_copy_s_own_read_transaction(self):
+        # The file looks small before opening (it grew afterwards), but the
+        # database the copy would read is over the limit: refuse.
+        size = (self.source / "tosctl-indexer.db").stat().st_size
+        small = os.stat_result((stat.S_IFREG | 0o600, 1, 1, 1, 0, 0, 1, 0, 0, 0))
+        original = backup._regular
+        calls = []
+
+        def regular(path):
+            calls.append(path)
+            return small if path.name == "tosctl-indexer.db" and len(calls) == 1 else original(path)
+
+        with (
+            patch.object(backup, "MAX_SNAPSHOT_BYTES", size - 1),
+            patch.object(backup, "_regular", side_effect=regular),
+            self.assertRaisesRegex(backup.BackupError, "above the .* in-memory snapshot limit"),
+        ):
+            backup._snapshot_sqlite(self.source / "tosctl-indexer.db", Path(self.directory.name) / "copy.db")
+        self.assertFalse((Path(self.directory.name) / "copy.db").exists())
+
     def test_housekeeping_failure_after_publication_keeps_the_new_set(self):
         with patch.object(backup, "prune", side_effect=PermissionError("read-only")):
             with self.assertRaisesRegex(backup.BackupError, "was written, but cleaning up older backups failed"):
