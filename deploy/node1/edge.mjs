@@ -5,8 +5,9 @@ import { isIP } from 'node:net';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { route } from './routes.mjs';
-// Twelve buffered upstream responses at once (at most 96 MiB of response
-// buffers under the unit's 256 MiB ceiling); 64 paused waiters cover parallel
+// Twelve buffered upstream responses at once. With every one an 8 MiB reply
+// held by a slow client the process peaked near 305 MiB (freed buffers wait
+// for a collection), inside the unit's 384 MiB ceiling. 64 paused waiters cover parallel
 // page reads from many visitors. Timers and close listeners are removed on
 // every grant, timeout or disconnected client.
 export const ACTIVE_READS = 12;
@@ -79,9 +80,15 @@ export function edgeHandler(env = process.env) {
       if (kind === 'rpc' && isIP(visitor)) headers['X-Real-IP'] = visitor;
       const upstream = await fetch(`${kind === 'rpc' ? 'http://127.0.0.1:8081' : 'http://127.0.0.1:18082'}${path}${url.search}`, { method: req.method, headers, body: req.method === 'POST' ? Buffer.concat(chunks) : undefined, redirect: 'error', signal: AbortSignal.timeout(15000) });
       // Bound buffered response memory under the service cgroup as well as concurrency.
-      const body = []; let length = 0;
-      for await (const part of upstream.body ?? []) { length += part.length; if (length > 8 * 1024 * 1024) throw new Error('oversize'); body.push(Buffer.from(part)); }
-      await respond(upstream.status, Buffer.concat(body));
+      // Chunks are viewed, not copied, and dropped once joined, so a reply
+      // holds one buffer of at most 8 MiB while it is written out.
+      let body = []; let length = 0;
+      for await (const part of upstream.body ?? []) {
+        length += part.length; if (length > 8 * 1024 * 1024) throw new Error('oversize');
+        body.push(Buffer.from(part.buffer, part.byteOffset, part.byteLength));
+      }
+      const payload = Buffer.concat(body, length); body = [];
+      await respond(upstream.status, payload);
     } catch (error) { await respond(error.code === 'ENOENT' ? 404 : 502, '{}'); }
     finally { release(); }
   };

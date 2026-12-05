@@ -1,5 +1,5 @@
 // Shared boundary for the private origin and the public Worker. No write routes.
-export const reads = new Set('getMasterchainInfo getConsensusBlock getConfigParam lookupBlock getBlockHeader getBlockTransactions getBlockTransactionsExt getMasterchainBlockSignatures getProofQuery getTransactions getAddressInformation getAccountCapability getAccountAgents getAccountEvents getAccountTokens getAccountNfts getTokenData'.split(' '));
+export const reads = new Set('getMasterchainInfo shards getConsensusBlock getConfigParam lookupBlock getBlockHeader getBlockTransactions getBlockTransactionsExt getMasterchainBlockSignatures getProofQuery getTransactions getAddressInformation getAccountCapability getAccountAgents getAccountEvents getAccountTokens getAccountNfts getTokenData'.split(' '));
 export function route(path, method) {
   if (path === '/data/validators-uptime.v1.json') return method === 'GET' ? 'tally' : 'method';
   if (path === '/healthz') return method === 'GET' ? 'health' : 'method';

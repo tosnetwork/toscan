@@ -1,5 +1,7 @@
+// Each case mounts its own small host component.
+/* eslint-disable vue/one-component-per-file */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { defineComponent, h, nextTick } from "vue";
+import { defineComponent, h, nextTick, ref } from "vue";
 import { mount } from "@vue/test-utils";
 import { useAsyncData } from "./useAsyncData";
 import { ExplorerFailure } from "@/api/failure";
@@ -83,5 +85,28 @@ describe("useAsyncData retry policy", () => {
     await vi.advanceTimersByTimeAsync(3_999);
     expect(outage).toHaveBeenCalledTimes(2);
     backing.wrapper.unmount();
+  });
+
+  it("never starts a poll while the previous request is still unsettled", async () => {
+    let calls = 0;
+    const loader = vi.fn(() => { calls += 1; return calls === 1 ? Promise.resolve("first") : new Promise<string>(() => undefined); });
+    const { wrapper } = mountLoader(loader, 1_000);
+    await settle();
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(loader).toHaveBeenCalledTimes(2);
+    wrapper.unmount();
+  });
+
+  it("clears the previous record's data when the watched source changes", async () => {
+    const id = ref("a");
+    let state!: ReturnType<typeof useAsyncData<string>>;
+    const loader = vi.fn(() => id.value === "a" ? Promise.resolve("holders of a") : new Promise<string>(() => undefined));
+    const wrapper = mount(defineComponent({ setup() { state = useAsyncData(loader, [id]); return () => h("div"); } }));
+    await settle();
+    expect(state.data.value).toBe("holders of a");
+    id.value = "b";
+    await settle();
+    expect(state.data.value).toBeNull();
+    wrapper.unmount();
   });
 });

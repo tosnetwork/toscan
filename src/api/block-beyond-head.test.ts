@@ -25,12 +25,15 @@ function node(masterchainHead: number | null, basechainHead: number | null = nul
       if (masterchainHead === null) throw new Error("node unavailable");
       return { last: { workchain: -1, shard, seqno: masterchainHead, root_hash: "r", file_hash: "f" } };
     }
+    if (method === "shards") {
+      expect(params.seqno).toBe(masterchainHead);
+      if (basechainHead === null) throw new Error("shards unavailable");
+      return { shards: [{ workchain: 0, shard, seqno: basechainHead - 3 }, { workchain: 0, shard: "1", seqno: basechainHead }] };
+    }
     throw new Error(`unexpected ${method}`);
   });
-  get.mockImplementation(async (path: string) => {
-    if (path !== "/explorer/status" || basechainHead === null) throw new Error("status unavailable");
-    return { result: { checkpoints: [{ shard: `0:${shard}`, seqno: basechainHead }] } };
-  });
+  // The index may trail far behind; it must never stand in for the head.
+  get.mockResolvedValue({ result: { checkpoints: [{ shard: `0:${shard}`, seqno: 1 }] } });
 }
 
 describe("block lookups", () => {
@@ -49,6 +52,7 @@ describe("block lookups", () => {
 
   it("keeps a lookup failure near or below the head an outage, so it is retried", async () => {
     node(114270, 50000);
+    expect((await failure(getBlock(0, shard, 50050))).kind).toBe("unavailable");
     expect(await failure(getBlock(-1, shard, 114300))).toMatchObject({ kind: "unavailable", message: expect.stringMatching(/^Block #114,300 is not available yet/) });
     expect(await failure(getBlock(-1, shard, 100))).toMatchObject({ kind: "unavailable", message: expect.stringMatching(/could not be read from the node right now/) });
     expect(await failure(getBlock(0, shard, 40000))).toMatchObject({ kind: "unavailable" });
@@ -128,6 +132,33 @@ describe("transaction lookups", () => {
     expect(below.shown).not.toMatch(/\[Error/);
     node(unresolved, null);
     expect((await failure(getTransaction(account, "9223372036854775807", hash))).kind).toBe("unavailable");
+  });
+
+  it("settles a same-time different-hash request from the account state, in any hash spelling", async () => {
+    const unresolved = nodeError("cannot compute block with specified transaction: cannot find block (-1,8187e8bb14cd5417) lt=107711000001: ltdb: block not found");
+    call.mockImplementation(async (method: string) => {
+      if (method === "getTransactions") throw unresolved;
+      if (method === "getAddressInformation") return { last_transaction_id: { lt: "107711000001", hash } };
+      throw new Error(`unexpected ${method}`);
+    });
+    const other = "ab".repeat(32);
+    expect((await failure(getTransaction(account, "107711000001", other))).kind).toBe("not_found");
+    const sameInHex = Array.from(atob(hash), (c) => c.charCodeAt(0).toString(16).padStart(2, "0")).join("");
+    expect((await failure(getTransaction(account, "107711000001", sameInHex))).kind).toBe("unavailable");
+  });
+
+  it("does not call a transaction missing for an account with no transactions left, or once it is indexed", async () => {
+    const unresolved = nodeError("cannot compute block with specified transaction: cannot find block (-1,8187e8bb14cd5417) lt=5: ltdb: block not found");
+    node(unresolved, "0");
+    expect((await failure(getTransaction(account, "5", hash))).kind).toBe("unavailable");
+    node(nodeError("transaction hash mismatch"), "1");
+    get.mockResolvedValue({ ok: true, result: { account, lt: "5", hash, workchain: -1, shard: "-9223372036854775808", seqno: 1 } });
+    call.mockImplementation(async (method: string) => {
+      if (method === "getTransactions") throw nodeError("transaction hash mismatch");
+      if (method === "getBlockHeader") return { gen_utime: 1 };
+      throw new Error(`unexpected ${method}`);
+    });
+    expect((await failure(getTransaction(account, "5", hash))).kind).toBe("unavailable");
   });
 
   it("normalizes a padded logical time and a hash with surrounding spaces", async () => {

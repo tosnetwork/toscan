@@ -166,7 +166,8 @@ describe("boundary and extreme inputs", () => {
     const block = { workchain: -1, shard: "-9223372036854775808", seqno: 1, root_hash: "r", file_hash: "f", gen_utime: 1, tx_count: 0, observed_mc_seqno: 1, indexed_at: 1 };
     const { db, queries } = recording((sql) => sql.startsWith("SELECT count(*)::int total") ? [{ total: 3 }] : sql.includes("FROM explorer_blocks b") ? Array(5).fill(block) : []);
     const app = buildServer(db, new Metrics());
-    for (let index = 0; index < 5; index += 1) expect((await app.inject("/explorer/blocks?limit=5")).json().total).toBe(6);
+    for (let index = 0; index < 5; index += 1) expect((await app.inject("/explorer/blocks?limit=5")).json().total).toBe(5);
+    expect((await app.inject("/explorer/blocks?limit=5&offset=20")).json().total).toBe(25);
     expect(queries.filter((sql) => sql === "SELECT count(*)::int total FROM explorer_blocks")).toHaveLength(1);
     await app.close();
   });
@@ -183,6 +184,33 @@ describe("boundary and extreme inputs", () => {
       expect(response.json().result).toMatchObject({ validator_id: "identity", currently_selected: true, selected_sets: 2 });
     }
     expect((await app.inject(`/explorer/validators/${"cd".repeat(32)}`)).statusCode).toBe(404);
+    await app.close();
+  });
+
+  it("keeps one history across a node upgrade that added the derived validator ID", async () => {
+    const old = { public_key: "PUBKEYPUBKEYPUBKEYPUBKEYPUBKEYPUBKEYPUBKEY=", adnl_address: "ADNLADNLADNLADNLADNLADNLADNLADNLADNLADNLAD=", weight: "1" };
+    const upgraded = { ...old, validator_id: "derivedidentity" };
+    const snapshot = (seqno: number, member: Record<string, unknown>) => ({ observed_mc_seqno: seqno, observed_at: String(seqno), data: { observed_mc_seqno: seqno, observed_at: seqno, validator_set: { total_weight: "1", validators: [member] } } });
+    const { db } = recording((sql) => sql.includes("FROM explorer_validator_sets") ? [snapshot(20, upgraded), snapshot(10, old)] : []);
+    const app = buildServer(db, new Metrics());
+    for (const key of ["derivedidentity", old.public_key, old.adnl_address]) {
+      const response = await app.inject(`/explorer/validators/${encodeURIComponent(key)}`);
+      expect(response.statusCode, key).toBe(200);
+      expect(response.json().result.selected_sets, key).toBe(2);
+    }
+    await app.close();
+  });
+
+  it("prefers an exact identity over another validator's alias", async () => {
+    const snapshot = { observed_mc_seqno: 1, observed_at: "1", data: { observed_mc_seqno: 1, observed_at: 1, validator_set: { total_weight: "2", validators: [
+      { validator_id: "firstvalidator", adnl_address: "ADNLADNLADNLADNLADNLADNLADNLADNLADNLADNLAD=", weight: "1" },
+      { validator_id: "secondvalidator", adnl_address: "firstvalidator", weight: "1" },
+    ] } } };
+    const { db } = recording((sql) => sql.includes("FROM explorer_validator_sets") ? [snapshot] : []);
+    const app = buildServer(db, new Metrics());
+    const response = await app.inject("/explorer/validators/firstvalidator");
+    expect(response.statusCode).toBe(200);
+    expect(response.json().result.validator_id).toBe("firstvalidator");
     await app.close();
   });
 
@@ -249,8 +277,16 @@ describe("aggregate cache", () => {
     expect(await cache("k", failing)).toBe(1);
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(failures).toBe(2);
+    // Past the maximum age with a failure still cooling down: repeat it
+    // without a new scan.
     clock = 12_000;
     await expect(cache("k", failing)).rejects.toThrow("database down");
+    expect(failures).toBe(2);
+    clock = 13_001;
+    await expect(cache("k", failing)).rejects.toThrow("database down");
+    await expect(cache("k", failing)).rejects.toThrow("database down");
+    expect(failures).toBe(3);
+    clock = 18_002;
     expect(await cache("k", async () => 3)).toBe(3);
     await expect(cache("other", failing)).rejects.toThrow("database down");
   });

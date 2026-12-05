@@ -7,7 +7,7 @@ import { composite, percent, weightedGroups } from "../../services/query/src/val
 import { formatTos } from "@/utils/format";
 import TrendChart from "./TrendChart.vue";
 const props=defineProps<{tally:UptimeData|null;now?:number}>();
-const {data,error,refresh}=useAsyncData(()=>fetchValidatorStatistics(props.tally),[toRef(props,"tally")],{refreshInterval:30000,retry:false});
+const {data,error,refresh}=useAsyncData(()=>fetchValidatorStatistics(props.tally),[toRef(props,"tally")],{refreshInterval:30000,retry:false,keepOnChange:true});
 // A response accepted before the tally arrived must be checked again before
 // either chain figures or coordinator-derived scores can use the cached value.
 const checked=computed(()=>{

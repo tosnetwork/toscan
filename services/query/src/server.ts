@@ -25,9 +25,10 @@ function page(query: Record<string, unknown>, cursorCapable = false): { offset: 
   return { offset: Math.min(offset, cursorCapable ? MAX_OFFSET : MAX_LEGACY_OFFSET), limit };
 }
 
-// A cached total can trail the table; never report fewer rows than this page proves.
-function atLeast(total: number, offset: number, rows: number, more: boolean): number {
-  return Math.max(total, offset + rows + (more ? 1 : 0));
+// A cached total can trail the table. A non-empty offset page proves the table
+// holds at least offset + rows; a cursor page proves nothing about position.
+function atLeast(total: number, offset: number | null, rows: number): number {
+  return offset === null || rows === 0 ? total : Math.max(total, offset + rows);
 }
 
 /**
@@ -44,7 +45,7 @@ export function aggregateCache<T>(
 ) {
   const entries = new Map<string, { at: number; value: T }>();
   const running = new Map<string, Promise<T>>();
-  const failedAt = new Map<string, number>();
+  const failedAt = new Map<string, { at: number; error: unknown }>();
   const refresh = (key: string, load: () => Promise<T>): Promise<T> => {
     let pending = running.get(key);
     if (!pending) {
@@ -53,7 +54,7 @@ export function aggregateCache<T>(
         failedAt.delete(key);
         return value;
       }, (error: unknown) => {
-        failedAt.set(key, now());
+        failedAt.set(key, { at: now(), error });
         throw error;
       }).finally(() => running.delete(key));
       // One handler per refresh, so a background refresh never goes unhandled.
@@ -65,8 +66,14 @@ export function aggregateCache<T>(
   return async (key: string, load: () => Promise<T>): Promise<T> => {
     const entry = entries.get(key);
     const age = entry ? now() - entry.at : Number.POSITIVE_INFINITY;
-    if (!entry || age >= maxStaleMs) return refresh(key, load);
-    const cooling = now() - (failedAt.get(key) ?? Number.NEGATIVE_INFINITY) < cooldownMs;
+    const failure = failedAt.get(key);
+    const cooling = failure !== undefined && now() - failure.at < cooldownMs;
+    if (!entry || age >= maxStaleMs) {
+      // Nothing servable: share the running refresh, or repeat the recent
+      // failure without asking the database again.
+      if (cooling && !running.has(key)) throw failure.error;
+      return refresh(key, load);
+    }
     if (age >= freshMs && !cooling) void refresh(key, load);
     return entry.value;
   };
@@ -136,11 +143,6 @@ function matchesValidator(member: Record<string, unknown>, identity: string): bo
 // it; resolve it to the stable identity before reading any history.
 function matchesValidatorAlias(member: Record<string, unknown>, alias: string): boolean {
   return matchesValidator(member, alias) || member.key_id === alias || member.adnl_address === alias;
-}
-
-function stableValidatorIdentity(member: Record<string, unknown>): string | null {
-  const identity = member.validator_id ?? member.public_key;
-  return typeof identity === "string" && identity ? identity : null;
 }
 
 function canonicalValidatorPublicKey(value: string): string {
@@ -371,7 +373,7 @@ export function buildServer(
     ]);
     const last = rows.rows.at(-1);
     return {
-      ok: true, total: atLeast(total, cursor ? 0 : offset, rows.rows.length, rows.rows.length === limit), offset: cursor ? 0 : offset, limit,
+      ok: true, total: atLeast(total, cursor ? null : offset, rows.rows.length), offset: cursor ? 0 : offset, limit,
       next_cursor: rows.rows.length === limit && last ? encodeCursor("blocks", {
         observed: last.observed_mc_seqno, workchain: last.workchain, shard: String(last.shard), seqno: last.seqno,
       }) : null,
@@ -417,7 +419,7 @@ export function buildServer(
     ]);
     const last = rows.rows.at(-1);
     return {
-      ok: true, total: atLeast(total, cursor ? 0 : offset, rows.rows.length, rows.rows.length === limit), offset: cursor ? 0 : offset, limit,
+      ok: true, total: atLeast(total, cursor ? null : offset, rows.rows.length), offset: cursor ? 0 : offset, limit,
       next_cursor: rows.rows.length === limit && last ? encodeCursor("transactions", {
         indexed: String(last.indexed_at), lt: String(last.lt), hash: last.hash,
       }) : null,
@@ -675,18 +677,34 @@ export function buildServer(
       ),
       db.pool.query("SELECT data FROM explorer_staking_overview WHERE singleton=true"),
     ]);
-    const identities = new Set<string>();
-    for (const row of sets.rows) {
-      const snapshot = row.data as { validator_set?: { validators?: Array<Record<string, unknown>> } | null; next_validator_set?: { validators?: Array<Record<string, unknown>> } | null };
-      for (const member of [...snapshot.validator_set?.validators ?? [], ...snapshot.next_validator_set?.validators ?? []]) {
-        const identity = matchesValidatorAlias(member, alias) ? stableValidatorIdentity(member) : null;
-        if (identity) identities.add(identity);
-      }
+    // Resolve what was asked for to one validator. An exact validator ID or
+    // public key wins over a key ID or ADNL address. The validator then
+    // includes every entry linked to it through an unchanged validator ID
+    // (across key rotation) or an unchanged public key (across a node upgrade
+    // that added the derived ID). Two such entries in one set are two
+    // validators, so the request is ambiguous.
+    type Member = Record<string, unknown>;
+    const lists: Member[][] = sets.rows.flatMap((row) => {
+      const snapshot = row.data as { validator_set?: { validators?: Member[] } | null; next_validator_set?: { validators?: Member[] } | null };
+      return [snapshot.validator_set?.validators ?? [], snapshot.next_validator_set?.validators ?? []];
+    });
+    const everyone = lists.flat();
+    let seeds = everyone.filter((member) => matchesValidator(member, alias));
+    if (!seeds.length) seeds = everyone.filter((member) => matchesValidatorAlias(member, alias));
+    const ids = new Set<unknown>(), keys = new Set<unknown>();
+    const link = (member: Member) => {
+      if (typeof member.validator_id === "string" && member.validator_id) ids.add(member.validator_id);
+      if (typeof member.public_key === "string" && member.public_key) keys.add(member.public_key);
+    };
+    seeds.forEach(link);
+    const belongs = (member: Member) => ids.has(member.validator_id) || keys.has(member.public_key);
+    for (let size = -1; size !== ids.size + keys.size;) {
+      size = ids.size + keys.size;
+      everyone.filter(belongs).forEach(link);
     }
-    if (identities.size > 1) {
+    if (lists.some((list) => list.filter(belongs).length > 1)) {
       return reply.code(409).send({ ok: false, error: { message: "this key names more than one validator in the retained history; open the validator by its identity" } });
     }
-    const publicKey = identities.values().next().value ?? alias;
     const history: Array<Record<string, unknown> & { observed_mc_seqno: number; observed_at: number }> = sets.rows.flatMap((row) => {
       const snapshot = row.data as {
         observed_mc_seqno: number;
@@ -694,8 +712,8 @@ export function buildServer(
         validator_set?: { total_weight?: string; validators?: Array<Record<string, unknown>> } | null;
         next_validator_set?: { total_weight?: string; validators?: Array<Record<string, unknown>> } | null;
       };
-      const currentMember = snapshot.validator_set?.validators?.find((candidate) => matchesValidator(candidate, publicKey));
-      const nextMember = snapshot.next_validator_set?.validators?.find((candidate) => matchesValidator(candidate, publicKey));
+      const currentMember = snapshot.validator_set?.validators?.find(belongs);
+      const nextMember = snapshot.next_validator_set?.validators?.find(belongs);
       const member = currentMember ?? nextMember;
       return member ? [{
         observed_mc_seqno: snapshot.observed_mc_seqno ?? row.observed_mc_seqno,
@@ -717,8 +735,8 @@ export function buildServer(
       signatures_available?: boolean;
       signature_unavailable_reason?: string;
     } | undefined;
-    const currentlySelected = Boolean(latest?.validator_set?.validators?.some((candidate) => matchesValidator(candidate, publicKey)));
-    const selectedForNextSet = Boolean(latest?.next_validator_set?.validators?.some((candidate) => matchesValidator(candidate, publicKey)));
+    const currentlySelected = Boolean(latest?.validator_set?.validators?.some(belongs));
+    const selectedForNextSet = Boolean(latest?.next_validator_set?.validators?.some(belongs));
     return { ok: true, result: {
       identity: history[0]?.validator_id ?? history[0]?.public_key,
       validator_id: history[0]?.validator_id ?? null,

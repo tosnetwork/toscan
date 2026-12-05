@@ -9,6 +9,9 @@ interface AsyncDataOptions {
   refreshInterval?: number;
   retry?: boolean;
   resetOnLoad?: boolean;
+  // Keep showing the current data while a watched source changes. Only for a
+  // source that re-checks the same record rather than naming another one.
+  keepOnChange?: boolean;
 }
 
 export function useAsyncData<T>(
@@ -26,6 +29,9 @@ export function useAsyncData<T>(
   let retryDue = false;
   let failures = 0;
   let lastFailure: FailureKind | null = null;
+  // True while the latest request is unsettled, so a poll never replaces one
+  // that is still waiting for its own timeout.
+  let pending = false;
 
   function clearRetry() {
     if (retryTimer) clearTimeout(retryTimer);
@@ -36,6 +42,7 @@ export function useAsyncData<T>(
   async function load(silent = false) {
     clearRetry();
     const current = ++request;
+    pending = true;
     if (!silent || data.value === null) loading.value = true;
     error.value = null;
     if (options.resetOnLoad) data.value = null;
@@ -68,7 +75,10 @@ export function useAsyncData<T>(
         }
       }
     } finally {
-      if (current === request) loading.value = false;
+      if (current === request) {
+        loading.value = false;
+        pending = false;
+      }
     }
   }
 
@@ -78,7 +88,7 @@ export function useAsyncData<T>(
   }
 
   function poll() {
-    if (document.visibilityState !== "visible" || loading.value) return;
+    if (document.visibilityState !== "visible" || loading.value || pending) return;
     // A final answer stays final, and an outage keeps its backoff.
     if (lastFailure === "invalid" || lastFailure === "not_found" || retryTimer || retryDue) return;
     void load(true);
@@ -105,6 +115,7 @@ export function useAsyncData<T>(
     document.removeEventListener("visibilitychange", onVisibility);
     request += 1;
   });
-  if (watchSources.length) watch(watchSources, () => void refresh());
+  // Another record: never leave the previous one's data on screen.
+  if (watchSources.length) watch(watchSources, () => { if (!options.keepOnChange) data.value = null; void refresh(); });
   return { data, loading, error, refresh };
 }

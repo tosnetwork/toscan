@@ -268,18 +268,27 @@ function mapBlock(id: BlockId, header: BlockHeader, transactions: BlockTransacti
   };
 }
 
-// The newest block a chain is known to have: the node's own masterchain head,
-// or the indexed checkpoint for a basechain shard. Null when unknown.
-async function knownHead(workchain: number, shard: string): Promise<number | null> {
-  if (workchain === -1) return rpc.call<MasterchainInfo>("getMasterchainInfo").then((info) => info.last.seqno, () => null);
-  return serviceApi.get<{ result: ExplorerIndexStatus }>("/explorer/status")
-    .then((status) => status.result.checkpoints.find((checkpoint) => checkpoint.shard === `${workchain}:${shard}`)?.seqno ?? null, () => null);
+// The newest block the node has for a chain: its masterchain head, or the
+// highest basechain shard top that head references (the index can trail the
+// node, so it is never used as the head). Null when the node cannot say.
+async function knownHead(workchain: number): Promise<number | null> {
+  try {
+    const info = await rpc.call<MasterchainInfo>("getMasterchainInfo");
+    if (workchain === -1) return info.last.seqno;
+    const tops = await rpc.call<{ shards?: Array<{ workchain: number; seqno: number }> }>("shards", { seqno: info.last.seqno });
+    const seqnos = (tops.shards ?? []).filter((top) => top.workchain === workchain).map((top) => top.seqno);
+    return seqnos.length ? Math.max(...seqnos) : null;
+  } catch {
+    return null;
+  }
 }
 
 // A failed lookup is not proof that a block does not exist: the node gives the
 // same answer for a block it has not applied yet or cannot read right now. Call
 // a block missing only when it is the zero state or lies well beyond the known
-// head; anything else stays an outage and is retried.
+// head; anything else stays an outage and is retried, with a growing delay.
+// (After a shard merge a seqno below the head may never have existed on one
+// side; such a page keeps retrying slowly rather than guessing.)
 const HEAD_MARGIN = 100;
 async function lookupLiveBlock(workchain: number, shard: string, seqno: number): Promise<BlockId> {
   try {
@@ -289,7 +298,7 @@ async function lookupLiveBlock(workchain: number, shard: string, seqno: number):
     const chain = workchain === -1 ? "masterchain" : "basechain";
     const number = seqno.toLocaleString("en-US");
     if (seqno === 0) throw new ExplorerFailure(`Block #0 is the ${chain} zero state. It is not a produced block, so it has no block page.`, "not_found");
-    const head = await knownHead(workchain, shard);
+    const head = await knownHead(workchain);
     if (head !== null && seqno > head + HEAD_MARGIN) {
       throw new ExplorerFailure(`Block #${number} has not been produced yet. The latest ${chain} block is #${head.toLocaleString("en-US")}.`, "not_found");
     }
@@ -301,17 +310,36 @@ async function lookupLiveBlock(workchain: number, shard: string, seqno: number):
 }
 
 // Final answers from the node about a transaction: another transaction holds
-// that logical time, or the account has none there. Anything else is retried
-// unless the logical time lies beyond the account's latest transaction.
+// that logical time, or the account has none there. When the node cannot
+// resolve the block, the account's latest transaction still settles two cases:
+// a logical time beyond it, or that same logical time with another hash. An
+// account with no transactions left (deleted, or never active) settles
+// nothing, and neither does anything once the index has the transaction.
 const TRANSACTION_ABSENT = /\b(transaction hash mismatch|cannot locate transaction in block with specified logical time)\b/;
-async function transactionLookupFailure(error: unknown, account: string, lt: string): Promise<never> {
+async function transactionLookupFailure(error: unknown, account: string, lt: string, hash: string, indexed: boolean): Promise<never> {
+  if (indexed) throw error;
   if (error instanceof RpcError && TRANSACTION_ABSENT.test(error.message)) throw new ExplorerFailure(TRANSACTION_NOT_FOUND, "not_found");
   if (error instanceof RpcError && /cannot compute block with specified transaction/.test(error.message)) {
     const latest = await rpc.call<AccountInfo>("getAddressInformation", { address: account })
-      .then((info) => info.last_transaction_id?.lt ?? null, () => null);
-    if (latest !== null && /^\d+$/.test(latest) && BigInt(lt) > BigInt(latest)) throw new ExplorerFailure(TRANSACTION_NOT_FOUND, "not_found");
+      .then((info) => info.last_transaction_id ?? null, () => null);
+    const latestLt = latest && /^\d+$/.test(latest.lt) ? BigInt(latest.lt) : 0n;
+    if (latestLt > 0n) {
+      if (BigInt(lt) > latestLt) throw new ExplorerFailure(TRANSACTION_NOT_FOUND, "not_found");
+      if (BigInt(lt) === latestLt && latest?.hash && hashBytes(latest.hash) !== hashBytes(hash)) throw new ExplorerFailure(TRANSACTION_NOT_FOUND, "not_found");
+    }
   }
   throw error;
+}
+
+// Hex form of a hash given as hex or base64, for comparing spellings.
+function hashBytes(value: string): string {
+  if (/^[0-9a-fA-F]{64}$/.test(value)) return value.toLowerCase();
+  try {
+    const text = atob(value.replace(/-/g, "+").replace(/_/g, "/").padEnd(44, "="));
+    return Array.from(text, (char) => char.charCodeAt(0).toString(16).padStart(2, "0")).join("");
+  } catch {
+    return value;
+  }
 }
 
 async function getLiveBlock(workchain: number, shard: string, seqno: number): Promise<BlockDetail> {
@@ -558,7 +586,7 @@ export async function getTransaction(account: string, lt: string, hash: string):
         limit: 1,
         lt,
         hash,
-      }).catch((error: unknown) => transactionLookupFailure(error, account, lt)),
+      }).catch((error: unknown) => transactionLookupFailure(error, account, lt, hash, indexed?.lt === lt)),
       indexed
         ? optional(rpc.call<BlockHeader>("getBlockHeader", {
           workchain: indexed.workchain,

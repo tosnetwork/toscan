@@ -113,8 +113,10 @@ a loopback peer. Query and the source service send no such header and keep the
 every visitor shares the gateway's budget: a few busy visitors then see `Rate
 limit exceeded (per-IP)` and slow the indexer.
 
-The edge runs at most twelve upstream reads at once, with 64 waiting. Its unit
-allows 256 MiB, which covers twelve 8 MiB response buffers.
+The edge runs at most twelve upstream reads at once, with 64 waiting. With all
+twelve holding the largest allowed reply (8 MiB) for a slow client it peaked
+near 305 MiB, so its unit has `MemoryHigh=320M` and `MemoryMax=384M`. Typical
+replies are a few kilobytes and it runs near 40 MiB.
 
 Once `readyz` is 200, switch to the steady-state values and restart
 `toscan-query`. They still index faster than the chain produces, and leave
