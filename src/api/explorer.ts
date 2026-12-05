@@ -1121,6 +1121,7 @@ export async function getDnsDomain(name: string): Promise<DnsDomainDetail> {
 }
 
 export async function getAssetHoldersPage(address: string, offset = 0, limit = 50): Promise<Page<ExplorerAssetHolder>> {
+  address = requireAddress(address);
   return withPreview(
     async () => page(await serviceApi.get<ListResponse<ExplorerAssetHolder>>(
       `/explorer/assets/${encodeURIComponent(address)}/holders`, { offset, limit },
@@ -1136,6 +1137,7 @@ export async function getAssetHoldersPage(address: string, offset = 0, limit = 5
 }
 
 export async function getCollectionItemsPage(address: string, offset = 0, limit = 50): Promise<Page<ExplorerAsset>> {
+  address = requireAddress(address);
   return withPreview(
     async () => page(await serviceApi.get<ListResponse<ExplorerAsset>>(
       `/explorer/assets/${encodeURIComponent(address)}/items`, { offset, limit },
@@ -1150,6 +1152,7 @@ export async function getAssetActivityPage(
   assetAddress?: string,
   kind?: "token" | "nft_item",
 ): Promise<Page<ExplorerAssetPositionEvent>> {
+  if (assetAddress !== undefined) assetAddress = requireAddress(assetAddress);
   return withPreview(
     async () => page(await serviceApi.get<ListResponse<ExplorerAssetPositionEvent>>("/explorer/assets/activity", {
       offset, limit, asset: assetAddress, kind,
@@ -1173,6 +1176,7 @@ export async function getGovernanceHistory(offset = 0, limit = 50): Promise<Page
 }
 
 export async function getIndexedAsset(address: string): Promise<ExplorerAssetDetail | null> {
+  address = requireAddress(address);
   return withPreview(
     () => optional(serviceApi.get<{ ok: boolean; result: ExplorerAssetDetail }>(
       `/explorer/assets/${encodeURIComponent(address)}`,

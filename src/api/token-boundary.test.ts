@@ -1,7 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const { call } = vi.hoisted(() => ({ call: vi.fn() }));
 vi.mock("./jsonRpc", async (original) => ({ ...await original<typeof import("./jsonRpc")>(), JsonRpcClient: class { call = call; } }));
-import { getAccount, getToken } from "./explorer";
+import { getAccount, getAssetActivityPage, getAssetHoldersPage, getCollectionItemsPage, getIndexedAsset, getToken } from "./explorer";
+import { ExplorerFailure } from "./failure";
+import { HttpClient } from "./http";
 import { runtime } from "@/stores/runtime";
 
 describe("browser node token boundary", () => {
@@ -30,5 +32,20 @@ describe("browser node token boundary", () => {
     await expect(getAccount("0:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")).rejects.toThrow("tokens is required");
     result = new Error("Token index unavailable");
     await expect(getAccount("0:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")).resolves.toMatchObject({ tokens: [] });
+  });
+
+  it("refuses an invalid asset address before asking the index", async () => {
+    // The index client binds fetch when the module loads, so watch the client.
+    const get = vi.spyOn(HttpClient.prototype, "get");
+    for (const load of [
+      () => getIndexedAsset("<script>alert(1)</script>"),
+      () => getAssetHoldersPage("<script>alert(1)</script>"),
+      () => getCollectionItemsPage("garbage"),
+      () => getAssetActivityPage(0, 25, "' OR 1=1--"),
+    ]) {
+      await expect(load()).rejects.toSatisfy((error) => error instanceof ExplorerFailure && error.kind === "invalid");
+    }
+    expect(get).not.toHaveBeenCalled();
+    get.mockRestore();
   });
 });

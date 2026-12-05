@@ -19,7 +19,7 @@ const RAW_ERROR = /\[Error :|lookupBlock:|getTransactions:|ltdb|failed \(\d{3}\)
 // An address with no state is none of the indexed contract kinds on any network.
 const NOBODY = `0:${"12".repeat(32)}`;
 
-interface Samples { tx: { account: string; lt: string; hash: string }; message: string | null; block: number; validator: { validator_id?: string; key_id?: string; adnl_address?: string } | null }
+interface Samples { tx: { account: string; lt: string; hash: string }; slashed: { account: string; lt: string; hash: string } | null; message: string | null; block: number; validator: { validator_id?: string; key_id?: string; adnl_address?: string } | null }
 
 async function samples(page: Page): Promise<Samples> {
   const api = (path: string) => page.request.get(`/tos-service-api/explorer/${path}`).then((response) => response.json());
@@ -33,6 +33,8 @@ async function samples(page: Page): Promise<Samples> {
   const validators = await api("validators").catch(() => null) as { result?: { validator_set?: { validators?: Samples["validator"][] } } } | null;
   return {
     tx,
+    // Base64 hashes often contain '/', which must survive a direct visit.
+    slashed: transactions.find((item) => item.hash.includes("/")) ?? null,
     message: transactions.find((item) => item.in_msg_hash)?.in_msg_hash ?? null,
     block,
     validator: validators?.result?.validator_set?.validators?.[0] ?? null,
@@ -48,12 +50,22 @@ async function visit(page: Page, path: string, expected: Outcome): Promise<void>
   await page.goto(path);
   const main = page.locator("main");
   await expect(main).not.toContainText("Loading verified network data", { timeout: 25_000 });
-  // Settled means something is on screen: the page heading or a failure notice.
+  // Headings render before data, so a heading alone does not mean settled.
+  // Wait for the reads to finish (pages poll at 10 s or more, so a quiet
+  // half-second is reached), then for the notice a final answer must show.
+  await page.waitForLoadState("networkidle", { timeout: 20_000 }).catch(() => undefined);
+  if (expected === "invalid" || expected === "not_found") {
+    await page.locator("main [data-failure]").first().waitFor({ timeout: 15_000 }).catch(() => undefined);
+  }
   await expect(page.locator("main h1, main [data-failure]").first()).toBeVisible({ timeout: 10_000 });
   const failure = await page.locator("[data-failure]").first().getAttribute("data-failure", { timeout: 1_000 }).catch(() => null);
   const text = await main.innerText();
   expect(text, `${path} shows raw error text`).not.toMatch(RAW_ERROR);
   expect(errors, `${path} raised script errors`).toEqual([]);
+  // A record route must reach its page: the explorer's own "Page not found"
+  // is never an answer for a record or for invalid input to one.
+  const fellThrough = await page.locator("main [data-not-found]").count();
+  expect(fellThrough, `${path} ${path === "/no/such/page" ? "did not reach" : "fell through to"} the not-found page`).toBe(path === "/no/such/page" ? 1 : 0);
   if (expected === "content") expect(failure, `${path} failed to load: ${text.slice(0, 300)}`).toBeNull();
   else if (expected === "content-or-not_found") expect([null, "not_found"]).toContain(failure);
   else expect(failure, `${path}: ${text.slice(0, 300)}`).toBe(expected);
@@ -93,6 +105,10 @@ test.describe("detail pages", () => {
   test("normal records", async ({ page }) => {
     await visit(page, `/block/-1/${e(SHARD)}/${sample.block}`, "content");
     await visit(page, `/tx/${e(sample.tx.account)}/${sample.tx.lt}/${e(sample.tx.hash)}`, "content");
+    if (sample.slashed) {
+      await visit(page, `/tx/${e(sample.slashed.account)}/${sample.slashed.lt}/${e(sample.slashed.hash)}`, "content");
+      await expect(page.locator("main")).toContainText(sample.slashed.hash);
+    }
     await visit(page, `/address/${e(sample.tx.account)}`, "content");
     if (sample.message) await visit(page, `/message/${e(sample.message)}`, "content");
     for (const key of [sample.validator?.validator_id, sample.validator?.key_id, sample.validator?.adnl_address]) {
@@ -104,7 +120,7 @@ test.describe("detail pages", () => {
     ["block 0", () => `/block/-1/${e(SHARD)}/0`, "not_found"],
     ["block beyond head", () => `/block/-1/${e(SHARD)}/2147483647`, "not_found"],
     ["basechain block beyond head", () => `/block/0/${e(SHARD)}/2147483647`, "not_found"],
-    ["unknown workchain", () => `/block/99/${e(SHARD)}/100`, "not_found"],
+    ["unknown workchain", () => `/block/99/${e(SHARD)}/100`, "invalid"],
     ["negative block", () => `/block/-1/${e(SHARD)}/-1`, "invalid"],
     ["huge block", () => `/block/-1/${e(SHARD)}/${HUGE}`, "invalid"],
     ["text block", () => `/block/-1/${e(SHARD)}/abc`, "invalid"],
@@ -167,11 +183,15 @@ test.describe("search", () => {
 });
 
 test.describe("outage", () => {
-  test("an unavailable data service shows a retrying notice, then recovers by itself", async ({ page }) => {
+  test("with both the index and the node down, a page shows a retrying notice, then recovers by itself", async ({ page }) => {
+    // The block list falls back to the node when only the index is down, so
+    // a real outage takes both sources away.
     let failing = true;
-    await page.route("**/tos-service-api/explorer/blocks**", (route) => failing
+    const outage = (route: import("@playwright/test").Route) => failing
       ? route.fulfill({ status: 503, contentType: "text/plain", body: "unavailable" })
-      : route.fallback());
+      : route.fallback();
+    await page.route("**/tos-service-api/explorer/blocks**", outage);
+    await page.route("**/tos-rpc/**", outage);
     await page.goto("/blocks");
     const notice = page.locator('[data-failure="unavailable"]');
     await expect(notice).toBeVisible({ timeout: 25_000 });
