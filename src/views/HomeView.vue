@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed } from "vue";
+import { computed, ref, watch } from "vue";
 import AppIcon from "@/components/AppIcon.vue";
 import BlockRows from "@/components/BlockRows.vue";
 import GlobalSearch from "@/components/GlobalSearch.vue";
@@ -12,9 +12,12 @@ import { compact, formatInteger, formatTos } from "@/utils/format";
 import { useLocale } from "@/i18n";
 
 const { data, loading, error, refresh } = useAsyncData(getHome, [], { refreshInterval: 12_000 });
-// A block that exists and is still served: the latest one on this page. A
-// fixed number would either sit above the head or be pruned from the node.
-const hintSeqno = computed(() => data.value?.blocks[0]?.seqno);
+// A block that exists and is still served: the latest one when the page
+// first loaded. A fixed number would either sit above the head or be pruned
+// from the node. It is taken once, so the 12 s refresh never changes it
+// while someone reads or copies it.
+const hintSeqno = ref<number>();
+watch(() => data.value?.blocks[0]?.seqno, (seqno) => { if (hintSeqno.value === undefined && seqno !== undefined) hintSeqno.value = seqno; }, { immediate: true });
 const visibleTransactions = computed(() => data.value?.transactions.slice(0, 6) ?? []);
 const { t } = useLocale();
 </script>
