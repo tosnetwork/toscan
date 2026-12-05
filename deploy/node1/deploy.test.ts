@@ -303,3 +303,19 @@ describe('Worker app routes', () => {
     }
   });
 });
+
+describe('Worker refused explorer paths', () => {
+  it('answers characters no identifier uses as a final invalid request, without reaching the origin', async () => {
+    const origin = vi.fn();
+    const env = { ORIGIN_VPC: { fetch: origin }, ASSETS: { fetch: vi.fn() } };
+    for (const path of ["/tos-service-api/explorer/assets/%3Cscript%3Ealert(1)%3C%2Fscript%3E/holders", "/tos-service-api/explorer/labels/a'b", "/tos-service-api/explorer/assets/a*b~c!"]) {
+      const response = await worker.fetch(new Request(`https://scan.example${path}`), env);
+      expect(response.status, path).toBe(400);
+      expect(await response.json()).toEqual({ ok: false, error: { message: 'This request contains characters no explorer identifier uses.' } });
+      expect(response.headers.get('cache-control')).toBe('no-store');
+    }
+    expect((await worker.fetch(new Request('https://scan.example/tos-service-api/tasks'), env)).status).toBe(404);
+    expect((await worker.fetch(new Request('https://scan.example/tos-rpc/sendMessage', { method: 'POST' }), env)).status).toBe(404);
+    expect(origin).not.toHaveBeenCalled();
+  });
+});

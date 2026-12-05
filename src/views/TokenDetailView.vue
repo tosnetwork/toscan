@@ -31,7 +31,8 @@ const { data: activity } = useAsyncData(() => getAssetActivityPage(activityOffse
 const token = computed(() => data.value?.["@type"] === "ext.tokens.tokenMasterData" ? data.value : null);
 const nft = computed(() => data.value?.["@type"] === "ext.tokens.nftItemData" ? data.value : null);
 const collection = computed(() => data.value?.["@type"] === "ext.tokens.nftCollectionData" ? data.value : null);
-const kind = computed(() => token.value ? "Token master" : nft.value ? "NFT item" : "NFT collection");
+// Until the node has said what the contract is, do not guess a kind.
+const kind = computed(() => token.value ? "Token master" : nft.value ? "NFT item" : collection.value ? "NFT collection" : "Asset");
 const fingerprint = computed(() => indexed.value ? JSON.stringify([indexed.value.updated_at, indexed.value.holder_count, indexed.value.data]) : null);
 </script>
 

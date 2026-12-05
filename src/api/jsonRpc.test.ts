@@ -31,6 +31,14 @@ describe("JsonRpcClient", () => {
     await expect(client.call("getMasterchainInfo")).rejects.toBeInstanceOf(TransportError);
   });
 
+  it("reports a gateway error page as an unavailable node, and only a broken 2xx body as unreadable", async () => {
+    const answer = (body: string, status: number) => new JsonRpcClient({ endpoint: "/jsonRPC", fetch: vi.fn<typeof fetch>().mockResolvedValue(new Response(body, { status })) }).call("getMasterchainInfo");
+    await expect(answer("<html>Bad gateway</html>", 503)).rejects.toThrow("The TOS node is temporarily unavailable (HTTP 503).");
+    await expect(answer("unavailable", 502)).rejects.toThrow("The TOS node is temporarily unavailable (HTTP 502).");
+    await expect(answer("{not json", 200)).rejects.toThrow("The TOS node returned an unreadable answer (HTTP 200).");
+    await expect(answer("<html>Not found</html>", 404)).rejects.toThrow("The TOS node returned an unreadable answer (HTTP 404).");
+  });
+
   it("uses a method-whitelisted REST gateway without exposing JSON-RPC write dispatch", async () => {
     const fetcher = vi.fn<typeof fetch>().mockResolvedValue(new Response(JSON.stringify({
       ok: true,
