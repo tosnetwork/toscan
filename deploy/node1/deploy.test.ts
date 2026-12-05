@@ -74,16 +74,26 @@ describe('native deployment boundaries', () => {
     const global=vi.fn();
     vi.stubGlobal('fetch',global);
     const vpc={fetch:vi.fn().mockResolvedValue(new Response('{}'))};
-    const env={ORIGIN_VPC:vpc,ASSETS:{fetch:vi.fn().mockResolvedValue(new Response('shell'))}};
+    // Access credentials left bound beside the VPC binding must not be sent.
+    const env={ORIGIN_VPC:vpc,ORIGIN:'https://origin.example',ACCESS_CLIENT_ID:'id',ACCESS_CLIENT_SECRET:'secret',ASSETS:{fetch:vi.fn().mockResolvedValue(new Response('shell'))}};
     try {
-      const response=await worker.fetch(new Request('https://scan.example/tos-rpc/getMasterchainInfo',{method:'POST',body:'{}',headers:{Authorization:'untrusted',Cookie:'c=1'}}),env);
+      const response=await worker.fetch(new Request('https://scan.example/tos-rpc/getMasterchainInfo?x=1',{method:'POST',body:'{"seqno":7}',headers:{Authorization:'untrusted',Cookie:'c=1','CF-Access-Client-Id':'client','CF-Access-Client-Secret':'client-secret'}}),env);
       expect(response.status).toBe(200);
       expect(global).not.toHaveBeenCalled();
-      expect(vpc.fetch.mock.calls[0]?.[0]).toBe('http://127.0.0.1:18083/tos-rpc/getMasterchainInfo');
-      expect(vpc.fetch.mock.calls[0]?.[1].headers).toEqual({'Content-Type':'application/json'});
-      expect(vpc.fetch.mock.calls[0]?.[1].redirect).toBe('manual');
+      const [target,init]=vpc.fetch.mock.calls[0]!;
+      expect(target).toBe('http://127.0.0.1:18083/tos-rpc/getMasterchainInfo?x=1');
+      expect(init.method).toBe('POST');
+      expect(await new Response(init.body).text()).toBe('{"seqno":7}');
+      expect(init.headers).toEqual({'Content-Type':'application/json'});
+      expect(init.redirect).toBe('manual');
+      // Upstream statuses and bodies pass through unchanged.
+      vpc.fetch.mockResolvedValueOnce(new Response('{"error":"rate limited"}',{status:429}));
+      const limited=await worker.fetch(new Request('https://scan.example/tos-rpc/getMasterchainInfo',{method:'POST',body:'{}'}),env);
+      expect(limited.status).toBe(429);
+      expect(await limited.text()).toBe('{"error":"rate limited"}');
+      vpc.fetch.mockClear();
       expect((await worker.fetch(new Request('https://scan.example/tos-rpc/sendMessage',{method:'POST'}),env)).status).toBe(404);
-      expect(vpc.fetch).toHaveBeenCalledTimes(1);
+      expect(vpc.fetch).not.toHaveBeenCalled();
       vpc.fetch.mockResolvedValue(new Response('',{status:302,headers:{Location:'https://elsewhere.example'}}));
       expect((await worker.fetch(new Request('https://scan.example/healthz'),env)).status).toBe(502);
     } finally { vi.unstubAllGlobals(); }

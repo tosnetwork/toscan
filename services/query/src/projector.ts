@@ -39,16 +39,26 @@ interface ProjectorOptions {
 
 
 // An absent optional parameter (for example ConfigParam 36 outside an election's
-// handover window) is reported as an RPC error. Nodes return it with HTTP 500 or
-// with a JSON-RPC error inside HTTP 200, so match the message, not the status.
+// handover window) is a typed method answer: JSON-RPC code -32004 with reason
+// CONFIG_PARAM_ABSENT inside HTTP 200. Only that exact answer for the requested
+// parameter is an absence; any other code, reason or status is a failure.
 export function isMissingConfigParam(error: unknown, id: number): boolean {
-  return error instanceof Error && new RegExp(`^getConfigParam failed \\(\\d{3}\\): config param ${id} not found$`).test(error.message);
+  return error instanceof TosRpcError
+    && error.status === 200
+    && error.code === -32004
+    && error.errorInfo?.reason === "CONFIG_PARAM_ABSENT"
+    && error.message === `getConfigParam failed (200): config param ${id} not found`;
 }
 
 // Account holdings come from the wallet index, a separate service. A node
-// without one rejects these methods; that is a capability gap, not a fault.
+// without one answers these methods with -32601 METHOD_NOT_FOUND and this exact
+// message; that is a capability gap, not a fault.
 export function isWalletIndexDisabled(error: unknown): boolean {
-  return error instanceof Error && /^getAccount(Tokens|Nfts) failed \(\d{3}\): wallet index disabled on this node$/.test(error.message);
+  return error instanceof TosRpcError
+    && error.status === 200
+    && error.code === -32601
+    && error.errorInfo?.reason === "METHOD_NOT_FOUND"
+    && /^getAccount(Tokens|Nfts) failed \(200\): wallet index disabled on this node$/.test(error.message);
 }
 export class Projector {
   private lastContractSync = 0;
@@ -364,26 +374,28 @@ export class Projector {
   private async syncAssets(): Promise<void> {
     const accounts = await this.db.pendingAssetAccounts(this.options.assetScanBatch ?? 16);
     for (const owner of accounts) {
-      let jettons: Awaited<ReturnType<TosRpc["accountTokens"]>>;
-      let nfts: Awaited<ReturnType<TosRpc["accountNfts"]>>;
-      let direct: ExplorerAsset | null;
-      try {
-        [jettons, nfts, direct] = await Promise.all([
-          this.rpc.accountTokens(owner),
-          this.rpc.accountNfts(owner),
-          this.optionalToken(owner),
-        ]);
-      } catch (error) {
+      const settled = await Promise.allSettled([
+        this.rpc.accountTokens(owner),
+        this.rpc.accountNfts(owner),
+        this.optionalToken(owner),
+      ]);
+      const failures = settled.flatMap((result) => result.status === "rejected" ? [result.reason] : []);
+      // Any failure other than the wallet index refusal fails the cycle, even
+      // when a refusal settled first.
+      const fault = failures.findIndex((reason) => !isWalletIndexDisabled(reason));
+      if (fault >= 0) throw failures[fault];
+      const [tokens, items, token] = settled;
+      if (tokens.status === "rejected" || items.status === "rejected" || token.status === "rejected") {
         // Without a wallet index the node cannot list holdings. Leave the
         // accounts pending (no empty snapshot is recorded as if they held
         // nothing) and let the rest of the projection keep serving.
-        if (!isWalletIndexDisabled(error)) throw error;
         if (!this.walletIndexWarned) {
           console.warn("asset projection paused: the upstream node has no wallet index");
           this.walletIndexWarned = true;
         }
         return;
       }
+      const jettons = tokens.value, nfts = items.value, direct = token.value;
       const candidates = new Map<string, ExplorerAsset>();
       if (direct) candidates.set(direct.address, direct);
       const referenced = new Map<string, ExplorerAsset["kind"]>();

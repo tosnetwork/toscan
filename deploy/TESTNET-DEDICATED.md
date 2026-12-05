@@ -79,10 +79,12 @@ Start the services only after the node is synchronized.
 ### Query catch-up on a dedicated host
 
 The rendered settings are deliberately low for a host shared with a validator.
-Query spends about six to seven node RPC calls per masterchain block whatever
-the block contains, so with the defaults it indexes about 3.5 blocks per second.
-On a dedicated host, raise these keys in `/etc/toscan/query.env` (edit only
-these keys; the file holds the database password):
+Each cycle projects at most `QUERY_PROJECT_BATCH` masterchain blocks and then
+always waits `QUERY_POLL_MS`, so the defaults index at most about one block per
+second, less than the chain produces. Query also spends about six to seven node
+RPC calls per masterchain block whatever the block contains. On a dedicated
+host, raise these keys in `/etc/toscan/query.env` (edit only these keys; the
+file holds the database password):
 
 | Key | Shared-host default | Dedicated host |
 | --- | --- | --- |
@@ -101,18 +103,30 @@ explorer together with the chain avoids the catch-up altogether, and a
 
 `getAccountTokens` and `getAccountNfts` are served by the separate
 `tos-wallet-index` service (the tos-ops `rpc` role), not by the full node's
-operator JSON-RPC. Without it, Query pauses the holdings scan and logs one
-warning; blocks, transactions, accounts and validators are still indexed. To
-show holdings, install the `rpc` role on this host while the node still holds
-the archive from block 1, and route those two methods through `tos-rpc`.
+operator JSON-RPC. That node answers them with JSON-RPC code `-32601`, reason
+`METHOD_NOT_FOUND`, "wallet index disabled on this node". Query then pauses the
+holdings scan, keeps the accounts pending and logs one warning; blocks,
+transactions, accounts and validators are still indexed. Any other error still
+fails the cycle.
+
+To show holdings, install the `rpc` role on this host while the node still
+holds the archive from block 1. Query itself reads the node at
+`TOS_RPC_UPSTREAM` (the operator JSON-RPC by default), so routing only the
+public gateway's holdings methods is not enough: Query's holdings calls must
+also reach `tos-rpc`. The pending accounts are scanned once they answer.
 
 ## 4. Cloudflare: Workers VPC instead of an Access hostname
 
-1. Create a remotely managed tunnel and give it **no public hostname**: its
+1. Check the tunnel prerequisites for Workers VPC: `cloudflared` 2025.7.0 or
+   later, and outbound UDP 7844 allowed so the tunnel runs over QUIC. A tunnel
+   that falls back to HTTP/2 over TCP can show as connected while the Worker's
+   origin reads fail with 502. `journalctl -u toscan-tunnel` should report
+   `protocol=quic`.
+2. Create a remotely managed tunnel and give it **no public hostname**: its
    only ingress rule is `http_status:404`. Deliver its token to
    `/etc/toscan/tunnel-token` (root:root 0600) without displaying it, for
    example by piping the API response straight into the file over SSH.
-2. Create a VPC service that points at the read gateway through that tunnel:
+3. Create a VPC service that points at the read gateway through that tunnel:
 
    ```bash
    npx wrangler vpc service create <SERVICE_NAME> --type http \
@@ -120,7 +134,7 @@ the archive from block 1, and route those two methods through `tos-rpc`.
    ```
 
    Use the IPv4 loopback address: the gateway listens on `127.0.0.1` only.
-3. Deploy the Worker with a local configuration that adds the binding and the
+4. Deploy the Worker with a local configuration that adds the binding and the
    custom domain. Keep it outside version control (`*.local.jsonc` is ignored):
 
    ```jsonc

@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { TosRpc } from "./rpc.js";
+import { TosRpc, TosRpcError } from "./rpc.js";
+import { isMissingConfigParam, isWalletIndexDisabled } from "./projector.js";
 
 const account = "ab".repeat(32);
 
@@ -149,3 +150,29 @@ it.each([{created_by:"invalid"},{created_by:{toString:{}}},{gen_software:{versio
  const result=await new TosRpc({baseUrl:"http://node",blockReader:async()=>Buffer.from("invalid")}).masterchainBundle(id.shard,1);
  expect(result.blocks[0]).toMatchObject({attribution_status:"invalid",creator_id:null,gen_utime:1});
 });
+
+describe("typed node errors", () => {
+  afterEach(() => { vi.unstubAllGlobals(); });
+  // Bodies as the testnet node's JSON-RPC returns them.
+  const typed = (code: number, message: string, reason: string, retryable = false) =>
+    new Response(JSON.stringify({ jsonrpc: "2.0", id: null, error: { code, message, data: { schema_version: 1, reason, retryable } } }), { status: 200 });
+
+  it("keeps the code and reason of a JSON-RPC error object", async () => {
+    vi.stubGlobal("fetch", vi.fn(async (input: string | URL | Request) => {
+      const method = new URL(String(input)).pathname.slice(1);
+      if (method === "getConfigParam") return typed(-32004, "config param 36 not found", "CONFIG_PARAM_ABSENT");
+      if (method === "getAccountTokens") return typed(-32601, "wallet index disabled on this node", "METHOD_NOT_FOUND");
+      return typed(-32603, "config param 36 not found", "UPSTREAM_UNAVAILABLE", true);
+    }));
+    const rpc = new TosRpc({ baseUrl: "http://node" });
+    const absent = await rpc.call("getConfigParam", { param: 36 }).catch((error: unknown) => error);
+    expect(absent).toBeInstanceOf(TosRpcError);
+    expect(absent).toMatchObject({ status: 200, code: -32004, errorInfo: { reason: "CONFIG_PARAM_ABSENT", retryable: false } });
+    expect(isMissingConfigParam(absent, 36)).toBe(true);
+    expect(isWalletIndexDisabled(await rpc.accountTokens("-1:aa").catch((error: unknown) => error))).toBe(true);
+    // Text matching an absence does not override a retryable upstream failure.
+    const upstream = await rpc.call("other").catch((error: unknown) => error);
+    expect(upstream).toMatchObject({ code: -32603, errorInfo: { reason: "UPSTREAM_UNAVAILABLE", retryable: true } });
+  });
+});
+
