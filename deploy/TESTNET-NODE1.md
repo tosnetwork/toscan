@@ -121,7 +121,10 @@ sha256sum /srv/toscan-release.tar.gz
 ```
 
 Compare the archive hash with the build operator's independent receipt. Extract
-to an empty staging directory (never over an active release):
+to an empty staging directory (never over an active release). systemd runs the
+port preflight and the backup from the release as root, so the release must be
+owned and writable by root only; `tar` run as root keeps the build account's
+ownership, which the commands below replace and then check:
 
 ```bash
 install -d -m 0755 /srv/toscan-stage
@@ -129,8 +132,11 @@ tar -xzf /srv/toscan-release.tar.gz -C /srv/toscan-stage
 RELEASE=$(cat /srv/toscan-stage/toscan/BUILD-COMMIT)
 test "$RELEASE" = '<REVIEWED_DEPLOYMENT_COMMIT>'
 test ! -e "/opt/toscan/releases/$RELEASE"
+chown -R root:root /srv/toscan-stage/toscan
+chmod -R go-w /srv/toscan-stage/toscan
 mv /srv/toscan-stage/toscan "/opt/toscan/releases/$RELEASE"
 APP="/opt/toscan/releases/$RELEASE"
+test -z "$(find "$APP" \( ! -user root -o -perm /022 \) ! -type l -print -quit)"
 ```
 
 Create dedicated service identities (non-login, no membership in the node's
@@ -411,16 +417,26 @@ hourly during catch-up. Source retains 345600 blocks; PostgreSQL is not bounded 
 that source setting, so the disk alert is mandatory.
 
 `toscan-backup.timer` runs `backup.py` daily at 03:30 UTC while the explorer
-keeps serving. It writes `toscan-<UTC>.dump` (`pg_dump -Fc`, checked with
-`pg_restore --list`) and `toscan-source-<UTC>.tar.gz` to `/var/backups/toscan`
-(root, 0700), and keeps the newest three of each. The source service writes its
-SQLite index continuously, so the script never archives that file directly: it
-copies each database with SQLite's online backup API, read-only and under one
-read lock, checks the copy with `PRAGMA integrity_check`, and archives the
-copies. Outputs are written as hidden `.part` files and renamed only after they
-verify, so a failed run leaves no file that looks like a backup and keeps the
-older ones. A failure fails the unit; check it with
-`systemctl status toscan-backup`.
+keeps serving. Each run writes one set to `/var/backups/toscan` (root, 0700): a
+`toscan-<UTC>.dump` from `pg_dump -Fc`, and a `toscan-source-<UTC>.tar.gz` of the
+source service's `explorer.json` and index. Both files are 0600 and the source
+archive is sensitive: `explorer.json` can hold the node RPC key.
+
+- The source service writes its SQLite index continuously, so the script never
+  archives that file. It copies the database with SQLite's online backup API,
+  read-only, into memory under one short read lock (the service's writer waits
+  on its busy timeout), checks the copy with `PRAGMA integrity_check`, and
+  archives the copy. Both state files must be present, and anything other than
+  regular files and SQLite side files fails the run.
+- The dump is verified by restoring it to `/dev/null`, and the archive by
+  reading its whole gzip stream and every member back.
+- Both files are written as hidden `.part` files and renamed only once both
+  verify. A failed run publishes nothing and leaves older sets alone.
+  Retention keeps the newest three complete sets by stamp. A lock refuses a
+  second run on the same directory, and leftovers of a killed run are cleared
+  at the next start.
+- A failure, or a run longer than 30 minutes, fails the unit; check with
+  `systemctl status toscan-backup`.
 
 Before upgrades, run it once and check the result:
 
@@ -428,8 +444,16 @@ Before upgrades, run it once and check the result:
 systemctl start toscan-backup && journalctl -u toscan-backup -n 3 -o cat
 ```
 
-Prefer a separately provisioned backup volume to another directory on a nearly
-full root filesystem: `backup.py --dest <BACKUP_VOLUME>` writes there instead.
+To keep the daily sets on a separately provisioned backup volume instead of the
+root filesystem, add a drop-in for `toscan-backup.service` that clears
+`ExecStart=`, repeats it with `--dest <BACKUP_VOLUME>/toscan`, and adds
+`ReadWritePaths=<BACKUP_VOLUME>`. The destination must be a directory owned by
+root.
+
+To restore the source service's state, stop `toscan-source`, extract the archive
+to an empty directory, and move its `toscan-source` directory into place as
+`/var/lib/toscan-source`. Then run `chown -R toscan-source:toscan-source` and
+`chmod 0700` on it: extracted as root, the files are owned by root.
 
 Record hashes; test `pg_restore` into a separate temporary database before calling
 recovery ready. Include root-only envs/tokens in the secret manager, separately
@@ -441,8 +465,8 @@ Owner switches the Worker to its previous immutable deployment or a maintenance
 response. Coordinator stops **only** explorer services:
 
 ```bash
-systemctl stop toscan-tunnel toscan-edge toscan-query toscan-source
-systemctl disable toscan-tunnel toscan-edge toscan-query toscan-source
+systemctl stop toscan-backup.timer toscan-tunnel toscan-edge toscan-query toscan-source
+systemctl disable toscan-backup.timer toscan-tunnel toscan-edge toscan-query toscan-source
 ```
 
 Leave PostgreSQL data intact. If necessary stop the dedicated
