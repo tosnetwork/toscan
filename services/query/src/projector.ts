@@ -1,7 +1,7 @@
 import { Cell } from "@ton/core";
 import { locate, type GeoLookup, type NetworkObserver } from "./validatorGeo.js";
 import { allocation, reconcileRewards } from "./validatorRewards.js";
-import { collectEconomics, readElectorAt } from "./validatorEconomics.js";
+import { collectEconomics, readElectorAt, readGenesisSetHash } from "./validatorEconomics.js";
 import { statistics, normalizedId, memberId } from "./validatorStatistics.js";
 import { NodeTokenResponseError } from "./nodeTokens.js";
 import { setTimeout as delay } from "node:timers/promises";
@@ -65,6 +65,7 @@ export class Projector {
   private pendingStatistics?: {snapshot:ValidatorSetSnapshot;target:BlockId;config:{validator_set?:ValidatorSetConfig;config?:{bytes:string}}};
   private statisticsBusy=false;
   private walletIndexWarned = false;
+  private genesisSetHash?: string;
   private networkCursor = 0;
   private networkLocations = new Map<string,import("./validatorGeo.js").GeoRecord>();
 
@@ -261,7 +262,9 @@ export class Projector {
     if (snapshot.validator_set) {
      try {
       let economics = null, economicsError: string | null = null;
-      try { economics = await collectEconomics(this.rpc, target); }
+      // Immutable once read; unknown when the node no longer serves block 1.
+      if (this.genesisSetHash === undefined) this.genesisSetHash = await readGenesisSetHash(this.rpc).catch(() => undefined);
+      try { economics = await collectEconomics(this.rpc, target, this.genesisSetHash); }
       catch (error) { economicsError = error instanceof TosRpcError ? "RPC unavailable at the named checkpoint" : "Elector/config evidence rejected at the named checkpoint"; }
       const setHash=config.config?.bytes ? Cell.fromBoc(Buffer.from(config.config.bytes,"base64"))[0]!.hash().toString("hex") : economics?.current_set_hash;
       const raw = await this.db.productionCounts(snapshot.validator_set.utime_since, Math.max(snapshot.validator_set.utime_until,snapshot.observed_at+1),setHash,headSeqno);

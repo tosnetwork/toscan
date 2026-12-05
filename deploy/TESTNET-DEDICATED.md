@@ -81,23 +81,33 @@ Start the services only after the node is synchronized.
 The rendered settings are deliberately low for a host shared with a validator.
 Each cycle projects at most `QUERY_PROJECT_BATCH` masterchain blocks and then
 always waits `QUERY_POLL_MS`, so the defaults index at most about one block per
-second, less than the chain produces. Query also spends about six to seven node
-RPC calls per masterchain block whatever the block contains. On a dedicated
+second, less than the chain produces. Query also spends a fixed number of node
+RPC calls per masterchain block whatever the block contains: about six to seven
+with one basechain shard, more with more shards or with transaction lists that
+span several pages. On a dedicated
 host, raise these keys in `/etc/toscan/query.env` (edit only these keys; the
 file holds the database password):
 
-| Key | Shared-host default | Dedicated host |
-| --- | --- | --- |
-| `QUERY_RPC_REQUESTS_PER_SECOND` | 5 | 100 (the code's maximum) |
-| `QUERY_PROJECT_BATCH` | 2 | 64 |
-| `QUERY_POLL_MS` | 2000 | 250 |
+| Key | Shared-host default | Catch-up | Steady state |
+| --- | --- | --- | --- |
+| `QUERY_RPC_REQUESTS_PER_SECOND` | 5 | 100 (the code's maximum) | 25 |
+| `QUERY_PROJECT_BATCH` | 2 | 64 | 16 |
+| `QUERY_POLL_MS` | 2000 | 250 | 1000 |
 
-This gave about 8.8 blocks per second. The limit is then the node's per-IP
-JSON-RPC rate limit: some cycles fail with `Rate limit exceeded (per-IP)` and
-restart from the same checkpoint, losing time but no data. A chain that is
-already about 90,000 blocks old took about 3.5 hours to index. Starting the
-explorer together with the chain avoids the catch-up altogether, and a
-`pg_dump` backup avoids it on a rebuild.
+The catch-up values gave about 8.8 blocks per second. The limit is then the
+node's per-IP JSON-RPC rate limit, 600 requests per 10 seconds by default. Query,
+the source service and the public reads forwarded by the edge all reach the node
+from `127.0.0.1`, so they share that one budget: Query at 100 requests per
+second exceeds it on its own. Cycles then fail with `Rate limit exceeded
+(per-IP)` and restart from the same checkpoint, losing time but no data, and the
+source service logs `rpc_error_category=rate_limit` scan errors. A chain that
+was already about 90,000 blocks old took about 3.5 hours to index.
+
+Once `readyz` is 200, switch to the steady-state values and restart
+`toscan-query`. They still index faster than the chain produces, and leave
+budget for the source service and public readers. Starting the explorer
+together with the chain avoids the catch-up altogether, and a `pg_dump` backup
+avoids it on a rebuild.
 
 ### Known limitation: holdings need a wallet index
 
@@ -113,7 +123,17 @@ To show holdings, install the `rpc` role on this host while the node still
 holds the archive from block 1. Query itself reads the node at
 `TOS_RPC_UPSTREAM` (the operator JSON-RPC by default), so routing only the
 public gateway's holdings methods is not enough: Query's holdings calls must
-also reach `tos-rpc`. The pending accounts are scanned once they answer.
+also reach `tos-rpc`. Do not point the whole upstream at `tos-rpc`, which
+refuses validator reads such as `getMasterchainBlockSignatures`; route only
+`getAccountTokens` and `getAccountNfts` there and keep every other method on
+the operator JSON-RPC. The pending accounts are scanned once they answer.
+
+Query relies on the node's typed JSON-RPC errors: an error object with a
+numeric `code` and `data.reason`. It treats an absent optional config parameter
+only as `-32004` `CONFIG_PARAM_ABSENT` and a missing wallet index only as
+`-32601` `METHOD_NOT_FOUND`, both in HTTP 200. A node that reports these
+without `data.reason` fails the projection cycle instead; use a node release
+that emits typed errors.
 
 ## 4. Cloudflare: Workers VPC instead of an Access hostname
 
