@@ -1,6 +1,7 @@
 import { createApp } from "vue";
 import App from "./App.vue";
 import { router } from "./router";
+import { mountWhenRouted } from "./mountWhenRouted";
 import { initializeTheme } from "./composables/useTheme";
 import { installClientObservability } from "./observability/client";
 import "./styles/main.css";
@@ -16,4 +17,5 @@ app.config.errorHandler = (error, _instance, info) => {
     message: error instanceof Error ? error.message : String(error),
   }));
 };
-app.use(router).mount("#app");
+app.use(router);
+void mountWhenRouted(app, router, "#app");
