@@ -75,7 +75,7 @@ UMask=0077
     (output / "toscan-backup.service").write_text(
         "[Unit]\nDescription=Daily TOSCAN backup\nAfter=postgresql@16-main.service\n\n"
         f"[Service]\nType=oneshot\nTimeoutStartSec=30min\nExecStart=/usr/bin/python3 {release}/deploy/node1/backup.py\n"
-        "Nice=10\nIOSchedulingClass=idle\nCPUWeight=10\nIOWeight=10\nNoNewPrivileges=true\n"
+        "Nice=10\nIOSchedulingClass=idle\nCPUWeight=10\nIOWeight=10\nMemoryHigh=384M\nMemoryMax=512M\nMemorySwapMax=0\nNoNewPrivileges=true\n"
         "ProtectSystem=strict\nReadWritePaths=/var/backups\nProtectHome=true\nPrivateTmp=true\n"
     )
     (output / "toscan-backup.timer").write_text(

@@ -26,6 +26,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import zlib
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -75,10 +76,16 @@ def _trusted_destination(dest: Path) -> None:
 def _lock(dest: Path):
     handle = _open_lock(dest / ".lock")
     try:
+        info = os.fstat(handle.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid():
+            raise BackupError(f"{dest / '.lock'} is not a regular file owned by the user running the backup")
         fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError:
         handle.close()
         raise BackupError(f"another backup is running in {dest}") from None
+    except BaseException:
+        handle.close()
+        raise
     return handle
 
 
@@ -88,7 +95,15 @@ def _open_lock(path: Path):
 
 
 def clear_leftovers(dest: Path) -> None:
-    """Remove what a killed run left behind; called with the lock held."""
+    """Remove what a killed run left behind; called with the lock held.
+
+    That includes half a set: a run stopped between its two renames leaves
+    one published file without its partner, which is not a backup.
+    """
+    for files in sets(dest).values():
+        if len(files) == 1:
+            for path in files.values():
+                path.unlink()
     for entry in dest.iterdir():
         info = os.lstat(entry)
         if entry.name.startswith(STAGING_PREFIX) and stat.S_ISDIR(info.st_mode):
@@ -127,7 +142,11 @@ def _snapshot_sqlite(source: Path, target: Path) -> None:
     # A short lock wait: if the writer holds its lock this long, fail and let
     # the next run try, rather than queue behind it.
     reader = sqlite3.connect(f"{source.resolve().as_uri()}?mode=ro", uri=True, timeout=10)
-    memory = sqlite3.connect(":memory:")
+    try:
+        memory = sqlite3.connect(":memory:")
+    except BaseException:
+        reader.close()
+        raise
     try:
         # One step into memory: a consistent snapshot, and the source's read
         # lock covers only an in-memory copy, never a disk write or fsync, so
@@ -163,24 +182,27 @@ def archive_source(source: Path, part: Path, staging_root: Path) -> list[str]:
     missing = [name for name in REQUIRED if name not in names]
     if missing:
         raise BackupError(f"{source} lacks {', '.join(missing)}")
-    staging = Path(tempfile.mkdtemp(prefix=STAGING_PREFIX, dir=staging_root)) / "toscan-source"
-    staging.mkdir(mode=0o700)
-    archived = []
-    for name in names:
-        if name.endswith(SIDE_SUFFIXES):
-            continue
-        entry = source / name
-        if name.endswith(".db"):
-            _snapshot_sqlite(entry, staging / name)
-        elif stat.S_ISREG(os.lstat(entry).st_mode):
-            _copy_plain(entry, staging / name)
-        else:
-            raise BackupError(f"unexpected entry in {source}: {name}")
-        os.chmod(staging / name, 0o600)
-        archived.append(name)
-    with _create(part) as output, tarfile.open(fileobj=output, mode="w:gz") as archive:
-        archive.add(staging, arcname="toscan-source")
-    shutil.rmtree(staging.parent)
+    work = Path(tempfile.mkdtemp(prefix=STAGING_PREFIX, dir=staging_root))
+    try:
+        staging = work / "toscan-source"
+        staging.mkdir(mode=0o700)
+        archived = []
+        for name in names:
+            if name.endswith(SIDE_SUFFIXES):
+                continue
+            entry = source / name
+            if name.endswith(".db"):
+                _snapshot_sqlite(entry, staging / name)
+            elif stat.S_ISREG(os.lstat(entry).st_mode):
+                _copy_plain(entry, staging / name)
+            else:
+                raise BackupError(f"unexpected entry in {source}: {name}")
+            os.chmod(staging / name, 0o600)
+            archived.append(name)
+        with _create(part) as output, tarfile.open(fileobj=output, mode="w:gz") as archive:
+            archive.add(staging, arcname="toscan-source")
+    finally:
+        shutil.rmtree(work)
     _verify_archive(part, archived)
     return archived
 
@@ -215,11 +237,11 @@ def sets(dest: Path) -> dict[str, dict[str, Path]]:
     return found
 
 
-def prune(dest: Path, keep: int = KEEP) -> None:
-    """Keep the newest complete sets, by stamp; drop older sets and stray halves."""
+def prune(dest: Path, keep: int = KEEP, current: str | None = None) -> None:
+    """Keep the newest complete sets by stamp, and always the set just written."""
     found = sets(dest)
     complete = sorted((stamp for stamp, files in found.items() if len(files) == 2), reverse=True)
-    kept = set(complete[:keep])
+    kept = set(complete[:keep]) | ({current} if current else set())
     for stamp, files in found.items():
         if stamp not in kept:
             for path in files.values():
@@ -254,8 +276,14 @@ def backup(dest: Path, source: Path, now: datetime | None = None, run=None) -> l
         finally:
             for part in parts:
                 part.unlink(missing_ok=True)
+        # The set is published and complete. Housekeeping failures from here
+        # on are reported as such and never withdraw it; the next run, under
+        # the same lock, clears whatever is left.
+        try:
             clear_leftovers(dest)
-        prune(dest)
+            prune(dest, current=stamp)
+        except OSError as error:
+            raise BackupError(f"backup {stamp} was written, but cleaning up older backups failed: {error}") from error
     return finals
 
 
@@ -271,7 +299,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         for path in backup(args.dest, args.source):
             print(f"wrote {path} ({path.stat().st_size} bytes)")
-    except (OSError, BackupError, sqlite3.Error, subprocess.CalledProcessError, tarfile.TarError) as error:
+    except (OSError, EOFError, zlib.error, BackupError, sqlite3.Error, subprocess.CalledProcessError, tarfile.TarError) as error:
         print(f"TOSCAN backup failed: {error}", file=sys.stderr)
         return 1
     finally:

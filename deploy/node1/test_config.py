@@ -206,8 +206,8 @@ backup_spec.loader.exec_module(backup)
 
 class Backup(unittest.TestCase):
     def setUp(self):
-        self.umask = os.umask(0o022)
         self.directory = tempfile.TemporaryDirectory()
+        self.addCleanup(self.directory.cleanup)
         root = Path(self.directory.name)
         self.source = root / "source"
         self.dest = root / "backups"
@@ -216,11 +216,8 @@ class Backup(unittest.TestCase):
         with contextlib.closing(sqlite3.connect(self.source / "tosctl-indexer.db")) as db, db:
             db.execute("CREATE TABLE pairs(id INTEGER PRIMARY KEY, side TEXT)")
             db.execute("INSERT INTO pairs(side) VALUES ('a'), ('b')")
-
-    def tearDown(self):
-        os.umask(self.umask)
-        os.chmod(self.source, 0o700)
-        self.directory.cleanup()
+        self.addCleanup(os.chmod, self.source, 0o700)
+        self.addCleanup(os.umask, os.umask(0o022))
 
     def postgres(self, fail=None):
         def run(args, **kwargs):
@@ -265,13 +262,16 @@ class Backup(unittest.TestCase):
         thread = threading.Thread(target=writer)
         thread.start()
         try:
-            counts = []
+            counts, at_first = [], None
             for hour in range(5):
                 while committed[0] < (hour + 1) * 50 and thread.is_alive():
                     time.sleep(0.001)
                 written = backup.backup(self.dest, self.source, now=self.at(1, hour), run=self.postgres())
                 counts.append(self.restored_rows(written[1]))
-            during = committed[0]
+                at_first = committed[0] if at_first is None else at_first
+            # The writer kept committing between and during the backups.
+            while committed[0] <= at_first + 50 and thread.is_alive():
+                time.sleep(0.001)
         finally:
             stop.set()
             thread.join()
@@ -279,7 +279,8 @@ class Backup(unittest.TestCase):
         self.assertTrue(all(count % 2 == 0 for count in counts), counts)
         self.assertEqual(counts, sorted(counts))
         self.assertGreater(counts[0], 2)
-        self.assertGreater(committed[0], during - 1)
+        self.assertGreater(committed[0], at_first + 50)
+        self.assertLess(counts[0], counts[-1])
 
     def test_snapshot_creates_nothing_in_the_service_directory(self):
         before = sorted(path.name for path in self.source.iterdir())
@@ -325,9 +326,19 @@ class Backup(unittest.TestCase):
             if where == "source":
                 (self.source / "nested").rmdir()
             self.assertEqual(sorted(path.name for path in self.dest.iterdir()), sorted([".lock", *[path.name for path in older]]))
-        with patch.object(backup.os, "rename", side_effect=[None, OSError("disk full")]):
+        renames = []
+
+        def rename_once(source, target):
+            if renames:
+                raise OSError("disk full")
+            os.replace(source, target)
+            renames.append(target)
+
+        with patch.object(backup.os, "rename", side_effect=rename_once):
             with self.assertRaisesRegex(OSError, "disk full"):
                 backup.backup(self.dest, self.source, now=self.at(3), run=self.postgres())
+        self.assertEqual(len(renames), 1)
+        self.assertFalse(renames[0].exists())
         self.assertEqual(sorted(path.name for path in self.dest.iterdir()), sorted([".lock", *[path.name for path in older]]))
 
     def test_retention_counts_complete_sets_by_stamp_and_clears_leftovers(self):
@@ -368,30 +379,62 @@ class Backup(unittest.TestCase):
         with patch.object(backup.os, "geteuid", return_value=os.geteuid() + 1):
             self.assertRaisesRegex(backup.BackupError, "owned by uid", backup.backup, self.dest, self.source, now=self.at(1), run=self.postgres())
         with backup._lock(self.dest):
+            # The running backup's files must survive a refused second run.
+            active = self.dest / ".toscan-20261201T000000Z.dump.part"
+            active.write_bytes(b"in progress")
+            (self.dest / ".toscan-staging-active").mkdir()
             self.assertRaisesRegex(backup.BackupError, "another backup is running", backup.backup, self.dest, self.source, now=self.at(1), run=self.postgres())
-        self.assertEqual(sorted(path.name for path in self.dest.iterdir()), [".lock"])
+            self.assertTrue(active.exists())
+            self.assertTrue((self.dest / ".toscan-staging-active").is_dir())
+        (self.dest / ".lock").unlink()
+        os.symlink(self.source / "explorer.json", self.dest / ".lock")
+        with self.assertRaises(OSError):
+            backup.backup(self.dest, self.source, now=self.at(1), run=self.postgres())
+        (self.dest / ".lock").unlink()
+        (self.dest / ".lock").mkdir()
+        with self.assertRaises((OSError, backup.BackupError)):
+            backup.backup(self.dest, self.source, now=self.at(1), run=self.postgres())
 
-    def test_cli_refuses_without_root_and_reports_failure(self):
+    def test_a_half_set_left_by_a_killed_run_is_cleared_and_the_new_set_is_always_kept(self):
+        self.dest.mkdir(mode=0o700)
+        orphan = self.dest / "toscan-20261130T000000Z.dump"
+        orphan.write_bytes(b"killed between its two renames")
+        for day in (10, 11, 12):
+            for name in (f"toscan-202612{day}T000000Z.dump", f"toscan-source-202612{day}T000000Z.tar.gz"):
+                (self.dest / name).write_bytes(b"newer set")
+        written = backup.backup(self.dest, self.source, now=self.at(1), run=self.postgres())
+        self.assertFalse(orphan.exists())
+        # Three newer sets exist (a clock that went back), yet the set just
+        # written is kept and reported.
+        self.assertTrue(all(path.exists() for path in written))
+
+    def test_housekeeping_failure_after_publication_keeps_the_new_set(self):
+        with patch.object(backup, "prune", side_effect=PermissionError("read-only")):
+            with self.assertRaisesRegex(backup.BackupError, "was written, but cleaning up older backups failed"):
+                backup.backup(self.dest, self.source, now=self.at(1), run=self.postgres())
+        self.assertEqual(len(backup.sets(self.dest)["20261201T000000Z"]), 2)
+
+    def test_cli_refuses_without_root_and_maps_every_failure_to_exit_1(self):
         output = io.StringIO()
         with patch.object(backup.os, "geteuid", return_value=1000), contextlib.redirect_stderr(output):
             self.assertEqual(backup.main(["--dest", str(self.dest), "--source", str(self.source)]), 2)
         self.assertIn("root required", output.getvalue())
         self.assertFalse(self.dest.exists())
-        calls = []
-
-        def refuse(args, **kwargs):
-            calls.append(args[0])
-            raise subprocess.CalledProcessError(1, args)
-
-        output = io.StringIO()
-        with (
-            patch.object(backup.os, "geteuid", side_effect=lambda: os.getuid() if calls or self.dest.exists() else 0),
-            patch.object(backup.subprocess, "run", side_effect=refuse),
-            contextlib.redirect_stderr(output),
+        for failure in (
+            subprocess.CalledProcessError(1, ["runuser"]),
+            EOFError("Compressed file ended before the end-of-stream marker was reached"),
+            backup.zlib.error("invalid stored block lengths"),
+            backup.BackupError("lacks explorer.json"),
+            OSError("No space left on device"),
         ):
-            self.assertEqual(backup.main(["--dest", str(self.dest), "--source", str(self.source)]), 1)
-        self.assertEqual(calls, ["runuser"])
-        self.assertIn("TOSCAN backup failed", output.getvalue())
+            output = io.StringIO()
+            with (
+                patch.object(backup.os, "geteuid", return_value=0),
+                patch.object(backup, "backup", side_effect=failure),
+                contextlib.redirect_stderr(output),
+            ):
+                self.assertEqual(backup.main(["--dest", str(self.dest)]), 1, repr(failure))
+            self.assertIn("TOSCAN backup failed", output.getvalue())
         self.assertEqual(os.umask(0o022), 0o022)
 
 

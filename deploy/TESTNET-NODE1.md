@@ -123,17 +123,17 @@ sha256sum /srv/toscan-release.tar.gz
 Compare the archive hash with the build operator's independent receipt. Extract
 to an empty staging directory (never over an active release). systemd runs the
 port preflight and the backup from the release as root, so the release must be
-owned and writable by root only; `tar` run as root keeps the build account's
-ownership, which the commands below replace and then check:
+owned and writable by root only. `tar` run as root would keep the build
+account's ownership, so extract into a root-only staging directory without it,
+then check:
 
 ```bash
-install -d -m 0755 /srv/toscan-stage
-tar -xzf /srv/toscan-release.tar.gz -C /srv/toscan-stage
+install -d -m 0700 /srv/toscan-stage
+tar --no-same-owner --no-same-permissions -xzf /srv/toscan-release.tar.gz -C /srv/toscan-stage
 RELEASE=$(cat /srv/toscan-stage/toscan/BUILD-COMMIT)
 test "$RELEASE" = '<REVIEWED_DEPLOYMENT_COMMIT>'
 test ! -e "/opt/toscan/releases/$RELEASE"
-chown -R root:root /srv/toscan-stage/toscan
-chmod -R go-w /srv/toscan-stage/toscan
+chmod -R go-w,a+rX /srv/toscan-stage/toscan
 mv /srv/toscan-stage/toscan "/opt/toscan/releases/$RELEASE"
 APP="/opt/toscan/releases/$RELEASE"
 test -z "$(find "$APP" \( ! -user root -o -perm /022 \) ! -type l -print -quit)"
@@ -450,10 +450,19 @@ root filesystem, add a drop-in for `toscan-backup.service` that clears
 `ReadWritePaths=<BACKUP_VOLUME>`. The destination must be a directory owned by
 root.
 
-To restore the source service's state, stop `toscan-source`, extract the archive
-to an empty directory, and move its `toscan-source` directory into place as
-`/var/lib/toscan-source`. Then run `chown -R toscan-source:toscan-source` and
-`chmod 0700` on it: extracted as root, the files are owned by root.
+To restore the source service's state (extracted as root, the files are owned
+by root, so ownership is handed back):
+
+```bash
+systemctl stop toscan-source
+install -d -m 0700 /root/toscan-restore
+tar -xzf <ARCHIVE> -C /root/toscan-restore
+mv /var/lib/toscan-source /var/lib/toscan-source.before-restore
+mv /root/toscan-restore/toscan-source /var/lib/toscan-source
+chown -R toscan-source:toscan-source /var/lib/toscan-source
+chmod 0700 /var/lib/toscan-source
+systemctl start toscan-source
+```
 
 Record hashes; test `pg_restore` into a separate temporary database before calling
 recovery ready. Include root-only envs/tokens in the secret manager, separately
@@ -465,7 +474,7 @@ Owner switches the Worker to its previous immutable deployment or a maintenance
 response. Coordinator stops **only** explorer services:
 
 ```bash
-systemctl stop toscan-backup.timer toscan-tunnel toscan-edge toscan-query toscan-source
+systemctl stop toscan-backup.timer toscan-backup.service toscan-tunnel toscan-edge toscan-query toscan-source
 systemctl disable toscan-backup.timer toscan-tunnel toscan-edge toscan-query toscan-source
 ```
 
