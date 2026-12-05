@@ -17,6 +17,16 @@ PORTS = {
 
 
 def check_ports(entries: list[tuple[str, str, int]]) -> None:
+    # The probe relies on Linux bind rules: a wildcard bind conflicts with an
+    # active listener on any address of the same port, and SO_REUSEADDR lets it
+    # pass only sockets in TIME_WAIT (or bound, not yet listening, reuse
+    # sockets). On BSD-derived kernels such as macOS, SO_REUSEADDR lets a
+    # wildcard bind share a port with a specific-address listener, so a busy
+    # port would be reported free. Refuse there rather than give a wrong answer.
+    if not sys.platform.startswith("linux"):
+        raise RuntimeError(
+            f"port preflight relies on Linux bind-conflict rules and cannot judge ports reliably on {sys.platform}; run it on the Linux deployment host"
+        )
     # Wildcard binds conservatively catch non-loopback listeners too. Check both
     # address families; IPV6_V6ONLY keeps our IPv6 probe separate from IPv4.
     # TCP reuse permits TIME_WAIT restart; a bound listening socket still refuses.

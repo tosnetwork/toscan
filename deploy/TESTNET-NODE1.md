@@ -447,7 +447,9 @@ Local tests cover shared allow-list routing, missing-file 404, schema/size refus
 atomic public replacement, credential stripping, redirect refusal and unit
 rendering. Run `pnpm check` and the PostgreSQL integration/recovery gates on a
 private test DB. Also run `python3 -m unittest discover -s deploy/node1` and
-`python3 deploy/node1/controls.py` (seven assertion-failing rejection controls).
+`python3 deploy/node1/controls.py` (seven assertion-failing rejection controls)
+on Linux; the port preflight and its tests rely on Linux bind rules, so both
+refuse or skip elsewhere.
 `systemd-analyze verify` checks rendered units with executable
 stubs when installation paths are absent; it is not an installation test. Host
 resource demand, actual console provisioning, tunnel connectivity and source
