@@ -7,6 +7,7 @@ import { NodeTokenResponseError } from "./nodeTokens.js";
 import { setTimeout as delay } from "node:timers/promises";
 import { ProjectionDb } from "./db.js";
 import { Metrics } from "./metrics.js";
+import type { ContractIndexProgress } from "./db.js";
 import { pqSignatures } from "./pq.js";
 import type { PqSignatures } from "./pq.js";
 import { TosRpc, TosRpcError } from "./rpc.js";
@@ -17,6 +18,8 @@ export function unavailablePqSignatures(error: unknown): { signatures: []; signa
   if (!(error instanceof Error) || !error.message.endsWith(": post-quantum block signatures are not supported by JSON-RPC yet")) throw error;
   return { signatures: [], signatures_available: false, signature_unavailable_reason: "PQ signature carrier is not exposed by this node RPC" };
 }
+
+const CONTRACT_INDEX_STATUS_TIMEOUT_MS = 5_000;
 
 export const CONTRACT_KINDS = [
   "agent_account",
@@ -34,6 +37,8 @@ interface ProjectorOptions {
   batchSize: number;
   pollMs: number;
   contractSyncMs: number;
+  /** Deadline for the advisory read of the source's progress. */
+  contractIndexTimeoutMs?: number;
   assetScanBatch?: number;
 }
 
@@ -107,7 +112,7 @@ export class Projector {
       const canonical = await this.rpc.blockId(-1, masterShard, checkpoint.seqno);
       if (canonical.root_hash !== checkpoint.rootHash) {
         await this.db.resetChain();
-        checkpoint = { seqno: 0, rootHash: null };
+          checkpoint = { seqno: 0, rootHash: null };
       }
     }
 
@@ -124,11 +129,27 @@ export class Projector {
       this.metrics.indexed = checkpoint.seqno;
     }
 
-    await this.syncDnsHistory(this.metrics.indexed);
+    const contractSyncDue = Date.now() - this.lastContractSync >= this.options.contractSyncMs;
+    // Sample the source's progress before reading anything from it (DNS
+    // history, contracts, staking), so every record read afterwards is at
+    // least that far along; commit it only once all of them were synced. The
+    // published height is therefore never ahead of the projected data.
+    // Otherwise (a failed write, an unanswered status, a source without DNS
+    // history) the previous, lower height stays, and as the lag is measured
+    // against the live head when served, it keeps growing.
+    const scanned = contractSyncDue ? await this.sampleContractIndex() : null;
+    const dnsHeight = this.metrics.indexed;
+    const dnsSynced = await this.syncDnsHistory(dnsHeight);
 
-    if (Date.now() - this.lastContractSync >= this.options.contractSyncMs) {
+    if (contractSyncDue) {
       await this.syncContracts();
       await this.syncStaking();
+      // DNS history is applied only up to Query's own checkpoint.
+      if (scanned !== null && dnsSynced) {
+        // Advisory: failing to record it must not fail the projection.
+        await this.db.setContractIndex({ ...scanned, indexed: Math.min(scanned.indexed, dnsHeight) })
+          .catch((error: unknown) => console.error("contract index progress not recorded", error));
+      }
       await this.syncValidators(headSeqno);
       await this.syncGovernance(headSeqno);
       this.lastContractSync = Date.now();
@@ -156,6 +177,29 @@ export class Projector {
     }
   }
 
+  private async sampleContractIndex(): Promise<ContractIndexProgress | null> {
+    try {
+      // Advisory and under the writer lease: never let it hold up projection.
+      const response = await fetch(new URL("/explorer/status", this.options.sourceUrl), {
+        headers: { accept: "application/json" },
+        signal: AbortSignal.timeout(this.options.contractIndexTimeoutMs ?? CONTRACT_INDEX_STATUS_TIMEOUT_MS),
+      });
+      if (!response.ok) throw new Error(`source status failed (${response.status})`);
+      const body = await response.json() as { result?: { masterchain_indexed?: unknown; masterchain_head?: unknown } };
+      const indexed = body.result?.masterchain_indexed;
+      const head = body.result?.masterchain_head;
+      if (!Number.isSafeInteger(indexed) || !Number.isSafeInteger(head) || (indexed as number) < 0 || (head as number) < 0) {
+        throw new Error("source status lacks its masterchain progress");
+      }
+      return { indexed: indexed as number, head: head as number, observedAt: Math.floor(Date.now() / 1000) };
+    } catch (error) {
+      // Without progress the pages show no notice; the records themselves
+      // are still synced, and fail the cycle on error.
+      console.error("contract index progress unavailable", error);
+      return null;
+    }
+  }
+
   private async syncContracts(): Promise<void> {
     for (const kind of CONTRACT_KINDS) {
       const records: ExplorerContract[] = [];
@@ -173,7 +217,8 @@ export class Projector {
     }
   }
 
-  private async syncDnsHistory(indexedMcSeqno: number): Promise<void> {
+  /** Returns false when the source predates DNS history and nothing was synced. */
+  private async syncDnsHistory(indexedMcSeqno: number): Promise<boolean> {
     let cursor = await this.db.dnsCursor();
     for (;;) {
       const url = new URL("/explorer/dns/history", this.options.sourceUrl);
@@ -184,7 +229,7 @@ export class Projector {
       // During a rolling deployment the explorer node may briefly predate the
       // DNS history endpoint. An empty projection can safely retry next cycle;
       // once DNS data exists, fail closed rather than silently serving it stale.
-      if ((response.status === 404 || response.status === 501) && cursor.mcSeqno === 0 && cursor.address === "") return;
+      if ((response.status === 404 || response.status === 501) && cursor.mcSeqno === 0 && cursor.address === "") return false;
       if (!response.ok) throw new Error(`DNS history sync failed (${response.status})`);
       const page = await response.json() as DnsDomainHistoryResponse;
       if (!page.ok || !Array.isArray(page.result)) throw new Error("DNS history source returned an invalid page");
@@ -199,7 +244,7 @@ export class Projector {
         }
         await this.db.applyDnsHistory(eligible);
       }
-      if (page.result.length < 200 || eligible.length !== page.result.length) return;
+      if (page.result.length < 200 || eligible.length !== page.result.length) return true;
     }
   }
 

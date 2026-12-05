@@ -1,6 +1,6 @@
 import Fastify, { type FastifyError, type FastifyInstance } from "fastify";
 import type { QueryResultRow } from "pg";
-import { ProjectionDb } from "./db.js";
+import { ProjectionDb, parseContractIndex } from "./db.js";
 import { Metrics } from "./metrics.js";
 import { CONTRACT_KINDS } from "./projector.js";
 
@@ -336,10 +336,19 @@ export function buildServer(
         (SELECT count(*) FROM explorer_transactions)::int transactions,
         (SELECT count(*) FROM explorer_contracts)::int contracts,
         (SELECT count(*) FROM explorer_assets)::int assets,
-        (SELECT max(indexed_at) FROM explorer_blocks) latest_indexed_at`)).rows),
+        (SELECT max(indexed_at) FROM explorer_blocks) latest_indexed_at,
+        (SELECT value FROM projection_meta WHERE key = 'contract_index') contract_index,
+        (SELECT value FROM projection_meta WHERE key = 'master_seqno') master_seqno`)).rows),
       statusCounts("checkpoints", async () => (await db.pool.query("SELECT workchain, shard::text, max(seqno)::int seqno FROM explorer_blocks GROUP BY workchain,shard ORDER BY workchain,shard")).rows),
     ]);
     const count = counts[0]!;
+    // Read with the counts (same cache, same query): committed by the lease
+    // holder, so every replica sees it. The lag grows with the chain even
+    // while no newer progress is committed, and even while block projection
+    // itself is stalled (the node's head).
+    const progress = parseContractIndex(count.contract_index ?? undefined);
+    const checkpoint = Number(count.master_seqno ?? 0);
+    const head = progress === null ? 0 : Math.max(progress.head, Number.isSafeInteger(checkpoint) ? checkpoint : 0, metrics.head);
     return { ok: true, result: {
       blocks: count.blocks,
       transactions: count.transactions,
@@ -350,6 +359,12 @@ export function buildServer(
       masterchain_indexed: metrics.indexed || null,
       masterchain_lag: metrics.head ? Math.max(0, metrics.head - metrics.indexed) : null,
       checkpoints: checkpoints.map((row) => ({ shard: `${row.workchain}:${row.shard}`, seqno: row.seqno })),
+      contract_index: progress === null ? null : {
+        masterchain_indexed: progress.indexed,
+        masterchain_head: head,
+        masterchain_lag: Math.max(0, head - progress.indexed),
+        observed_at: progress.observedAt,
+      },
     } };
   });
 

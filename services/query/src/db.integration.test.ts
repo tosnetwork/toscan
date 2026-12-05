@@ -55,6 +55,18 @@ suite("PostgreSQL projection", () => {
 
   afterAll(async () => db.close());
 
+  it("stores contract-index progress and clears it with a chain reset", async () => {
+    await db.setContractIndex({ indexed: 10, head: 20, observedAt: 30 });
+    expect(await db.contractIndex()).toEqual({ indexed: 10, head: 20, observedAt: 30 });
+    await db.setContractIndex({ indexed: 11, head: 21, observedAt: 31 });
+    expect(await db.contractIndex()).toEqual({ indexed: 11, head: 21, observedAt: 31 });
+    await db.resetChain();
+    expect(await db.contractIndex()).toBeNull();
+    await db.setContractIndex({ indexed: 1, head: 2, observedAt: 3 });
+    await db.setContractIndex(null);
+    expect(await db.contractIndex()).toBeNull();
+  });
+
   it("atomically applies batches and removes transactions retired by replacement", async () => {
     await db.applyBundles([
       bundle(1, [block(1, "one")]),

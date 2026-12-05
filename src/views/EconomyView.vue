@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import ContractIndexNotice from "@/components/ContractIndexNotice.vue";
 import { computed } from "vue";
 import AppIcon from "@/components/AppIcon.vue";
 import LoadState from "@/components/LoadState.vue";
@@ -14,6 +15,7 @@ const maxStatus = computed(() => Math.max(1, ...(data.value?.task_statuses.map((
 <template>
   <div class="container page-container">
     <PageHeading title="Agent economy" description="A chain-derived view of autonomous work, capacity, settlement and disputes." eyebrow="TOS economy"><button class="button button--secondary" type="button" @click="refresh"><AppIcon name="refresh" :size="17" />Refresh</button></PageHeading>
+    <ContractIndexNotice />
     <LoadState :loading="loading" :error="error" @retry="refresh">
       <template v-if="data">
         <section class="metric-strip" aria-label="Agent economy summary">

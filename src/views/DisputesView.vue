@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import ContractIndexNotice from "@/components/ContractIndexNotice.vue";
 import LoadState from "@/components/LoadState.vue";
 import PageHeading from "@/components/PageHeading.vue";
 import PaginationBar from "@/components/PaginationBar.vue";
@@ -21,6 +22,7 @@ const { data, loading, error, refresh } = useAsyncData(
   <div class="container page-container">
     <nav class="breadcrumbs" aria-label="Breadcrumb"><RouterLink to="/tasks">Tasks</RouterLink><span>·</span><span>Disputes</span></nav>
     <PageHeading title="Disputes" description="Contested autonomous-work outcomes and their accountable review state." eyebrow="AI economy" />
+    <ContractIndexNotice />
     <section class="surface page-surface">
       <div class="table-caption"><span>Dispute contracts</span><span>{{ data?.total ?? 0 }} indexed</span></div>
       <LoadState :loading="loading" :error="error" :empty="!data?.items.length" empty-title="No disputes indexed" @retry="refresh">
