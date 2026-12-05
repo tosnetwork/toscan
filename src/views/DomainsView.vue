@@ -30,7 +30,7 @@ watch([status, safe], () => { offset.value = 0; });
         <select v-model="safe" class="filter-select" aria-label="Filter resolution safety"><option value="">All records</option><option value="true">Safe to resolve</option><option value="false">Unsafe to resolve</option></select>
       </div>
     </PageHeading>
-    <ContractIndexNotice />
+    <ContractIndexNotice sticky />
     <section class="surface page-surface">
       <LoadState :loading="loading" :error="error" :empty="Boolean(data && !data.items.length)" empty-title="No .tos domains indexed yet" @retry="refresh">
         <template v-if="data?.items.length">

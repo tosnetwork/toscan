@@ -282,6 +282,8 @@ interface ReadinessOptions {
   maxStaleSeconds: number;
 }
 
+const CONTRACT_INDEX_READ_TIMEOUT_MS = 1_000;
+
 export function buildServer(
   db: ProjectionDb,
   metrics: Metrics,
@@ -340,9 +342,12 @@ export function buildServer(
       statusCounts("checkpoints", async () => (await db.pool.query("SELECT workchain, shard::text, max(seqno)::int seqno FROM explorer_blocks GROUP BY workchain,shard ORDER BY workchain,shard")).rows),
       // Committed by the lease holder; read uncached from shared metadata so
       // every replica sees the current value, and none after a chain reset.
-      // Advisory: if it fails, the status is served without it.
-      db.pool.query<{ key: string; value: string }>("SELECT key, value FROM projection_meta WHERE key IN ('contract_index', 'master_seqno')")
-        .then((result) => result.rows, () => [] as Array<{ key: string; value: string }>),
+      // Advisory: if it fails or is slow, the status is served without it.
+      Promise.race([
+        db.pool.query<{ key: string; value: string }>("SELECT key, value FROM projection_meta WHERE key IN ('contract_index', 'master_seqno')")
+          .then((result) => result.rows, () => [] as Array<{ key: string; value: string }>),
+        new Promise<Array<{ key: string; value: string }>>((resolve) => { setTimeout(() => resolve([]), CONTRACT_INDEX_READ_TIMEOUT_MS).unref(); }),
+      ]),
     ]);
     const meta = new Map(metaRows.map((row) => [row.key, row.value]));
     const progress = parseContractIndex(meta.get("contract_index"));

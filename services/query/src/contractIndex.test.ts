@@ -108,6 +108,18 @@ describe("committing the progress in a projection cycle", () => {
     expect(committed).toEqual([]);
   });
 
+  it("finishes the cycle when recording the progress fails", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    vi.stubGlobal("fetch", async () => json({ ok: true, result: { masterchain_indexed: 150, masterchain_head: 200 } }));
+    const { internals } = cycleHarness(180);
+    const later: string[] = [];
+    (internals as unknown as { db: { setContractIndex: () => Promise<void> } }).db.setContractIndex = async () => { throw new Error("connection terminated"); };
+    internals.syncValidators = async () => { later.push("validators"); };
+    internals.syncAssets = async () => { later.push("assets"); };
+    await expect(internals.projectUnderLease("-9223372036854775808", 180)).resolves.toBeUndefined();
+    expect(later).toEqual(["validators", "assets"]);
+  });
+
   it("keeps the previous progress when the source cannot say", async () => {
     vi.spyOn(console, "error").mockImplementation(() => undefined);
     vi.stubGlobal("fetch", async () => json({}, 503));
@@ -129,8 +141,10 @@ describe("publishing the progress", () => {
   it("serves the committed progress uncached from shared metadata, its lag against the live checkpoint", async () => {
     const meta = new Map<string, string>();
     let failMeta = false;
+    let hangMeta = false;
     const db = { pool: { query: async (sql: string) => {
       if (failMeta && sql.includes("projection_meta")) throw new Error("connection terminated");
+      if (hangMeta && sql.includes("projection_meta")) return new Promise(() => undefined);
       return {
       rows: sql.includes("count(*)") ? [{ blocks: 1, transactions: 1, contracts: 0, assets: 0, latest_indexed_at: null }]
         : sql.includes("projection_meta") ? [...meta].map(([key, value]) => ({ key, value })) : [],
@@ -155,6 +169,14 @@ describe("publishing the progress", () => {
     expect(broken.statusCode).toBe(200);
     expect(broken.json().result.contract_index).toBeNull();
     failMeta = false;
+    // A progress read that never settles does not hold the status up.
+    hangMeta = true;
+    const started = Date.now();
+    const slow = await app.inject("/explorer/status");
+    expect(slow.statusCode).toBe(200);
+    expect(slow.json().result.contract_index).toBeNull();
+    expect(Date.now() - started).toBeLessThan(3_000);
+    hangMeta = false;
     // A chain reset deletes it; the same warm server stops serving it at once.
     meta.delete("contract_index");
     expect(await progress()).toBeNull();

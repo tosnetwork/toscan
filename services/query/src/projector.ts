@@ -145,7 +145,11 @@ export class Projector {
       await this.syncContracts();
       await this.syncStaking();
       // DNS history is applied only up to Query's own checkpoint.
-      if (scanned !== null && dnsSynced) await this.db.setContractIndex({ ...scanned, indexed: Math.min(scanned.indexed, dnsHeight) });
+      if (scanned !== null && dnsSynced) {
+        // Advisory: failing to record it must not fail the projection.
+        await this.db.setContractIndex({ ...scanned, indexed: Math.min(scanned.indexed, dnsHeight) })
+          .catch((error: unknown) => console.error("contract index progress not recorded", error));
+      }
       await this.syncValidators(headSeqno);
       await this.syncGovernance(headSeqno);
       this.lastContractSync = Date.now();

@@ -5,8 +5,9 @@ const api = vi.hoisted(() => ({ getContractIndexProgress: vi.fn() }));
 vi.mock("@/api/explorer", () => ({ getContractIndexProgress: api.getContractIndexProgress }));
 
 import ContractIndexNotice from "./ContractIndexNotice.vue";
+import { runtime } from "@/stores/runtime";
 
-afterEach(() => { api.getContractIndexProgress.mockReset(); vi.useRealTimers(); });
+afterEach(() => { api.getContractIndexProgress.mockReset(); vi.useRealTimers(); runtime.useLive(); });
 
 const index = (indexed: number, head: number) => ({ masterchain_indexed: indexed, masterchain_head: head, masterchain_lag: head - indexed, observed_at: 1 });
 
@@ -54,12 +55,37 @@ it("stays quiet within the healthy lag between copies, when progress is unknown,
   }
 });
 
-it("once shown, stays for the page view and says when the index has caught up", async () => {
+it("on a page that refreshes its records, clears once the index has caught up", async () => {
   vi.useFakeTimers();
   api.getContractIndexProgress
     .mockResolvedValueOnce(index(59379, 184370))
     .mockResolvedValue(index(184400, 184410));
   const wrapper = mount(ContractIndexNotice);
+  await flushPromises();
+  expect(wrapper.find("[data-contract-index-lag]").exists()).toBe(true);
+  await vi.advanceTimersByTimeAsync(31_000);
+  await flushPromises();
+  expect(wrapper.find("[data-contract-index-lag]").exists()).toBe(false);
+  wrapper.unmount();
+});
+
+it("hides when the explorer switches to preview data, even with a live answer", async () => {
+  api.getContractIndexProgress.mockResolvedValue(index(59379, 184370));
+  const wrapper = mount(ContractIndexNotice, { props: { sticky: true } });
+  await flushPromises();
+  expect(wrapper.find("[data-contract-index-lag]").exists()).toBe(true);
+  runtime.usePreview("node unreachable");
+  await flushPromises();
+  expect(wrapper.find("[data-contract-index-lag]").exists()).toBe(false);
+  wrapper.unmount();
+});
+
+it("on a page that does not reload, stays for the page view and says when the index has caught up", async () => {
+  vi.useFakeTimers();
+  api.getContractIndexProgress
+    .mockResolvedValueOnce(index(59379, 184370))
+    .mockResolvedValue(index(184400, 184410));
+  const wrapper = mount(ContractIndexNotice, { props: { sticky: true } });
   await flushPromises();
   expect(wrapper.get("[data-contract-index-lag]").text()).toContain("is catching up");
   await vi.advanceTimersByTimeAsync(31_000);
