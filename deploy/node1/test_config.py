@@ -5,6 +5,7 @@ import importlib.util
 import io
 import os
 import stat
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -68,7 +69,23 @@ class Credentials(unittest.TestCase):
             self.assertEqual(os.stat(path).st_uid, os.getuid())
 
 
+# These exercise the real probe, whose answers are defined only on Linux; the
+# deployment hosts and CI run Linux, so they always run there.
+LINUX_ONLY = "the port probe relies on Linux bind-conflict rules"
+
+
 class PortPreflight(unittest.TestCase):
+    def test_other_kernels_are_refused_rather_than_reported_free(self):
+        import check_ports
+
+        for platform in ("darwin", "freebsd14", "win32"):
+            with (
+                patch.object(check_ports.sys, "platform", platform),
+                self.assertRaisesRegex(RuntimeError, f"Linux bind-conflict rules.*{platform}"),
+            ):
+                check_ports.check_ports([("fixture", "tcp", 1)])
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), LINUX_ONLY)
     def test_occupied_tcp_and_udp_refuse_with_the_service_and_port(self):
         import socket
 
@@ -85,6 +102,7 @@ class PortPreflight(unittest.TestCase):
                 ):
                     check_ports.check_ports([("fixture", protocol, port)])
 
+    @unittest.skipUnless(sys.platform.startswith("linux"), LINUX_ONLY)
     def test_all_ports_are_available_after_the_check(self):
         import socket
 
@@ -97,6 +115,7 @@ class PortPreflight(unittest.TestCase):
         with socket.socket() as released:
             released.bind(("127.0.0.1", port))
 
+    @unittest.skipUnless(sys.platform.startswith("linux"), LINUX_ONLY)
     def test_time_wait_allows_restart_but_a_live_reusable_listener_refuses(self):
         import socket
 
@@ -142,10 +161,7 @@ class PortPreflight(unittest.TestCase):
             self.assertEqual(check_ports.main(["all"]), 2)
         self.assertIn("TOSCAN startup refused: edge TCP port 18083", output.getvalue())
 
-    def test_reserved_range_and_ipv4_only_hosts(self):
-        import errno
-        import socket
-
+    def test_reserved_range_avoids_node_ports(self):
         import check_ports
 
         ports = [port for rows in check_ports.PORTS.values() for _, _, port in rows]
@@ -153,6 +169,14 @@ class PortPreflight(unittest.TestCase):
         self.assertFalse(
             set(ports) & {8080, 8081, 8083, 9100, 30001, 30002, 30003, 30300, 31001}
         )
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), LINUX_ONLY)
+    def test_ipv4_only_hosts(self):
+        import errno
+        import socket
+
+        import check_ports
+
         original = socket.socket
         with original() as candidate:
             candidate.bind(("127.0.0.1", 0))
