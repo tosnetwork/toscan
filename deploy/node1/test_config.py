@@ -4,9 +4,15 @@ import contextlib
 import importlib.util
 import io
 import os
+import shutil
+import sqlite3
 import stat
+import subprocess
 import sys
+import tarfile
 import tempfile
+import threading
+import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -189,6 +195,271 @@ class PortPreflight(unittest.TestCase):
 
         with patch.object(check_ports.socket, "socket", side_effect=ipv4_only):
             check_ports.check_ports([("fixture", "tcp", port)])
+
+
+backup_spec = importlib.util.spec_from_file_location(
+    "toscan_backup", Path(__file__).with_name("backup.py")
+)
+backup = importlib.util.module_from_spec(backup_spec)
+backup_spec.loader.exec_module(backup)
+
+
+class Backup(unittest.TestCase):
+    def setUp(self):
+        self.directory = tempfile.TemporaryDirectory()
+        self.addCleanup(self.directory.cleanup)
+        root = Path(self.directory.name)
+        self.source = root / "source"
+        self.dest = root / "backups"
+        self.source.mkdir()
+        (self.source / "explorer.json").write_text('{"listen":"127.0.0.1:18081"}')
+        with contextlib.closing(sqlite3.connect(self.source / "tosctl-indexer.db")) as db, db:
+            db.execute("CREATE TABLE pairs(id INTEGER PRIMARY KEY, side TEXT)")
+            db.execute("INSERT INTO pairs(side) VALUES ('a'), ('b')")
+        self.addCleanup(os.chmod, self.source, 0o700)
+        self.addCleanup(os.umask, os.umask(0o022))
+
+    def postgres(self, fail=None):
+        def run(args, **kwargs):
+            if fail and fail in args:
+                raise subprocess.CalledProcessError(1, args)
+            if "pg_dump" in args:
+                kwargs["stdout"].write(b"PGDMP fixture")
+            return SimpleNamespace(returncode=0)
+
+        return run
+
+    def at(self, day, hour=0):
+        return backup.datetime(2026, 12, day, hour, tzinfo=backup.timezone.utc)
+
+    def restored_rows(self, archive):
+        out = Path(self.directory.name) / f"restored-{archive.name}"
+        with tarfile.open(archive, "r:gz") as handle:
+            handle.extractall(out, filter="data")
+        restored = out / "toscan-source"
+        self.assertEqual(sorted(path.name for path in restored.iterdir()), ["explorer.json", "tosctl-indexer.db"])
+        with contextlib.closing(sqlite3.connect(restored / "tosctl-indexer.db")) as db:
+            self.assertEqual(db.execute("PRAGMA integrity_check").fetchone(), ("ok",))
+            return db.execute("SELECT count(*) FROM pairs").fetchone()[0]
+
+    def test_snapshots_are_consistent_while_the_service_writes(self):
+        # Every committed transaction adds a pair of rows, so a consistent
+        # snapshot holds an even count; the writer must keep committing
+        # throughout and never hit a busy error.
+        stop, committed, failures = threading.Event(), [0], []
+
+        def writer():
+            try:
+                with contextlib.closing(sqlite3.connect(self.source / "tosctl-indexer.db", timeout=5)) as db:
+                    while not stop.is_set():
+                        with db:
+                            db.execute("INSERT INTO pairs(side) VALUES ('a')")
+                            db.execute("INSERT INTO pairs(side) VALUES ('b')")
+                        committed[0] += 1
+            except Exception as error:  # reported by the assertion below
+                failures.append(error)
+
+        thread = threading.Thread(target=writer)
+        thread.start()
+        try:
+            counts, at_first = [], None
+            for hour in range(5):
+                while committed[0] < (hour + 1) * 50 and thread.is_alive():
+                    time.sleep(0.001)
+                written = backup.backup(self.dest, self.source, now=self.at(1, hour), run=self.postgres())
+                counts.append(self.restored_rows(written[1]))
+                at_first = committed[0] if at_first is None else at_first
+            # The writer kept committing between and during the backups.
+            while committed[0] <= at_first + 50 and thread.is_alive():
+                time.sleep(0.001)
+        finally:
+            stop.set()
+            thread.join()
+        self.assertEqual(failures, [])
+        self.assertTrue(all(count % 2 == 0 for count in counts), counts)
+        self.assertEqual(counts, sorted(counts))
+        self.assertGreater(counts[0], 2)
+        self.assertGreater(committed[0], at_first + 50)
+        self.assertLess(counts[0], counts[-1])
+
+    def test_snapshot_creates_nothing_in_the_service_directory(self):
+        before = sorted(path.name for path in self.source.iterdir())
+        created = []
+        original = backup.sqlite3.connect
+
+        def watched(*args, **kwargs):
+            connection = original(*args, **kwargs)
+            created.extend(set(os.listdir(self.source)) - set(before))
+            return connection
+
+        os.chmod(self.source, 0o500)
+        with patch.object(backup.sqlite3, "connect", side_effect=watched):
+            if os.geteuid() == 0:
+                self.skipTest("root ignores the read-only directory this test relies on")
+            backup.backup(self.dest, self.source, now=self.at(1), run=self.postgres())
+        os.chmod(self.source, 0o700)
+        self.assertEqual(created, [])
+        self.assertEqual(sorted(path.name for path in self.source.iterdir()), before)
+
+    def test_missing_unexpected_or_linked_state_fails_without_a_backup(self):
+        (self.source / "nested").mkdir()
+        self.assertRaisesRegex(backup.BackupError, "unexpected entry.*nested", backup.backup, self.dest, self.source, now=self.at(1), run=self.postgres())
+        (self.source / "nested").rmdir()
+        for index, name in enumerate(("explorer.json", "tosctl-indexer.db")):
+            held, spare = self.source / name, Path(self.directory.name) / name
+            held.rename(spare)
+            self.assertRaisesRegex(backup.BackupError, f"lacks {name}", backup.backup, self.dest, self.source, now=self.at(2 + index), run=self.postgres())
+            spare.rename(held)
+        (self.source / "explorer.json").unlink()
+        os.symlink("/etc/hostname", self.source / "explorer.json")
+        self.assertRaisesRegex(backup.BackupError, "unexpected entry.*explorer.json", backup.backup, self.dest, self.source, now=self.at(5), run=self.postgres())
+        self.assertEqual(sorted(path.name for path in self.dest.iterdir()), [".lock"])
+
+    def test_a_failure_at_any_step_keeps_older_sets_and_publishes_nothing(self):
+        older = backup.backup(self.dest, self.source, now=self.at(1), run=self.postgres())
+        steps = [("pg_dump", None), ("--list", None), ("/dev/null", None), (None, "source")]
+        for hour, (step, where) in enumerate(steps, start=1):
+            if where == "source":
+                (self.source / "nested").mkdir()
+            with self.assertRaises((subprocess.CalledProcessError, backup.BackupError)):
+                backup.backup(self.dest, self.source, now=self.at(2, hour), run=self.postgres(fail=step))
+            if where == "source":
+                (self.source / "nested").rmdir()
+            self.assertEqual(sorted(path.name for path in self.dest.iterdir()), sorted([".lock", *[path.name for path in older]]))
+        renames = []
+
+        def rename_once(source, target):
+            if renames:
+                raise OSError("disk full")
+            os.replace(source, target)
+            renames.append(target)
+
+        with patch.object(backup.os, "rename", side_effect=rename_once):
+            with self.assertRaisesRegex(OSError, "disk full"):
+                backup.backup(self.dest, self.source, now=self.at(3), run=self.postgres())
+        self.assertEqual(len(renames), 1)
+        self.assertFalse(renames[0].exists())
+        self.assertEqual(sorted(path.name for path in self.dest.iterdir()), sorted([".lock", *[path.name for path in older]]))
+
+    def test_retention_counts_complete_sets_by_stamp_and_clears_leftovers(self):
+        self.dest.mkdir(mode=0o700)
+        (self.dest / ".toscan-staging-killed").mkdir()
+        (self.dest / ".toscan-20261130T000000Z.dump.part").write_bytes(b"x")
+        (self.dest / "toscan-20261231T000000Z.dump").write_bytes(b"a stray half from a newer stamp")
+        (self.dest / "unrelated.txt").write_bytes(b"kept")
+        for day in range(1, 6):
+            written = backup.backup(self.dest, self.source, now=self.at(day), run=self.postgres())
+            # Retention must follow stamps, not timestamps a file may carry.
+            os.utime(written[0], (10_000 - day, 10_000 - day))
+        self.assertEqual(
+            sorted(path.name for path in self.dest.iterdir()),
+            [".lock", "toscan-20261203T000000Z.dump", "toscan-20261204T000000Z.dump", "toscan-20261205T000000Z.dump",
+             "toscan-source-20261203T000000Z.tar.gz", "toscan-source-20261204T000000Z.tar.gz",
+             "toscan-source-20261205T000000Z.tar.gz", "unrelated.txt"],
+        )
+        self.assertEqual(stat.S_IMODE(self.dest.stat().st_mode), 0o700)
+        for path in self.dest.glob("toscan-*"):
+            self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600, path.name)
+        with self.assertRaisesRegex(backup.BackupError, "already exists"):
+            backup.backup(self.dest, self.source, now=self.at(5), run=self.postgres())
+
+    def test_a_truncated_archive_is_refused(self):
+        self.dest.mkdir(mode=0o700)
+        part = self.dest / "probe.tar.gz"
+        backup.archive_source(self.source, part, self.dest)
+        part.write_bytes(part.read_bytes()[:-8])
+        with self.assertRaises((tarfile.TarError, EOFError, OSError, backup.BackupError)):
+            backup._verify_archive(part, ["explorer.json", "tosctl-indexer.db"])
+
+    def test_untrusted_destination_and_concurrent_runs_are_refused(self):
+        link = Path(self.directory.name) / "link"
+        os.symlink(self.source, link)
+        self.assertRaisesRegex(backup.BackupError, "not a directory", backup.backup, link, self.source, now=self.at(1), run=self.postgres())
+        self.dest.mkdir(mode=0o700)
+        with patch.object(backup.os, "geteuid", return_value=os.geteuid() + 1):
+            self.assertRaisesRegex(backup.BackupError, "owned by uid", backup.backup, self.dest, self.source, now=self.at(1), run=self.postgres())
+        with backup._lock(self.dest):
+            # The running backup's files must survive a refused second run.
+            active = self.dest / ".toscan-20261201T000000Z.dump.part"
+            active.write_bytes(b"in progress")
+            (self.dest / ".toscan-staging-active").mkdir()
+            self.assertRaisesRegex(backup.BackupError, "another backup is running", backup.backup, self.dest, self.source, now=self.at(1), run=self.postgres())
+            self.assertTrue(active.exists())
+            self.assertTrue((self.dest / ".toscan-staging-active").is_dir())
+        (self.dest / ".lock").unlink()
+        os.symlink(self.source / "explorer.json", self.dest / ".lock")
+        with self.assertRaises(OSError):
+            backup.backup(self.dest, self.source, now=self.at(1), run=self.postgres())
+        (self.dest / ".lock").unlink()
+        (self.dest / ".lock").mkdir()
+        with self.assertRaises((OSError, backup.BackupError)):
+            backup.backup(self.dest, self.source, now=self.at(1), run=self.postgres())
+
+    def test_a_half_set_left_by_a_killed_run_is_cleared_and_the_new_set_is_always_kept(self):
+        self.dest.mkdir(mode=0o700)
+        orphan = self.dest / "toscan-20261130T000000Z.dump"
+        orphan.write_bytes(b"killed between its two renames")
+        for day in (10, 11, 12):
+            for name in (f"toscan-202612{day}T000000Z.dump", f"toscan-source-202612{day}T000000Z.tar.gz"):
+                (self.dest / name).write_bytes(b"newer set")
+        written = backup.backup(self.dest, self.source, now=self.at(1), run=self.postgres())
+        self.assertFalse(orphan.exists())
+        # Three newer sets exist (a clock that went back), yet the set just
+        # written is kept and reported.
+        self.assertTrue(all(path.exists() for path in written))
+
+    def test_cleanup_continues_when_withdrawing_one_file_fails(self):
+        def rename(source, target):
+            if target.name.startswith("toscan-source-"):
+                raise OSError("disk full")
+            os.replace(source, target)
+
+        original = Path.unlink
+
+        def unlink(path, missing_ok=False):
+            if path.name == "toscan-20261201T000000Z.dump":
+                raise PermissionError("cannot withdraw")
+            original(path, missing_ok=missing_ok)
+
+        with (
+            patch.object(backup.os, "rename", side_effect=rename),
+            patch.object(Path, "unlink", unlink),
+            self.assertRaisesRegex(OSError, "disk full"),
+        ):
+            backup.backup(self.dest, self.source, now=self.at(1), run=self.postgres())
+        self.assertEqual([path.name for path in self.dest.glob(".toscan-*.part")], [])
+        # The orphaned half is cleared by the next run.
+        backup.backup(self.dest, self.source, now=self.at(2), run=self.postgres())
+        self.assertEqual(sorted(backup.sets(self.dest)), ["20261202T000000Z"])
+
+    def test_housekeeping_failure_after_publication_keeps_the_new_set(self):
+        with patch.object(backup, "prune", side_effect=PermissionError("read-only")):
+            with self.assertRaisesRegex(backup.BackupError, "was written, but cleaning up older backups failed"):
+                backup.backup(self.dest, self.source, now=self.at(1), run=self.postgres())
+        self.assertEqual(len(backup.sets(self.dest)["20261201T000000Z"]), 2)
+
+    def test_cli_refuses_without_root_and_maps_every_failure_to_exit_1(self):
+        output = io.StringIO()
+        with patch.object(backup.os, "geteuid", return_value=1000), contextlib.redirect_stderr(output):
+            self.assertEqual(backup.main(["--dest", str(self.dest), "--source", str(self.source)]), 2)
+        self.assertIn("root required", output.getvalue())
+        self.assertFalse(self.dest.exists())
+        for failure in (
+            subprocess.CalledProcessError(1, ["runuser"]),
+            EOFError("Compressed file ended before the end-of-stream marker was reached"),
+            backup.zlib.error("invalid stored block lengths"),
+            backup.BackupError("lacks explorer.json"),
+            OSError("No space left on device"),
+        ):
+            output = io.StringIO()
+            with (
+                patch.object(backup.os, "geteuid", return_value=0),
+                patch.object(backup, "backup", side_effect=failure),
+                contextlib.redirect_stderr(output),
+            ):
+                self.assertEqual(backup.main(["--dest", str(self.dest)]), 1, repr(failure))
+            self.assertIn("TOSCAN backup failed", output.getvalue())
+        self.assertEqual(os.umask(0o022), 0o022)
 
 
 if __name__ == "__main__":

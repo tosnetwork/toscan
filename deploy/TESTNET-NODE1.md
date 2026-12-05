@@ -121,16 +121,22 @@ sha256sum /srv/toscan-release.tar.gz
 ```
 
 Compare the archive hash with the build operator's independent receipt. Extract
-to an empty staging directory (never over an active release):
+to an empty staging directory (never over an active release). systemd runs the
+port preflight and the backup from the release as root, so the release must be
+owned and writable by root only. `tar` run as root would keep the build
+account's ownership, so extract into a root-only staging directory without it,
+then check:
 
 ```bash
-install -d -m 0755 /srv/toscan-stage
-tar -xzf /srv/toscan-release.tar.gz -C /srv/toscan-stage
+install -d -m 0700 /srv/toscan-stage
+tar --no-same-owner --no-same-permissions -xzf /srv/toscan-release.tar.gz -C /srv/toscan-stage
 RELEASE=$(cat /srv/toscan-stage/toscan/BUILD-COMMIT)
 test "$RELEASE" = '<REVIEWED_DEPLOYMENT_COMMIT>'
 test ! -e "/opt/toscan/releases/$RELEASE"
+chmod -R go-w,a+rX /srv/toscan-stage/toscan
 mv /srv/toscan-stage/toscan "/opt/toscan/releases/$RELEASE"
 APP="/opt/toscan/releases/$RELEASE"
+test -z "$(find "$APP" \( ! -user root -o -perm /022 \) ! -type l -print -quit)"
 ```
 
 Create dedicated service identities (non-login, no membership in the node's
@@ -163,7 +169,7 @@ Render only explorer units. This does not start anything:
 ```bash
 python3 "$APP/deploy/node1/check_ports.py" all
 python3 "$APP/deploy/node1/render.py" /srv/toscan-units --release "$APP"
-install -m 0644 /srv/toscan-units/toscan*.service /srv/toscan-units/toscan.slice /etc/systemd/system/
+install -m 0644 /srv/toscan-units/toscan*.service /srv/toscan-units/toscan*.timer /srv/toscan-units/toscan.slice /etc/systemd/system/
 install -d -m 0755 /etc/systemd/system/postgresql@16-main.service.d
 install -m 0644 /srv/toscan-units/postgresql-16-main.conf /etc/systemd/system/postgresql@16-main.service.d/toscan.conf
 install -m 0644 /srv/toscan-units/postgresql.conf /etc/postgresql/16/main/conf.d/toscan.conf
@@ -265,8 +271,9 @@ UDP/replies permitted under existing host policy.
 
 ```bash
 stat -c '%U %a' /etc/toscan/query.env /etc/toscan/edge.env /etc/toscan/tunnel-token
-systemd-analyze verify /srv/toscan-units/toscan*.service /srv/toscan-units/toscan.slice
+systemd-analyze verify /srv/toscan-units/toscan*.service /srv/toscan-units/toscan*.timer /srv/toscan-units/toscan.slice
 systemctl enable --now toscan-source.service toscan-query.service toscan-edge.service toscan-tunnel.service
+systemctl enable --now toscan-backup.timer
 systemctl is-active toscan-source toscan-query toscan-edge toscan-tunnel
 curl --fail http://localhost:18081/explorer/staking
 curl --fail http://localhost:18082/healthz
@@ -409,13 +416,61 @@ No unmeasured disk-size promise fits a 77 GiB volume. Set a daily alert and insp
 hourly during catch-up. Source retains 345600 blocks; PostgreSQL is not bounded by
 that source setting, so the disk alert is mandatory.
 
-Before upgrades, back up the explorer only to a separately provisioned backup
-volume, not another file on a nearly full root filesystem:
+`toscan-backup.timer` runs `backup.py` daily at 03:30 UTC while the explorer
+keeps serving. Each run writes one set to `/var/backups/toscan` (root, 0700): a
+`toscan-<UTC>.dump` from `pg_dump -Fc`, and a `toscan-source-<UTC>.tar.gz` of the
+source service's `explorer.json` and index. Both files are 0600 and the source
+archive is sensitive: `explorer.json` can hold the node RPC key.
+
+- The source service writes its SQLite index continuously, so the script never
+  archives that file. It copies the database with SQLite's online backup API,
+  read-only, into memory under one short read lock (the service's writer waits
+  on its busy timeout), checks the copy with `PRAGMA integrity_check`, and
+  archives the copy. Both state files must be present, and anything other than
+  regular files and SQLite side files fails the run.
+- The dump is verified by restoring it to `/dev/null`, and the archive by
+  reading its whole gzip stream and every member back.
+- Both files are written as hidden `.part` files and renamed only once both
+  verify. A run that fails before then publishes nothing and leaves older sets
+  alone. A failure while cleaning up older sets afterwards fails the unit with
+  a message saying the new set was written, and the new set stays.
+- Retention keeps the newest three complete sets by stamp, and always the set
+  just written (so after the clock goes back there may be four). A lock
+  refuses a second run on the same directory, and leftovers of a killed run,
+  including half a set, are cleared at the next start.
+- A failure, or a run longer than 30 minutes, fails the unit; check with
+  `systemctl status toscan-backup`.
+
+Before upgrades, run it once and check the result:
 
 ```bash
-runuser -u postgres -- pg_dump -p 18080 -Fc toscan > <BACKUP_VOLUME>/toscan.dump
+systemctl start toscan-backup && journalctl -u toscan-backup -n 3 -o cat
+```
+
+To keep the daily sets on a separately provisioned backup volume instead of the
+root filesystem, add a drop-in for `toscan-backup.service` that clears
+`ExecStart=`, repeats it with `--dest <BACKUP_VOLUME>/toscan`, and adds
+`ReadWritePaths=<BACKUP_VOLUME>`. The destination must be a directory owned by
+root.
+
+To restore the source service's state, run this as one script so it stops at
+the first error. It extracts into fresh staging and checks the result before
+touching the service, keeps the current state under a unique name, and hands
+ownership back (extracted as root, the files are owned by root):
+
+```bash
+set -eu
+ARCHIVE=<ARCHIVE>
+STAGE=$(mktemp -d /root/toscan-restore.XXXXXX)
+tar -xzf "$ARCHIVE" -C "$STAGE"
+test -f "$STAGE/toscan-source/tosctl-indexer.db"
+test -f "$STAGE/toscan-source/explorer.json"
 systemctl stop toscan-source
-cp -a /var/lib/toscan-source <BACKUP_VOLUME>/toscan-source
+mv -T /var/lib/toscan-source "/var/lib/toscan-source.before-restore-$(date -u +%Y%m%dT%H%M%S.%NZ)"
+mv -T "$STAGE/toscan-source" /var/lib/toscan-source
+chown -R toscan-source:toscan-source /var/lib/toscan-source
+chmod 0700 /var/lib/toscan-source
+rmdir "$STAGE"
 systemctl start toscan-source
 ```
 
@@ -429,8 +484,8 @@ Owner switches the Worker to its previous immutable deployment or a maintenance
 response. Coordinator stops **only** explorer services:
 
 ```bash
-systemctl stop toscan-tunnel toscan-edge toscan-query toscan-source
-systemctl disable toscan-tunnel toscan-edge toscan-query toscan-source
+systemctl stop toscan-backup.timer toscan-backup.service toscan-tunnel toscan-edge toscan-query toscan-source
+systemctl disable toscan-backup.timer toscan-tunnel toscan-edge toscan-query toscan-source
 ```
 
 Leave PostgreSQL data intact. If necessary stop the dedicated
