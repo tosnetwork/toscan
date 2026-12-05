@@ -269,13 +269,11 @@ def backup(dest: Path, source: Path, now: datetime | None = None, run=None) -> l
                 published.append(final)
             _fsync_path(dest)
         except BaseException:
-            # Half a set is not a backup: withdraw anything this run published.
-            for path in published:
+            # Half a set is not a backup: withdraw anything this run published,
+            # and its unpublished parts. On success the parts are already gone.
+            for path in [*published, *parts]:
                 path.unlink(missing_ok=True)
             raise
-        finally:
-            for part in parts:
-                part.unlink(missing_ok=True)
         # The set is published and complete. Housekeeping failures from here
         # on are reported as such and never withdraw it; the next run, under
         # the same lock, clears whatever is left.

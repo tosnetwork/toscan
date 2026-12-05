@@ -431,10 +431,13 @@ archive is sensitive: `explorer.json` can hold the node RPC key.
 - The dump is verified by restoring it to `/dev/null`, and the archive by
   reading its whole gzip stream and every member back.
 - Both files are written as hidden `.part` files and renamed only once both
-  verify. A failed run publishes nothing and leaves older sets alone.
-  Retention keeps the newest three complete sets by stamp. A lock refuses a
-  second run on the same directory, and leftovers of a killed run are cleared
-  at the next start.
+  verify. A run that fails before then publishes nothing and leaves older sets
+  alone. A failure while cleaning up older sets afterwards fails the unit with
+  a message saying the new set was written, and the new set stays.
+- Retention keeps the newest three complete sets by stamp, and always the set
+  just written (so after the clock goes back there may be four). A lock
+  refuses a second run on the same directory, and leftovers of a killed run,
+  including half a set, are cleared at the next start.
 - A failure, or a run longer than 30 minutes, fails the unit; check with
   `systemctl status toscan-backup`.
 
@@ -450,17 +453,24 @@ root filesystem, add a drop-in for `toscan-backup.service` that clears
 `ReadWritePaths=<BACKUP_VOLUME>`. The destination must be a directory owned by
 root.
 
-To restore the source service's state (extracted as root, the files are owned
-by root, so ownership is handed back):
+To restore the source service's state, run this as one script so it stops at
+the first error. It extracts into fresh staging and checks the result before
+touching the service, keeps the current state under a unique name, and hands
+ownership back (extracted as root, the files are owned by root):
 
 ```bash
+set -eu
+ARCHIVE=<ARCHIVE>
+STAGE=$(mktemp -d /root/toscan-restore.XXXXXX)
+tar -xzf "$ARCHIVE" -C "$STAGE"
+test -f "$STAGE/toscan-source/tosctl-indexer.db"
+test -f "$STAGE/toscan-source/explorer.json"
 systemctl stop toscan-source
-install -d -m 0700 /root/toscan-restore
-tar -xzf <ARCHIVE> -C /root/toscan-restore
-mv /var/lib/toscan-source /var/lib/toscan-source.before-restore
-mv /root/toscan-restore/toscan-source /var/lib/toscan-source
+mv -T /var/lib/toscan-source "/var/lib/toscan-source.before-restore-$(date -u +%Y%m%dT%H%M%S.%NZ)"
+mv -T "$STAGE/toscan-source" /var/lib/toscan-source
 chown -R toscan-source:toscan-source /var/lib/toscan-source
 chmod 0700 /var/lib/toscan-source
+rmdir "$STAGE"
 systemctl start toscan-source
 ```
 
