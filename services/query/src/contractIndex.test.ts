@@ -128,10 +128,14 @@ describe("committing the progress in a projection cycle", () => {
 describe("publishing the progress", () => {
   it("serves the committed progress uncached from shared metadata, its lag against the live checkpoint", async () => {
     const meta = new Map<string, string>();
-    const db = { pool: { query: async (sql: string) => ({
+    let failMeta = false;
+    const db = { pool: { query: async (sql: string) => {
+      if (failMeta && sql.includes("projection_meta")) throw new Error("connection terminated");
+      return {
       rows: sql.includes("count(*)") ? [{ blocks: 1, transactions: 1, contracts: 0, assets: 0, latest_indexed_at: null }]
         : sql.includes("projection_meta") ? [...meta].map(([key, value]) => ({ key, value })) : [],
-    }) } } as unknown as ProjectionDb;
+      };
+    } } } as unknown as ProjectionDb;
     const metrics = new Metrics();
     const app = buildServer(db, metrics);
     const progress = async () => (await app.inject("/explorer/status")).json().result.contract_index;
@@ -145,6 +149,12 @@ describe("publishing the progress", () => {
     // Block projection stalls too (the checkpoint stops), but the node's head moves on.
     metrics.head = 184600;
     expect(await progress()).toMatchObject({ masterchain_head: 184600, masterchain_lag: 125221 });
+    // The advisory read failing never breaks the status itself.
+    failMeta = true;
+    const broken = await app.inject("/explorer/status");
+    expect(broken.statusCode).toBe(200);
+    expect(broken.json().result.contract_index).toBeNull();
+    failMeta = false;
     // A chain reset deletes it; the same warm server stops serving it at once.
     meta.delete("contract_index");
     expect(await progress()).toBeNull();

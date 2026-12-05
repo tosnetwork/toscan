@@ -1296,6 +1296,17 @@ export async function getAgents(limit = 100): Promise<Agent[]> {
   return (await getAgentsPage(0, limit)).items;
 }
 
+/**
+ * The contract index's progress, read live only. The notice is advisory: its
+ * failure must never switch the explorer to preview data, and preview data
+ * has no index to be behind.
+ */
+export async function getContractIndexProgress(): Promise<ExplorerIndexStatus["contract_index"]> {
+  if (runtime.mode.value === "preview") return null;
+  const value = await serviceApi.get<{ ok: boolean; result: ExplorerIndexStatus }>("/explorer/status");
+  return value.result.contract_index ?? null;
+}
+
 export async function getExplorerStatus(): Promise<ExplorerIndexStatus | null> {
   return withPreview(
     () => serviceApi.get<{ ok: boolean; result: ExplorerIndexStatus }>("/explorer/status")

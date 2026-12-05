@@ -340,7 +340,9 @@ export function buildServer(
       statusCounts("checkpoints", async () => (await db.pool.query("SELECT workchain, shard::text, max(seqno)::int seqno FROM explorer_blocks GROUP BY workchain,shard ORDER BY workchain,shard")).rows),
       // Committed by the lease holder; read uncached from shared metadata so
       // every replica sees the current value, and none after a chain reset.
-      db.pool.query<{ key: string; value: string }>("SELECT key, value FROM projection_meta WHERE key IN ('contract_index', 'master_seqno')").then((result) => result.rows),
+      // Advisory: if it fails, the status is served without it.
+      db.pool.query<{ key: string; value: string }>("SELECT key, value FROM projection_meta WHERE key IN ('contract_index', 'master_seqno')")
+        .then((result) => result.rows, () => [] as Array<{ key: string; value: string }>),
     ]);
     const meta = new Map(metaRows.map((row) => [row.key, row.value]));
     const progress = parseContractIndex(meta.get("contract_index"));

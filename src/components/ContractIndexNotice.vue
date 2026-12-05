@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
-import { getExplorerStatus } from "@/api/explorer";
+import { getContractIndexProgress } from "@/api/explorer";
 import type { ExplorerIndexStatus } from "@/api/types";
 import { useAsyncData } from "@/composables/useAsyncData";
 import { useLocale } from "@/i18n";
@@ -12,8 +12,10 @@ const props = defineProps<{
 }>();
 
 /**
- * The source scans every 10 s, so a lag of a few dozen blocks is its normal
- * rhythm (the chain makes about two a second). Beyond this it is catching up.
+ * Healthy lag: the source scans every 10 s and Query copies its records every
+ * 60 s (QUERY_CONTRACT_SYNC_MS), so at about two blocks a second the published
+ * progress is up to about 150 blocks behind between copies. Beyond twice that
+ * it is a real backlog.
  *
  * Advisory, and meant for real backlogs. Its absence is not a guarantee of
  * completeness: the height is the source's scan progress, and the source can
@@ -21,25 +23,30 @@ const props = defineProps<{
  * while their historical proof is unavailable); and a list read just before a
  * large catch-up can meet a status read just after it.
  */
-const CONTRACT_INDEX_NOTICE_LAG = 60;
+const CONTRACT_INDEX_NOTICE_LAG = 300;
 
 type Progress = NonNullable<ExplorerIndexStatus["contract_index"]>;
-const { data } = useAsyncData(getExplorerStatus, [], { refreshInterval: 30_000, retry: false });
+const { data } = useAsyncData(getContractIndexProgress, [], { refreshInterval: 30_000, retry: false });
 // Once shown, the notice stays for this page view, with the latest figures:
 // the lists on the page were loaded while the index was behind and are not
 // reloaded when it catches up, so clearing it would vouch for them.
 const behind = ref<Progress | null>(null);
-watch(() => data.value?.contract_index, (index) => {
+watch(data, (index) => {
   if (!index) return;
   if (behind.value !== null || index.masterchain_lag > CONTRACT_INDEX_NOTICE_LAG) behind.value = index;
 });
 const { t } = useLocale();
+// Shown earlier, now within the healthy lag: say so, and that this page's
+// lists predate it.
+const caughtUp = computed(() => behind.value !== null && behind.value.masterchain_lag <= CONTRACT_INDEX_NOTICE_LAG);
 const progress = computed(() => behind.value
   ? t("Its scan has reached masterchain block #{indexed}; the chain is at #{head}.")
     .replace("{indexed}", formatInteger(behind.value.masterchain_indexed))
     .replace("{head}", formatInteger(behind.value.masterchain_head))
   : "");
-const consequence = computed(() => props.scope === "staking"
+const consequence = computed(() => caughtUp.value
+  ? t("Parts of this page were loaded while it was behind; reload to see the latest records.")
+  : props.scope === "staking"
   ? t("Recently created nominator pools may be missing, so pool records and totals below may be incomplete.")
   : t("Recently created records may be missing, so the lists and counts below may be incomplete."));
 </script>
@@ -48,7 +55,7 @@ const consequence = computed(() => props.scope === "staking"
   <!-- The live region is always mounted, so the warning is announced when it appears. -->
   <div role="status" class="contract-index-status">
     <div v-if="behind" class="contract-index-notice" data-contract-index-lag>
-      <strong>{{ t('The contract index is catching up') }}</strong>
+      <strong>{{ caughtUp ? t('The contract index has caught up') : t('The contract index is catching up') }}</strong>
       <span>{{ progress }} {{ consequence }}</span>
     </div>
   </div>
