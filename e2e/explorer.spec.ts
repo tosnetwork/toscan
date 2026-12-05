@@ -105,6 +105,9 @@ test("global search and keyboard shortcut resolve canonical identities", async (
   await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
   await page.reload();
   await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
+  // The theme applies before routing; wait for the page's search to exist
+  // so the shortcut's listener is installed.
+  await expect(page.locator('input[aria-label="Search TOS Network"]:visible').first()).toBeVisible();
   await page.keyboard.press("/");
   const search = page.locator('input[aria-label="Search TOS Network"]:focus');
   await expect(search).toHaveCount(1);
@@ -117,9 +120,12 @@ test("global search and keyboard shortcut resolve canonical identities", async (
 
 test("advanced search, verified evidence, governance history and local watchlist are usable", async ({ page }) => {
   await page.goto("/blocks");
+  // Open the menu only once the route has resolved; resolving it closes the menu.
+  await expect(page.getByRole("heading", { name: "Blocks", exact: true }).first()).toBeVisible();
   if ((page.viewportSize()?.width ?? 1_000) < 700) {
     await page.getByRole("button", { name: "Toggle navigation" }).click();
   }
+  await expect(page.locator('input[aria-label="Search TOS Network"]:visible').first()).toBeVisible();
   await page.keyboard.press("/");
   const search = page.locator('input[aria-label="Search TOS Network"]:focus');
   await search.fill(agent.slice(0, 24));

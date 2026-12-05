@@ -25,6 +25,12 @@ const { theme, cycleTheme } = useTheme();
 const { locale, locales, setLocale, t } = useLocale();
 const networkName = (import.meta.env.VITE_TOS_NETWORK || "mainnet").toUpperCase();
 const isHome = computed(() => route.name === "home");
+// Until the first navigation resolves (a lazy page may still be loading)
+// the route matches nothing: whether this is the home page is unknown, and
+// resolving it closes the mobile menu. Search boxes stay out until then;
+// rendered and then removed, they would take typed input and drop it.
+const routed = computed(() => route.matched.length > 0);
+const showHeaderSearch = computed(() => routed.value && !isHome.value);
 
 const navigation: NavigationGroup[] = [
   {
@@ -103,7 +109,7 @@ watch(() => route.fullPath, () => {
           <span>{{ t('Read-only chain evidence') }}</span>
         </div>
         <div class="utility-actions">
-          <div v-if="!isHome" class="header-search"><GlobalSearch /></div>
+          <div v-if="showHeaderSearch" class="header-search"><GlobalSearch /></div>
           <label class="locale-picker"><span class="sr-only">Language</span><select :value="locale" aria-label="Language" @change="setLocale(($event.target as HTMLSelectElement).value as Locale)"><option v-for="item in locales" :key="item" :value="item">{{ item === 'en' ? 'EN' : item === 'zh-CN' ? '中文' : '日本語' }}</option></select></label>
           <button class="icon-button" type="button" :title="`Theme: ${theme}`" :aria-label="`Change theme. Current: ${theme}`" @click="cycleTheme">
             <AppIcon name="sun" />
@@ -135,7 +141,7 @@ watch(() => route.fullPath, () => {
     </div>
 
     <div v-if="open" class="mobile-panel">
-      <GlobalSearch />
+      <GlobalSearch v-if="routed" />
       <nav aria-label="Mobile navigation">
         <RouterLink class="mobile-home" to="/" @click="open = false">{{ t('Home') }}</RouterLink>
         <section v-for="group in navigation" :key="group.label">
