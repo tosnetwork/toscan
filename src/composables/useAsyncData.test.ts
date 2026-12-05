@@ -5,9 +5,9 @@ import { useAsyncData } from "./useAsyncData";
 import { ExplorerFailure } from "@/api/failure";
 import { TransportError } from "@/api/jsonRpc";
 
-function mountLoader(loader: () => Promise<unknown>) {
+function mountLoader(loader: () => Promise<unknown>, refreshInterval?: number) {
   let state!: ReturnType<typeof useAsyncData>;
-  const wrapper = mount(defineComponent({ setup() { state = useAsyncData(loader); return () => h("div"); } }));
+  const wrapper = mount(defineComponent({ setup() { state = useAsyncData(loader, [], { refreshInterval }); return () => h("div"); } }));
   return { wrapper, state: () => state };
 }
 
@@ -47,5 +47,41 @@ describe("useAsyncData retry policy", () => {
     expect(state().data.value).toBe("ok");
     expect(state().error.value).toBeNull();
     wrapper.unmount();
+  });
+
+  it("runs a retry that fell due while the tab was hidden when the tab returns", async () => {
+    let visibility: DocumentVisibilityState = "visible";
+    vi.spyOn(document, "visibilityState", "get").mockImplementation(() => visibility);
+    const loader = vi.fn(async () => { throw new TransportError("TOS RPC is unavailable"); });
+    const { wrapper } = mountLoader(loader);
+    await settle();
+    visibility = "hidden";
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(loader).toHaveBeenCalledTimes(1);
+    visibility = "visible";
+    document.dispatchEvent(new Event("visibilitychange"));
+    await settle();
+    expect(loader).toHaveBeenCalledTimes(2);
+    wrapper.unmount();
+  });
+
+  it("stops polling a final answer and does not poll ahead of an outage's backoff", async () => {
+    const final = vi.fn(async () => { throw new ExplorerFailure("gone", "not_found"); });
+    const polled = mountLoader(final, 1_000);
+    await settle();
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(final).toHaveBeenCalledTimes(1);
+    polled.wrapper.unmount();
+
+    const outage = vi.fn(async () => { throw new TransportError("TOS RPC is unavailable"); });
+    const backing = mountLoader(outage, 1_000);
+    await settle();
+    await vi.advanceTimersByTimeAsync(1_999);
+    expect(outage).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(outage).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(3_999);
+    expect(outage).toHaveBeenCalledTimes(2);
+    backing.wrapper.unmount();
   });
 });

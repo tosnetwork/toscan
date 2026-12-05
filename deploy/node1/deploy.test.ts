@@ -7,7 +7,7 @@ import { execFileSync } from 'node:child_process';
 import { Readable } from 'node:stream';
 import worker from '../cloudflare/worker.mjs';
 import { receive } from './receive-uptime.mjs';
-import { createEdgeServer, createReadQueue } from './edge.mjs';
+import { ACTIVE_READS, WAITING_READS, createEdgeServer, createReadQueue } from './edge.mjs';
 import { route, reads } from './routes.mjs';
 
 const schema = JSON.parse(await readFile(new URL('../../src/data/uptime/validators-uptime.v1.schema.json', import.meta.url), 'utf8'));
@@ -147,7 +147,7 @@ it.each([7, 20])('queues a page burst of %i reads without shedding', async (coun
   }
 });
 
-it('keeps upstream work at four, drains FIFO, and sheds a full queue under sustained load', async () => {
+it('keeps upstream work bounded, drains FIFO, and sheds a full queue under sustained load', async () => {
   const { request } = await import('node:http');
   let releaseUpstream: () => void = () => {};
   const held = new Promise<void>(resolve => { releaseUpstream = resolve; });
@@ -171,7 +171,8 @@ it('keeps upstream work at four, drains FIFO, and sheds a full queue under susta
   let rejected = 0;
   let queueIsFull: () => void = () => {};
   const saturated = new Promise<void>(resolve => { queueIsFull = resolve; });
-  const pending = Array.from({ length: 72 }, (_, id) => new Promise<number>((resolve, reject) => {
+  const total = ACTIVE_READS + WAITING_READS + 4;
+  const pending = Array.from({ length: total }, (_, id) => new Promise<number>((resolve, reject) => {
     const req = request({ hostname: '127.0.0.1', port: address.port, path: `/tos-service-api/explorer/status?id=${id}` }, res => {
       res.resume(); res.on('end', () => {
         if (res.statusCode === 503 && ++rejected === 4) queueIsFull();
@@ -184,13 +185,13 @@ it('keeps upstream work at four, drains FIFO, and sheds a full queue under susta
   try {
     await saturated;
     expect(rejected).toBe(4);
-    expect(started).toHaveLength(4);
+    expect(started).toHaveLength(ACTIVE_READS);
     releaseUpstream();
     const codes = await Promise.all(pending);
-    expect(codes.filter(code => code === 200)).toHaveLength(68);
+    expect(codes.filter(code => code === 200)).toHaveLength(ACTIVE_READS + WAITING_READS);
     expect(codes.filter(code => code === 503)).toHaveLength(4);
-    expect(peak).toBe(4);
-    expect(started).toEqual(arrived.slice(0, 68));
+    expect(peak).toBe(ACTIVE_READS);
+    expect(started).toEqual(arrived.slice(0, ACTIVE_READS + WAITING_READS));
   } finally {
     clearTimeout(saturationTimeout);
     releaseUpstream(); await Promise.allSettled(pending);
@@ -204,7 +205,7 @@ it('expires queued waits, removes disconnected waiters, and reuses permits witho
   const response = () => Object.assign(new EventEmitter(), { destroyed: false });
   vi.useFakeTimers();
   const admit = createReadQueue();
-  const busy = await Promise.all(Array.from({ length: 4 }, () => admit(response())));
+  const busy = await Promise.all(Array.from({ length: ACTIVE_READS }, () => admit(response())));
   const disconnected = response(), expired = response();
   const cancelled = admit(disconnected);
   const timedOut = admit(expired);
@@ -225,4 +226,47 @@ it('expires queued waits, removes disconnected waiters, and reuses permits witho
     expect(typeof next).toBe('function');
     next?.();
   } finally { for (const release of busy) release?.(); vi.useRealTimers(); }
+});
+
+describe('visitor attribution for the node read budget', () => {
+  it('Worker names the visitor from Cloudflare only, never from a request header', async () => {
+    const send = vi.fn().mockResolvedValue(new Response('{}'));
+    const env = { ORIGIN_VPC: { fetch: send }, ASSETS: { fetch: vi.fn() } };
+    await worker.fetch(new Request('https://scan.example/tos-rpc/getMasterchainInfo', { method: 'POST', body: '{}', headers: { 'CF-Connecting-IP': '203.0.113.7', 'X-Toscan-Client-Ip': '198.51.100.1' } }), env);
+    expect(send.mock.calls[0]?.[1].headers['X-Toscan-Client-Ip']).toBe('203.0.113.7');
+    await worker.fetch(new Request('https://scan.example/tos-rpc/getMasterchainInfo', { method: 'POST', body: '{}', headers: { 'X-Toscan-Client-Ip': '198.51.100.1' } }), env);
+    expect(send.mock.calls[1]?.[1].headers['X-Toscan-Client-Ip']).toBeUndefined();
+  });
+
+  it('edge passes a well-formed visitor address to the node as X-Real-IP, for node reads only', async () => {
+    const upstream = vi.fn(async () => new Response('{}'));
+    vi.stubGlobal('fetch', upstream);
+    const server = createEdgeServer({});
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+    const address = server.address();
+    if (!address || typeof address === 'string') throw new Error('missing listener');
+    const { request } = await import('node:http');
+    const call = (path: string, visitor: string, method = 'POST') => new Promise<void>((resolve, reject) => {
+      const req = request({ hostname: '127.0.0.1', port: address.port, path, method, headers: { 'x-toscan-client-ip': visitor, 'content-type': 'application/json' } }, res => { res.resume(); res.on('end', () => resolve()); });
+      req.on('error', reject); req.end(method === 'POST' ? '{}' : undefined);
+    });
+    const sent = (index: number) => (upstream.mock.calls[index] as unknown as [string, { headers: Record<string, string> }])[1].headers;
+    try {
+      await call('/tos-rpc/getMasterchainInfo', '203.0.113.7');
+      expect(sent(0)['X-Real-IP']).toBe('203.0.113.7');
+      await call('/tos-rpc/getMasterchainInfo', '2001:db8::1');
+      expect(sent(1)['X-Real-IP']).toBe('2001:db8::1');
+      for (const bad of ['not-an-ip', '203.0.113.7, 10.0.0.1', '999.1.1.1']) {
+        await call('/tos-rpc/getMasterchainInfo', bad);
+      }
+      expect(sent(2)['X-Real-IP']).toBeUndefined();
+      expect(sent(3)['X-Real-IP']).toBeUndefined();
+      expect(sent(4)['X-Real-IP']).toBeUndefined();
+      await call('/tos-service-api/explorer/status', '203.0.113.7', 'GET');
+      expect(sent(5)['X-Real-IP']).toBeUndefined();
+    } finally {
+      vi.unstubAllGlobals(); server.closeAllConnections();
+      await new Promise<void>(resolve => server.close(() => resolve()));
+    }
+  });
 });

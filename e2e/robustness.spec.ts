@@ -16,6 +16,9 @@ const LONG = "a".repeat(3000);
 const e = encodeURIComponent;
 const RAW_ERROR = /\[Error :|lookupBlock:|getTransactions:|ltdb|failed \(\d{3}\)|TypeError|ReferenceError|\bundefined\b|\bNaN\b|\[object Object\]|Cannot read|is not a function/;
 
+// An address with no state is none of the indexed contract kinds on any network.
+const NOBODY = `0:${"12".repeat(32)}`;
+
 interface Samples { tx: { account: string; lt: string; hash: string }; message: string | null; block: number; validator: { validator_id?: string; key_id?: string; adnl_address?: string } | null }
 
 async function samples(page: Page): Promise<Samples> {
@@ -23,12 +26,15 @@ async function samples(page: Page): Promise<Samples> {
   const transactions = (await api("transactions?limit=50")).result as Array<{ account: string; lt: string; hash: string; in_msg_hash?: string | null }>;
   const tx = transactions[0];
   if (!tx) throw new Error("the deployment has no indexed transactions to sample");
-  const status = (await api("status")).result as { masterchain_indexed: number };
+  // A recent indexed masterchain block is inside the node's retained history.
+  const blocks = (await api("blocks?limit=50")).result as Array<{ workchain: number; seqno: number }>;
+  const block = blocks.find((item) => item.workchain === -1)?.seqno;
+  if (!block) throw new Error("the deployment has no indexed masterchain blocks to sample");
   const validators = await api("validators").catch(() => null) as { result?: { validator_set?: { validators?: Samples["validator"][] } } } | null;
   return {
     tx,
     message: transactions.find((item) => item.in_msg_hash)?.in_msg_hash ?? null,
-    block: Math.max(1, Math.floor(status.masterchain_indexed / 2)),
+    block,
     validator: validators?.result?.validator_set?.validators?.[0] ?? null,
   };
 }
@@ -42,6 +48,8 @@ async function visit(page: Page, path: string, expected: Outcome): Promise<void>
   await page.goto(path);
   const main = page.locator("main");
   await expect(main).not.toContainText("Loading verified network data", { timeout: 25_000 });
+  // Settled means something is on screen: the page heading or a failure notice.
+  await expect(page.locator("main h1, main [data-failure]").first()).toBeVisible({ timeout: 10_000 });
   const failure = await page.locator("[data-failure]").first().getAttribute("data-failure", { timeout: 1_000 }).catch(() => null);
   const text = await main.innerText();
   expect(text, `${path} shows raw error text`).not.toMatch(RAW_ERROR);
@@ -53,7 +61,8 @@ async function visit(page: Page, path: string, expected: Outcome): Promise<void>
     await expect(page.getByRole("button", { name: /Try again/ })).toHaveCount(0);
     let requests = 0;
     page.on("request", (request) => { if (/\/(tos-rpc|tos-service-api)\//.test(request.url())) requests += 1; });
-    await page.waitForTimeout(5_000);
+    // Validator and pool pages poll every 15 s; watch one full interval there.
+    await page.waitForTimeout(/^\/(validator|staking\/pool)\//.test(path) ? 16_000 : 5_000);
     expect(requests, `${path} keeps asking after a final answer`).toBe(0);
   }
   const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
@@ -109,25 +118,27 @@ test.describe("detail pages", () => {
     ["transaction very long", () => `/tx/${LONG}/1/${LONG}`, "invalid"],
     ["message missing", () => `/message/${e(`${"B".repeat(43)}=`)}`, "not_found"],
     ["message garbage", () => `/message/${e(XSS)}`, "invalid"],
-    ["unused address", () => `/address/${e(`0:${"12".repeat(32)}`)}`, "content"],
+    ["unused address", () => `/address/${e(NOBODY)}`, "content"],
+    ["double-signed workchain", (s) => `/block/%2B-1/${e(SHARD)}/${String(s.block).padStart(12, "0")}`, "invalid"],
+    ["zero-padded block number", (s) => `/block/-1/${e(SHARD)}/${String(s.block).padStart(12, "0")}`, "content"],
     ["uppercase address", (s) => `/address/${e(s.tx.account.toUpperCase())}`, "content"],
     ["short address", () => `/address/${e("-1:abcd")}`, "invalid"],
     ["sql address", () => `/address/${e(SQL)}`, "invalid"],
     ["script address", () => `/address/${e(XSS)}`, "invalid"],
     ["emoji address", () => `/address/${e("😀漢字")}`, "invalid"],
     ["very long address", () => `/address/${LONG}`, "invalid"],
-    ["wallet as token", (s) => `/token/${e(s.tx.account)}`, "not_found"],
+    ["unused address as token", () => `/token/${e(NOBODY)}`, "not_found"],
     ["garbage token", () => `/token/${e(XSS)}`, "invalid"],
     ["missing domain", () => "/domain/nothere-robustness.tos", "not_found"],
-    ["wallet as agent", (s) => `/agent/${e(s.tx.account)}`, "not_found"],
-    ["wallet as task", (s) => `/task/${e(s.tx.account)}`, "not_found"],
+    ["unused address as agent", () => `/agent/${e(NOBODY)}`, "not_found"],
+    ["unused address as task", () => `/task/${e(NOBODY)}`, "not_found"],
     ["garbage task", () => "/task/garbage", "invalid"],
-    ["wallet as service", (s) => `/service/${e(s.tx.account)}`, "not_found"],
-    ["wallet as dispute", (s) => `/dispute/${e(s.tx.account)}`, "not_found"],
-    ["wallet as pool", (s) => `/staking/pool/${e(s.tx.account)}`, "not_found"],
+    ["unused address as service", () => `/service/${e(NOBODY)}`, "not_found"],
+    ["unused address as dispute", () => `/dispute/${e(NOBODY)}`, "not_found"],
+    ["unused address as pool", () => `/staking/pool/${e(NOBODY)}`, "not_found"],
     ["garbage pool", () => `/staking/pool/${e(XSS)}`, "invalid"],
     ["unknown validator", () => `/validator/${"cd".repeat(32)}`, "not_found"],
-    ["unknown verified contract", (s) => `/contracts/verified/${e(s.tx.account)}`, "content-or-not_found"],
+    ["unknown verified contract", () => `/contracts/verified/${e(NOBODY)}`, "content-or-not_found"],
     ["unknown page", () => "/no/such/page", "content"],
   ];
   for (const [name, path, expected] of cases) {
@@ -152,5 +163,22 @@ test.describe("search", () => {
     for (const query of ["", "   ", HUGE, "-5", XSS, SQL, "😀漢字", "nothere-robustness.tos", LONG]) {
       await visit(page, `/search?q=${e(query)}`, query.length > 256 ? "invalid" : "content");
     }
+  });
+});
+
+test.describe("outage", () => {
+  test("an unavailable data service shows a retrying notice, then recovers by itself", async ({ page }) => {
+    let failing = true;
+    await page.route("**/tos-service-api/explorer/blocks**", (route) => failing
+      ? route.fulfill({ status: 503, contentType: "text/plain", body: "unavailable" })
+      : route.fallback());
+    await page.goto("/blocks");
+    const notice = page.locator('[data-failure="unavailable"]');
+    await expect(notice).toBeVisible({ timeout: 25_000 });
+    await expect(notice).toContainText("temporarily unavailable (HTTP 503)");
+    await expect(page.getByRole("button", { name: /Try again/ })).toBeVisible();
+    failing = false;
+    await expect(notice).toHaveCount(0, { timeout: 15_000 });
+    await expect(page.locator('main a[href^="/block/"]').first()).toBeVisible();
   });
 });

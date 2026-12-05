@@ -3,69 +3,93 @@ const { get, call } = vi.hoisted(() => ({ get: vi.fn(), call: vi.fn() }));
 vi.mock("./http", () => ({ HttpClient: class { get = get; } }));
 vi.mock("./jsonRpc", async (original) => ({ ...await original<typeof import("./jsonRpc")>(), JsonRpcClient: class { call = call; } }));
 import { getBlock, getTransaction } from "./explorer";
-import { failureKind } from "./failure";
+import { failureKind, failureMessage } from "./failure";
 import { RpcError } from "./jsonRpc";
 
 const shard = "-9223372036854775808";
-const typed = (retryable: boolean, reason: string) => ({ schema_version: 1, reason, retryable });
-const missing = (workchain: number, seqno: number) => new RpcError(
+const typed = (reason: string, retryable: boolean) => ({ schema_version: 1, reason, retryable });
+const lookupFailure = (workchain: number, seqno: number) => new RpcError(
   `lookupBlock: [Error : 651 : cannot find block (${workchain},8000000000000000) seqno=${seqno}: ltdb: block not found (last known masterchain block: 114270)]`,
-  -32603, typed(true, "UPSTREAM_UNAVAILABLE"),
+  -32603, typed("UPSTREAM_UNAVAILABLE", true),
 );
-const head = { last: { workchain: -1, shard, seqno: 114270, root_hash: "r", file_hash: "f" } };
 
-async function failure(promise: Promise<unknown>): Promise<{ message: string; kind: string }> {
+async function failure(promise: Promise<unknown>): Promise<{ message: string; kind: string; shown: string }> {
   const error = await promise.then(() => { throw new Error("expected a failure"); }, (reason: unknown) => reason);
-  return { message: (error as Error).message, kind: failureKind(error) };
+  return { message: (error as Error).message, kind: failureKind(error), shown: failureMessage(error) };
+}
+
+function node(masterchainHead: number | null, basechainHead: number | null = null) {
+  call.mockImplementation(async (method: string, params: { seqno?: number; workchain?: number }) => {
+    if (method === "lookupBlock") throw lookupFailure(params.workchain ?? -1, params.seqno ?? 0);
+    if (method === "getMasterchainInfo") {
+      if (masterchainHead === null) throw new Error("node unavailable");
+      return { last: { workchain: -1, shard, seqno: masterchainHead, root_hash: "r", file_hash: "f" } };
+    }
+    throw new Error(`unexpected ${method}`);
+  });
+  get.mockImplementation(async (path: string) => {
+    if (path !== "/explorer/status" || basechainHead === null) throw new Error("status unavailable");
+    return { result: { checkpoints: [{ shard: `0:${shard}`, seqno: basechainHead }] } };
+  });
 }
 
 describe("block lookups", () => {
   beforeEach(() => { call.mockReset(); get.mockReset(); });
 
-  it("says a masterchain block beyond the head has not been produced yet, as a final answer", async () => {
-    call.mockImplementation(async (method: string, params: { seqno?: number; workchain?: number }) => {
-      if (method === "lookupBlock") throw missing(params.workchain ?? -1, params.seqno ?? 0);
-      if (method === "getMasterchainInfo") return head;
-      throw new Error(`unexpected ${method}`);
+  it("calls a block missing only well beyond the known head, or for the zero state", async () => {
+    node(114270, 50000);
+    expect(await failure(getBlock(-1, shard, 4281904))).toMatchObject({
+      kind: "not_found", message: "Block #4,281,904 has not been produced yet. The latest masterchain block is #114,270.",
     });
-    expect(await failure(getBlock(-1, shard, 4281904))).toEqual({
-      message: "Block #4,281,904 has not been produced yet. The latest masterchain block is #114,270.",
-      kind: "not_found",
+    expect(await failure(getBlock(0, shard, 99999999))).toMatchObject({
+      kind: "not_found", message: "Block #99,999,999 has not been produced yet. The latest basechain block is #50,000.",
     });
-    expect((await failure(getBlock(-1, shard, 0))).message).toMatch(/zero state/);
-    expect(await failure(getBlock(-1, shard, 100))).toMatchObject({ kind: "not_found", message: "Masterchain block #100 is not available from this node." });
-    expect(await failure(getBlock(0, shard, 99999999))).toMatchObject({ kind: "not_found", message: expect.stringMatching(/^Basechain block #99,999,999 was not found/) });
-    expect(await failure(getBlock(99, shard, 5))).toMatchObject({ kind: "not_found", message: expect.stringMatching(/^Workchain 99 has no block #5/) });
+    expect(await failure(getBlock(-1, shard, 0))).toMatchObject({ kind: "not_found", message: expect.stringMatching(/masterchain zero state/) });
   });
 
-  it("keeps an outage an outage", async () => {
-    const outage = new RpcError("lookupBlock: upstream timeout", -32603, typed(true, "UPSTREAM_UNAVAILABLE"));
-    call.mockImplementation(async (method: string) => {
-      if (method === "lookupBlock") throw outage;
-      throw new Error(`unexpected ${method}`);
-    });
-    await expect(getBlock(-1, shard, 4281904)).rejects.toBe(outage);
-    expect(failureKind(outage)).toBe("unavailable");
+  it("keeps a lookup failure near or below the head an outage, so it is retried", async () => {
+    node(114270, 50000);
+    expect(await failure(getBlock(-1, shard, 114300))).toMatchObject({ kind: "unavailable", message: expect.stringMatching(/^Block #114,300 is not available yet/) });
+    expect(await failure(getBlock(-1, shard, 100))).toMatchObject({ kind: "unavailable", message: expect.stringMatching(/could not be read from the node right now/) });
+    expect(await failure(getBlock(0, shard, 40000))).toMatchObject({ kind: "unavailable" });
   });
 
-  it("keeps the original error when the head cannot be read", async () => {
-    const lookup = missing(-1, 4281904);
-    call.mockImplementation(async (method: string) => {
-      if (method === "lookupBlock") throw lookup;
-      throw new Error("node unavailable");
+  it("keeps a lookup failure an outage when no head is known", async () => {
+    node(null, null);
+    expect((await failure(getBlock(-1, shard, 4281904))).kind).toBe("unavailable");
+    expect((await failure(getBlock(0, shard, 99999999))).kind).toBe("unavailable");
+  });
+
+  it("passes other node failures through, with a plain message", async () => {
+    const outage = new RpcError("lookupBlock: [Error : 652 : timeout]", -32603, typed("UPSTREAM_UNAVAILABLE", true));
+    call.mockRejectedValue(outage);
+    const result = await failure(getBlock(-1, shard, 5));
+    expect(result.kind).toBe("unavailable");
+    expect(result.shown).toBe("The TOS node could not answer this request right now. This page retries automatically.");
+  });
+
+  it("accepts the integer spellings the node accepts", async () => {
+    call.mockImplementation(async (method: string, params: Record<string, unknown>) => {
+      if (method === "lookupBlock") return { workchain: params.workchain, shard: params.shard, seqno: params.seqno, root_hash: "r", file_hash: "f" };
+      if (method === "getBlockHeader") return { gen_utime: 1, is_key_block: false, prev_blocks: [] };
+      if (method === "getBlockTransactions") return { transactions: [], incomplete: false };
+      throw new Error(`unexpected ${method}`);
     });
-    expect(await failure(getBlock(-1, shard, 4281904))).toMatchObject({ kind: "not_found", message: "Masterchain block #4,281,904 is not available from this node." });
+    get.mockRejectedValue(new Error("index unavailable"));
+    await getBlock("+0", ` ${shard}`, "00000000001");
+    expect(call).toHaveBeenCalledWith("lookupBlock", { workchain: 0, shard, seqno: 1 });
   });
 
   it.each([
-    [Number.NaN, shard, 1, /workchain/],
-    [-1, "notashard", 1, /shard/],
-    [-1, "0x10", 1, /shard/],
-    [-1, "99999999999999999999", 1, /shard/],
-    [-1, shard, -1, /block number/],
-    [-1, shard, 1.5, /block number/],
-    [-1, shard, Number.NaN, /block number/],
-    [-1, shard, 2 ** 31, /block number/],
+    ["x", shard, "1", /workchain/],
+    ["99", shard, "1", /workchain/],
+    ["-1", "notashard", "1", /shard/],
+    ["-1", "0x10", "1", /shard/],
+    ["-1", "99999999999999999999", "1", /shard/],
+    ["-1", shard, "-1", /block number/],
+    ["-1", shard, "1.5", /block number/],
+    ["-1", shard, "abc", /block number/],
+    ["-1", shard, "2147483648", /block number/],
   ])("rejects block id %s:%s:%s as invalid input without a request", async (workchain, blockShard, seqno, message) => {
     expect(await failure(getBlock(workchain, blockShard, seqno))).toMatchObject({ kind: "invalid", message: expect.stringMatching(message) });
     expect(call).not.toHaveBeenCalled();
@@ -75,22 +99,48 @@ describe("block lookups", () => {
 describe("transaction lookups", () => {
   const account = `-1:${"81".repeat(32)}`;
   const hash = "iuCAHpN8Ta8abrIPqXVzIDsfCliUmf2v4Y4aTs9TqWk=";
+  const notFound = "No transaction with this account, logical time and hash exists on the chain.";
   beforeEach(() => { call.mockReset(); get.mockReset(); get.mockRejectedValue(new Error("not indexed")); });
 
-  it.each([
-    ["transaction hash mismatch"],
-    ["cannot compute block with specified transaction: cannot find block (-1,8187e8bb14cd5417) lt=9223372036854775807: ltdb: block not found"],
-  ])("reports a missing transaction (%s) as not found", async (detail) => {
-    call.mockRejectedValue(new RpcError(`getTransactions: [Error : -400 : ${detail}]`, -32603, typed(false, "INTERNAL_ERROR")));
-    expect(await failure(getTransaction(account, "107711000001", hash))).toEqual({
-      message: "No transaction with this account, logical time and hash exists on the chain.", kind: "not_found",
+  function node(failure: RpcError, latestLt: string | null) {
+    call.mockImplementation(async (method: string) => {
+      if (method === "getTransactions") throw failure;
+      if (method === "getAddressInformation") {
+        if (latestLt === null) throw new Error("node unavailable");
+        return { last_transaction_id: { lt: latestLt, hash: "h" } };
+      }
+      throw new Error(`unexpected ${method}`);
     });
+  }
+  const nodeError = (detail: string) => new RpcError(`getTransactions: [Error : -400 : ${detail}]`, -32603, typed("INTERNAL_ERROR", false));
+
+  it.each([["transaction hash mismatch"], ["cannot locate transaction in block with specified logical time"]])("treats %s as a final not-found answer", async (detail) => {
+    node(nodeError(detail), "1");
+    expect(await failure(getTransaction(account, "107711000001", hash))).toMatchObject({ kind: "not_found", message: notFound });
+  });
+
+  it("calls an unresolved block missing only beyond the account's latest transaction", async () => {
+    const unresolved = nodeError("cannot compute block with specified transaction: cannot find block (-1,8187e8bb14cd5417) lt=9223372036854775807: ltdb: block not found");
+    node(unresolved, "107711000001");
+    expect(await failure(getTransaction(account, "9223372036854775807", hash))).toMatchObject({ kind: "not_found", message: notFound });
+    const below = await failure(getTransaction(account, "100", hash));
+    expect(below.kind).toBe("unavailable");
+    expect(below.shown).not.toMatch(/\[Error/);
+    node(unresolved, null);
+    expect((await failure(getTransaction(account, "9223372036854775807", hash))).kind).toBe("unavailable");
+  });
+
+  it("normalizes a padded logical time and a hash with surrounding spaces", async () => {
+    call.mockResolvedValue([{ utime: 1, fee: "0" }]);
+    await getTransaction(` ${account} `, "+000107711000001", ` ${hash} `);
+    expect(call).toHaveBeenCalledWith("getTransactions", { address: account, limit: 1, lt: "107711000001", hash });
   });
 
   it.each([
     ["garbage", "1", hash],
     [account, "abc", hash],
     [account, "99999999999999999999", hash],
+    [account, "-1", hash],
     [account, "1", "<script>"],
     [account, "1", "A".repeat(5000)],
   ])("rejects %s / %s / %s as invalid input without a request", async (txAccount, lt, txHash) => {

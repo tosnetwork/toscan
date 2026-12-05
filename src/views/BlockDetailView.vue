@@ -12,18 +12,17 @@ import { getBlock, getBlockTransactionsPage } from "@/api/explorer";
 import { useAsyncData } from "@/composables/useAsyncData";
 import { useCursorPagination } from "@/composables/useCursorPagination";
 import { compact, formatDate, formatInteger } from "@/utils/format";
-import { parseSeqno } from "@/api/identifiers";
+import { parseSeqno, parseWorkchain } from "@/api/identifiers";
 
 const route = useRoute();
 const identity = computed(() => `${route.params.workchain}:${route.params.shard}:${route.params.seqno}`);
-// Strict parsing: anything that is not a plain integer becomes NaN, which the
-// loader rejects as invalid input without a request.
-const workchain = computed(() => /^-?\d{1,10}$/.test(String(route.params.workchain)) ? Number(route.params.workchain) : Number.NaN);
+// The loader validates the raw route values; these only label the page.
+const workchain = computed(() => parseWorkchain(String(route.params.workchain)) ?? Number.NaN);
 const seqno = computed(() => parseSeqno(String(route.params.seqno)) ?? Number.NaN);
 const seqnoLabel = computed(() => Number.isNaN(seqno.value) ? "" : `#${formatInteger(seqno.value)}`);
-const chainLabel = computed(() => workchain.value === -1 ? "Masterchain" : workchain.value === 0 ? "Basechain" : Number.isNaN(workchain.value) ? "Block" : `Workchain ${workchain.value}`);
+const chainLabel = computed(() => workchain.value === -1 ? "Masterchain" : workchain.value === 0 ? "Basechain" : "Block");
 const { data, loading, error, refresh } = useAsyncData(() => getBlock(
-  workchain.value, String(route.params.shard), seqno.value,
+  String(route.params.workchain), String(route.params.shard), String(route.params.seqno),
 ), [identity]);
 const transactionLimit = 50;
 const transactionPagination = useCursorPagination(transactionLimit);
@@ -33,9 +32,9 @@ const {
   error: transactionsError,
   refresh: refreshTransactions,
 } = useAsyncData(() => getBlockTransactionsPage(
-  workchain.value,
+  String(route.params.workchain),
   String(route.params.shard),
-  seqno.value,
+  String(route.params.seqno),
   transactionPagination.offset.value,
   transactionLimit,
   transactionPagination.cursor.value,

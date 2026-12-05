@@ -1,12 +1,16 @@
 // Loopback-only read gateway. It is reached only through the tunnel: either an
 // Access-protected hostname or a Workers VPC service with no public hostname.
 import { createServer } from 'node:http';
+import { isIP } from 'node:net';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { route } from './routes.mjs';
-// Four buffered upstream responses at once; 64 paused waiters cover normal
-// parallel page reads without multiplying response-buffer memory. Timers and
-// close listeners are removed on every grant, timeout or disconnected client.
+// Twelve buffered upstream responses at once (at most 96 MiB of response
+// buffers under the unit's 256 MiB ceiling); 64 paused waiters cover parallel
+// page reads from many visitors. Timers and close listeners are removed on
+// every grant, timeout or disconnected client.
+export const ACTIVE_READS = 12;
+export const WAITING_READS = 64;
 export function createReadQueue(timeoutMs = 10_000) {
   let active = 0;
   const waiting = [];
@@ -22,8 +26,8 @@ export function createReadQueue(timeoutMs = 10_000) {
   };
   return (res) => {
     if (res.destroyed) return Promise.resolve(null);
-    if (active < 4) { active++; return Promise.resolve(permit()); }
-    if (waiting.length >= 64) return Promise.resolve(null);
+    if (active < ACTIVE_READS) { active++; return Promise.resolve(permit()); }
+    if (waiting.length >= WAITING_READS) return Promise.resolve(null);
     return new Promise(resolve => {
       const cleanup = () => { clearTimeout(timer); res.off('close', cancel); };
       const cancel = () => {
@@ -68,6 +72,11 @@ export function edgeHandler(env = process.env) {
       const path = kind === 'rpc' ? url.pathname.slice(8) : url.pathname.slice(16);
       const headers = { 'Content-Type': 'application/json' };
       if (kind === 'rpc' && env.TOS_RPC_API_KEY) headers['X-API-Key'] = env.TOS_RPC_API_KEY;
+      // The Worker names the visitor (from Cloudflare's CF-Connecting-IP) so the
+      // node's per-IP read budget applies per visitor rather than to this
+      // gateway as a whole. Only a well-formed address is passed on.
+      const visitor = String(req.headers['x-toscan-client-ip'] ?? '');
+      if (kind === 'rpc' && isIP(visitor)) headers['X-Real-IP'] = visitor;
       const upstream = await fetch(`${kind === 'rpc' ? 'http://127.0.0.1:8081' : 'http://127.0.0.1:18082'}${path}${url.search}`, { method: req.method, headers, body: req.method === 'POST' ? Buffer.concat(chunks) : undefined, redirect: 'error', signal: AbortSignal.timeout(15000) });
       // Bound buffered response memory under the service cgroup as well as concurrency.
       const body = []; let length = 0;
@@ -79,7 +88,7 @@ export function edgeHandler(env = process.env) {
 }
 export function createEdgeServer(env = process.env) {
   const server = createServer({ requestTimeout: 20000, headersTimeout: 10000, maxHeaderSize: 8192 }, edgeHandler(env));
-  server.maxConnections = 72; // Four active + 64 waiters + four header readers.
+  server.maxConnections = ACTIVE_READS + WAITING_READS + 4; // Active reads, waiters and four header readers.
   server.setTimeout(30_000, socket => socket.destroy());
   return server;
 }

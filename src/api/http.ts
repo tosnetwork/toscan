@@ -16,11 +16,14 @@ export class HttpClient {
     try {
       const response = await this.fetcher(url, { headers: { Accept: "application/json" } });
       if (!response.ok) {
-        const failure = await response.json().catch(() => null) as { error?: { message?: unknown } } | null;
-        const message = typeof failure?.error?.message === "string" ? failure.error.message
+        const failure = await response.json().catch(() => null) as { ok?: unknown; error?: { message?: unknown } } | null;
+        // Only the query service's own JSON answer is a statement about the
+        // record; a bare gateway status says nothing about it.
+        const answered = failure?.ok === false && typeof failure.error?.message === "string";
+        const message = answered ? String(failure.error?.message)
           : response.status >= 500 ? `The explorer data service is temporarily unavailable (HTTP ${response.status}).`
             : `The explorer data service refused this request (HTTP ${response.status}).`;
-        throw new HttpStatusError(message, response.status);
+        throw new HttpStatusError(message, response.status, answered);
       }
       return (await response.json()) as T;
     } catch (error) {

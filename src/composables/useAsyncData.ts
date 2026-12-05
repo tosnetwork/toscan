@@ -1,6 +1,6 @@
 import { onBeforeUnmount, onMounted, ref, watch, type Ref } from "vue";
 import { recordClientDiagnostic } from "@/observability/client";
-import { failureKind, rememberFailure } from "@/api/failure";
+import { failureKind, failureMessage, rememberFailure, type FailureKind } from "@/api/failure";
 
 const FIRST_RETRY_MS = 2_000;
 const MAX_RETRY_MS = 60_000;
@@ -22,11 +22,15 @@ export function useAsyncData<T>(
   let request = 0;
   let timer: ReturnType<typeof setInterval> | undefined;
   let retryTimer: ReturnType<typeof setTimeout> | undefined;
+  // A retry that fell due while the tab was hidden; it runs on return.
+  let retryDue = false;
   let failures = 0;
+  let lastFailure: FailureKind | null = null;
 
   function clearRetry() {
     if (retryTimer) clearTimeout(retryTimer);
     retryTimer = undefined;
+    retryDue = false;
   }
 
   async function load(silent = false) {
@@ -40,11 +44,13 @@ export function useAsyncData<T>(
       if (current === request) {
         data.value = next;
         failures = 0;
+        lastFailure = null;
       }
     } catch (reason) {
       if (current === request) {
         const kind = failureKind(reason);
-        const message = reason instanceof Error && reason.message ? reason.message : "Something went wrong";
+        const message = failureMessage(reason);
+        lastFailure = kind;
         rememberFailure(message, kind);
         error.value = message;
         recordClientDiagnostic({ type: "error", name: "Data load", detail: message });
@@ -55,7 +61,9 @@ export function useAsyncData<T>(
           const delay = Math.min(MAX_RETRY_MS, FIRST_RETRY_MS * 2 ** Math.min(failures, 5));
           failures += 1;
           retryTimer = setTimeout(() => {
+            retryTimer = undefined;
             if (document.visibilityState === "visible") void load(false);
+            else retryDue = true;
           }, delay);
         }
       }
@@ -65,24 +73,36 @@ export function useAsyncData<T>(
   }
 
   async function refresh() {
+    failures = 0;
     await load(false);
   }
 
   function poll() {
-    if (document.visibilityState === "visible" && !loading.value) void load(true);
+    if (document.visibilityState !== "visible" || loading.value) return;
+    // A final answer stays final, and an outage keeps its backoff.
+    if (lastFailure === "invalid" || lastFailure === "not_found" || retryTimer || retryDue) return;
+    void load(true);
+  }
+
+  function onVisibility() {
+    if (document.visibilityState !== "visible") return;
+    if (retryDue) {
+      retryDue = false;
+      void load(false);
+      return;
+    }
+    if (timer) poll();
   }
 
   onMounted(() => {
     void refresh();
-    if (options.refreshInterval && options.refreshInterval > 0) {
-      timer = setInterval(poll, options.refreshInterval);
-      document.addEventListener("visibilitychange", poll);
-    }
+    if (options.refreshInterval && options.refreshInterval > 0) timer = setInterval(poll, options.refreshInterval);
+    document.addEventListener("visibilitychange", onVisibility);
   });
   onBeforeUnmount(() => {
     if (timer) clearInterval(timer);
     clearRetry();
-    document.removeEventListener("visibilitychange", poll);
+    document.removeEventListener("visibilitychange", onVisibility);
     request += 1;
   });
   if (watchSources.length) watch(watchSources, () => void refresh());

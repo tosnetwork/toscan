@@ -21,6 +21,7 @@ const title = computed(() => kind.value === "not_found" ? "Not found" : kind.val
     <strong>{{ t(title) }}</strong><span>{{ error }}</span>
     <span class="load-state__actions">
       <RouterLink class="button button--secondary" to="/"><AppIcon name="search" :size="17" />{{ t('Search the explorer') }}</RouterLink>
+      <button v-if="kind === 'not_found'" class="button button--secondary" type="button" @click="$emit('retry')"><AppIcon name="refresh" :size="17" />{{ t('Check again') }}</button>
     </span>
   </div>
   <div v-else-if="error" class="load-state load-state--error" role="alert" data-failure="unavailable">

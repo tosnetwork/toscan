@@ -2,8 +2,8 @@ import { decodeNodeTokenData, decodeNodeTokenPositions } from "../../services/qu
 import { HttpClient } from "./http";
 import { PqExplorer } from "./pqExplorer";
 import type { DecodedConfig } from "./pq";
-import { JsonRpcClient, TransportError } from "./jsonRpc";
-import { ExplorerFailure, isMissingBlock, isMissingTransaction, orNotFound } from "./failure";
+import { JsonRpcClient, RpcError, TransportError } from "./jsonRpc";
+import { ExplorerFailure, isBlockLookupFailure, orNotFound } from "./failure";
 import { requireAddress, requireBlockId, requireHash, requireLogicalTime } from "./identifiers";
 import type {
   AccountAgent,
@@ -225,7 +225,7 @@ export async function getIndexedContract<T extends object>(
   kind: string,
   address: string,
 ): Promise<ExplorerContract<T>> {
-  requireAddress(address);
+  address = requireAddress(address);
   return withPreview(async () => {
     const response = await orNotFound(serviceApi.get<{ ok: boolean; result: ExplorerContract<T> }>(
       `/explorer/contracts/${encodeURIComponent(kind)}/${encodeURIComponent(address)}`,
@@ -268,26 +268,50 @@ function mapBlock(id: BlockId, header: BlockHeader, transactions: BlockTransacti
   };
 }
 
-// A block number typed into search may be beyond the chain head, or name a block
-// the node does not hold. Say so in plain words instead of showing the node's
-// lookup error; any other failure is unchanged.
+// The newest block a chain is known to have: the node's own masterchain head,
+// or the indexed checkpoint for a basechain shard. Null when unknown.
+async function knownHead(workchain: number, shard: string): Promise<number | null> {
+  if (workchain === -1) return rpc.call<MasterchainInfo>("getMasterchainInfo").then((info) => info.last.seqno, () => null);
+  return serviceApi.get<{ result: ExplorerIndexStatus }>("/explorer/status")
+    .then((status) => status.result.checkpoints.find((checkpoint) => checkpoint.shard === `${workchain}:${shard}`)?.seqno ?? null, () => null);
+}
+
+// A failed lookup is not proof that a block does not exist: the node gives the
+// same answer for a block it has not applied yet or cannot read right now. Call
+// a block missing only when it is the zero state or lies well beyond the known
+// head; anything else stays an outage and is retried.
+const HEAD_MARGIN = 100;
 async function lookupLiveBlock(workchain: number, shard: string, seqno: number): Promise<BlockId> {
   try {
     return await rpc.call<BlockId>("lookupBlock", { workchain, shard, seqno });
   } catch (error) {
-    if (!isMissingBlock(error)) throw error;
+    if (!isBlockLookupFailure(error)) throw error;
+    const chain = workchain === -1 ? "masterchain" : "basechain";
     const number = seqno.toLocaleString("en-US");
-    if (workchain === -1) {
-      const head = await rpc.call<MasterchainInfo>("getMasterchainInfo").then((info) => info.last.seqno, () => null);
-      if (head !== null && seqno > head) {
-        throw new ExplorerFailure(`Block #${number} has not been produced yet. The latest masterchain block is #${head.toLocaleString("en-US")}.`, "not_found");
-      }
-      if (seqno === 0) throw new ExplorerFailure("Block #0 is the network's zero state. It is not a produced block, so it has no block page.", "not_found");
-      throw new ExplorerFailure(`Masterchain block #${number} is not available from this node.`, "not_found");
+    if (seqno === 0) throw new ExplorerFailure(`Block #0 is the ${chain} zero state. It is not a produced block, so it has no block page.`, "not_found");
+    const head = await knownHead(workchain, shard);
+    if (head !== null && seqno > head + HEAD_MARGIN) {
+      throw new ExplorerFailure(`Block #${number} has not been produced yet. The latest ${chain} block is #${head.toLocaleString("en-US")}.`, "not_found");
     }
-    if (workchain === 0) throw new ExplorerFailure(`Basechain block #${number} was not found in this shard. It may not have been produced yet.`, "not_found");
-    throw new ExplorerFailure(`Workchain ${workchain} has no block #${number}. This network has the masterchain (-1) and the basechain (0).`, "not_found");
+    if (head !== null && seqno > head) {
+      throw new ExplorerFailure(`Block #${number} is not available yet. The latest ${chain} block is #${head.toLocaleString("en-US")}; this page loads the block once it is produced.`, "unavailable");
+    }
+    throw new ExplorerFailure(`The ${chain} block #${number} could not be read from the node right now. This page retries automatically.`, "unavailable");
   }
+}
+
+// Final answers from the node about a transaction: another transaction holds
+// that logical time, or the account has none there. Anything else is retried
+// unless the logical time lies beyond the account's latest transaction.
+const TRANSACTION_ABSENT = /\b(transaction hash mismatch|cannot locate transaction in block with specified logical time)\b/;
+async function transactionLookupFailure(error: unknown, account: string, lt: string): Promise<never> {
+  if (error instanceof RpcError && TRANSACTION_ABSENT.test(error.message)) throw new ExplorerFailure(TRANSACTION_NOT_FOUND, "not_found");
+  if (error instanceof RpcError && /cannot compute block with specified transaction/.test(error.message)) {
+    const latest = await rpc.call<AccountInfo>("getAddressInformation", { address: account })
+      .then((info) => info.last_transaction_id?.lt ?? null, () => null);
+    if (latest !== null && /^\d+$/.test(latest) && BigInt(lt) > BigInt(latest)) throw new ExplorerFailure(TRANSACTION_NOT_FOUND, "not_found");
+  }
+  throw error;
 }
 
 async function getLiveBlock(workchain: number, shard: string, seqno: number): Promise<BlockDetail> {
@@ -419,20 +443,20 @@ export async function getBlocks(limit = 20): Promise<BlockSummary[]> {
   return (await getBlocksPage(0, limit)).items;
 }
 
-export async function getBlock(workchain: number, shard: string, seqno: number): Promise<BlockDetail> {
-  requireBlockId(workchain, shard, seqno);
+export async function getBlock(rawWorkchain: number | string, rawShard: string, rawSeqno: number | string): Promise<BlockDetail> {
+  const { workchain, shard, seqno } = requireBlockId(rawWorkchain, rawShard, rawSeqno);
   return withPreview(() => getLiveBlock(workchain, shard, seqno), () => getPreviewBlock(seqno));
 }
 
 export async function getBlockTransactionsPage(
-  workchain: number,
-  shard: string,
-  seqno: number,
+  rawWorkchain: number | string,
+  rawShard: string,
+  rawSeqno: number | string,
   offset = 0,
   limit = 50,
   cursor?: string,
 ): Promise<Page<TransactionSummary>> {
-  requireBlockId(workchain, shard, seqno);
+  const { workchain, shard, seqno } = requireBlockId(rawWorkchain, rawShard, rawSeqno);
   return withPreview(
     () => prefer(
       () => listIndexedBlockTransactions(workchain, shard, seqno, offset, limit, cursor),
@@ -519,9 +543,9 @@ export async function getAccountTransactionsPage(
 }
 
 export async function getTransaction(account: string, lt: string, hash: string): Promise<TransactionDetail> {
-  requireAddress(account);
-  requireLogicalTime(lt);
-  requireHash(hash, "transaction hash");
+  account = requireAddress(account);
+  lt = requireLogicalTime(lt);
+  hash = requireHash(hash, "transaction hash");
   return withPreview<TransactionDetail>(async () => {
     const indexed = await optional(
       serviceApi.get<{ ok: boolean; result: ExplorerTransaction }>("/explorer/transaction", { hash })
@@ -534,10 +558,7 @@ export async function getTransaction(account: string, lt: string, hash: string):
         limit: 1,
         lt,
         hash,
-      }).catch((error: unknown) => {
-        if (isMissingTransaction(error)) throw new ExplorerFailure(TRANSACTION_NOT_FOUND, "not_found");
-        throw error;
-      }),
+      }).catch((error: unknown) => transactionLookupFailure(error, account, lt)),
       indexed
         ? optional(rpc.call<BlockHeader>("getBlockHeader", {
           workchain: indexed.workchain,
@@ -561,7 +582,7 @@ export async function getTransaction(account: string, lt: string, hash: string):
 }
 
 export async function getMessage(hash: string): Promise<ExplorerMessage> {
-  requireHash(hash, "message hash");
+  hash = requireHash(hash, "message hash");
   return withPreview(
     () => orNotFound(serviceApi.get<{ ok: boolean; result: ExplorerMessage }>("/explorer/message", { hash })
       .then((value) => value.result), "No message with this hash has been indexed. Indexed messages are those carried by indexed transactions."),
@@ -698,7 +719,7 @@ function previewRewardCycles(): StakingCycle[] {
 }
 
 export async function getNominatorPoolDetail(address: string): Promise<NominatorPoolDetail> {
-  requireAddress(address);
+  address = requireAddress(address);
   return withPreview(
     () => orNotFound(serviceApi.get<{ ok: boolean; result: NominatorPoolDetail }>(
       `/explorer/staking/pools/${encodeURIComponent(address)}`,
@@ -946,7 +967,7 @@ export async function getGovernanceConfig(): Promise<GovernanceConfigProof> {
 }
 
 export async function getAccount(address: string): Promise<AccountDetail> {
-  requireAddress(address);
+  address = requireAddress(address);
   return withPreview(async () => {
     const info = await rpc.call<AccountInfo>("getAddressInformation", { address });
     const [capability, agents, events, jettons, nfts, indexedTransactions] = await Promise.all([
@@ -1013,7 +1034,7 @@ export async function getSearchSuggestions(query: string, limit = 8): Promise<Ex
 }
 
 export async function getToken(address: string, previewHint?: string): Promise<TokenData> {
-  requireAddress(address);
+  address = requireAddress(address);
   return withPreview(
     () => orNotFound(rpc.call<unknown>("getTokenData", { address }).then(decodeNodeTokenData), "This address is not a token or NFT contract. Open it as an address to see its account state."),
     () => getPreviewToken(address, previewHint),
