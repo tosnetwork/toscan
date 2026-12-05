@@ -8,6 +8,7 @@ const security = {
   'Referrer-Policy': 'strict-origin-when-cross-origin',
   'Permissions-Policy': 'camera=(), microphone=(), geolocation=(), payment=()',
 };
+const STATIC_FILE = /^\/(?:assets\/[^/]+|[^/]+\.(?:svg|png|ico|json|txt|xml|webmanifest|js|css|map|woff2?))$/;
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
@@ -37,7 +38,11 @@ export default {
         if (upstream.status >= 300 && upstream.status < 400) throw new Error('origin redirect');
         response = new Response(upstream.body, { status: upstream.status, headers: { 'Content-Type': kind === 'health' ? 'text/plain' : 'application/json', 'Cache-Control': 'no-store' } });
       } else if (url.pathname.startsWith('/tos-rpc') || url.pathname.startsWith('/tos-service-api') || url.pathname.startsWith('/data/')) response = new Response('Not found', { status: 404 });
-      else response = await env.ASSETS.fetch(request);
+      // Only built files are served by path. Every other path is an explorer
+      // route and gets the app shell as it stands: the asset server would
+      // otherwise canonicalize the path with a redirect, decoding %2F into a
+      // separator and breaking routes whose hashes contain '/'.
+      else response = await env.ASSETS.fetch(STATIC_FILE.test(url.pathname) ? request : new Request(new URL('/', url), request));
     } catch { response = new Response('Explorer origin unavailable', { status: 502 }); }
     const result = new Response(response.body, response);
     for (const [key, value] of Object.entries(security)) result.headers.set(key, value);
