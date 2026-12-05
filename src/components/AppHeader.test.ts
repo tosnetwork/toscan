@@ -27,6 +27,9 @@ it("shows the header search only once the route is known and is not the home pag
   await flushPromises();
   // The home page's code is still loading: the route is not known yet.
   expect(wrapper.find(".header-search").exists()).toBe(false);
+  await wrapper.get("button[aria-label='Toggle navigation']").trigger("click");
+  expect(wrapper.find(".mobile-panel").exists()).toBe(true);
+  expect(wrapper.find(".mobile-panel [data-search]").exists()).toBe(false);
   release();
   await flushPromises();
   expect(router.currentRoute.value.name).toBe("home");

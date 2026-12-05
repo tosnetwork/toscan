@@ -26,10 +26,11 @@ const { locale, locales, setLocale, t } = useLocale();
 const networkName = (import.meta.env.VITE_TOS_NETWORK || "mainnet").toUpperCase();
 const isHome = computed(() => route.name === "home");
 // Until the first navigation resolves (a lazy page may still be loading)
-// the route matches nothing, so whether this is the home page is unknown.
-// The header search stays out until then: rendered and then removed, it
-// would take typed input and drop it.
-const showHeaderSearch = computed(() => route.matched.length > 0 && !isHome.value);
+// the route matches nothing: whether this is the home page is unknown, and
+// resolving it closes the mobile menu. Search boxes stay out until then;
+// rendered and then removed, they would take typed input and drop it.
+const routed = computed(() => route.matched.length > 0);
+const showHeaderSearch = computed(() => routed.value && !isHome.value);
 
 const navigation: NavigationGroup[] = [
   {
@@ -140,7 +141,7 @@ watch(() => route.fullPath, () => {
     </div>
 
     <div v-if="open" class="mobile-panel">
-      <GlobalSearch />
+      <GlobalSearch v-if="routed" />
       <nav aria-label="Mobile navigation">
         <RouterLink class="mobile-home" to="/" @click="open = false">{{ t('Home') }}</RouterLink>
         <section v-for="group in navigation" :key="group.label">

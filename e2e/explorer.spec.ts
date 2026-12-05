@@ -120,6 +120,8 @@ test("global search and keyboard shortcut resolve canonical identities", async (
 
 test("advanced search, verified evidence, governance history and local watchlist are usable", async ({ page }) => {
   await page.goto("/blocks");
+  // Open the menu only once the route has resolved; resolving it closes the menu.
+  await expect(page.getByRole("heading", { name: "Blocks", exact: true }).first()).toBeVisible();
   if ((page.viewportSize()?.width ?? 1_000) < 700) {
     await page.getByRole("button", { name: "Toggle navigation" }).click();
   }
