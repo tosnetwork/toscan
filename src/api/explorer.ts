@@ -257,8 +257,23 @@ function mapBlock(id: BlockId, header: BlockHeader, transactions: BlockTransacti
   };
 }
 
+// A block number typed into search may be beyond the chain head. Say so in plain
+// words instead of showing the node's lookup error; other failures are unchanged.
+async function lookupLiveBlock(workchain: number, shard: string, seqno: number): Promise<BlockId> {
+  try {
+    return await rpc.call<BlockId>("lookupBlock", { workchain, shard, seqno });
+  } catch (error) {
+    if (workchain !== -1) throw error;
+    const head = await rpc.call<MasterchainInfo>("getMasterchainInfo").then((info) => info.last.seqno, () => null);
+    if (head !== null && seqno > head) {
+      throw new Error(`Block #${seqno.toLocaleString("en-US")} has not been produced yet. The latest masterchain block is #${head.toLocaleString("en-US")}.`);
+    }
+    throw error;
+  }
+}
+
 async function getLiveBlock(workchain: number, shard: string, seqno: number): Promise<BlockDetail> {
-  const id = await rpc.call<BlockId>("lookupBlock", { workchain, shard, seqno });
+  const id = await lookupLiveBlock(workchain, shard, seqno);
   const [header, transactionResponse, indexedTransactions] = await Promise.all([
     rpc.call<BlockHeader>("getBlockHeader", { workchain, shard, seqno }),
     rpc.call<BlockTransactions>("getBlockTransactions", { workchain, shard, seqno, count: 100 }),
