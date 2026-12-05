@@ -42,11 +42,16 @@ interface ProjectorOptions {
 // handover window) is a typed method answer: JSON-RPC code -32004 with reason
 // CONFIG_PARAM_ABSENT inside HTTP 200. Only that exact answer for the requested
 // parameter is an absence; any other code, reason or status is a failure.
+// A definitive typed refusal: schema 1, not retryable. A retryable answer or an
+// unknown schema is never read as an absence or a missing capability.
+function definitive(error: TosRpcError, code: number, reason: string): boolean {
+  return error.status === 200 && error.code === code && error.errorInfo?.schema_version === 1
+    && error.errorInfo.reason === reason && error.errorInfo.retryable === false;
+}
+
 export function isMissingConfigParam(error: unknown, id: number): boolean {
   return error instanceof TosRpcError
-    && error.status === 200
-    && error.code === -32004
-    && error.errorInfo?.reason === "CONFIG_PARAM_ABSENT"
+    && definitive(error, -32004, "CONFIG_PARAM_ABSENT")
     && error.message === `getConfigParam failed (200): config param ${id} not found`;
 }
 
@@ -55,9 +60,7 @@ export function isMissingConfigParam(error: unknown, id: number): boolean {
 // message; that is a capability gap, not a fault.
 export function isWalletIndexDisabled(error: unknown): boolean {
   return error instanceof TosRpcError
-    && error.status === 200
-    && error.code === -32601
-    && error.errorInfo?.reason === "METHOD_NOT_FOUND"
+    && definitive(error, -32601, "METHOD_NOT_FOUND")
     && /^getAccount(Tokens|Nfts) failed \(200\): wallet index disabled on this node$/.test(error.message);
 }
 export class Projector {

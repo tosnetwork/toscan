@@ -391,6 +391,9 @@ describe("missing configuration parameters", () => {
     expect(isMissingConfigParam(new TosRpcError("getConfigParam failed (500): config param 36 not found", 500, -32603), 36)).toBe(false);
     expect(isMissingConfigParam(new Error("getConfigParam failed (200): config param 36 not found"), 36)).toBe(false);
     expect(isMissingConfigParam(new TosRpcError("getConfigParam failed (429): rate limited", 429), 36)).toBe(false);
+    // A matching code and reason that is retryable, or of an unknown schema, is not definitive.
+    expect(isMissingConfigParam(rpcError("getConfigParam", "config param 36 not found", -32004, "CONFIG_PARAM_ABSENT", 200, true), 36)).toBe(false);
+    expect(isMissingConfigParam(new TosRpcError("getConfigParam failed (200): config param 36 not found", 200, -32004, { schema_version: 2, reason: "CONFIG_PARAM_ABSENT", retryable: false }), 36)).toBe(false);
   });
 });
 
@@ -461,6 +464,7 @@ describe("asset projection without a wallet index", () => {
     expect(isWalletIndexDisabled(rpcError("getAccountTokens", "wallet index disabled on this node", -32603, "UPSTREAM_UNAVAILABLE", 200, true))).toBe(false);
     expect(isWalletIndexDisabled(rpcError("getAccountTokens", "wallet index disabled on this node", -32601, "METHOD_NOT_FOUND", 500))).toBe(false);
     expect(isWalletIndexDisabled(new Error("getAccountTokens failed (200): wallet index disabled on this node"))).toBe(false);
+    expect(isWalletIndexDisabled(rpcError("getAccountTokens", "wallet index disabled on this node", -32601, "METHOD_NOT_FOUND", 200, true))).toBe(false);
     expect(isWalletIndexDisabled(rpcError("getAccountTokens", "node not synced", -32603, "UPSTREAM_UNAVAILABLE", 200, true))).toBe(false);
   });
 });
