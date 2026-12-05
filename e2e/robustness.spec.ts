@@ -64,7 +64,8 @@ async function visit(page: Page, path: string, expected: Outcome): Promise<void>
   expect(errors, `${path} raised script errors`).toEqual([]);
   // A record route must reach its page: the explorer's own "Page not found"
   // is never an answer for a record or for invalid input to one.
-  if (path !== "/no/such/page") expect(text, `${path} fell through to the not-found page`).not.toMatch(/Page not found/);
+  const fellThrough = await page.locator("main [data-not-found]").count();
+  expect(fellThrough, `${path} ${path === "/no/such/page" ? "did not reach" : "fell through to"} the not-found page`).toBe(path === "/no/such/page" ? 1 : 0);
   if (expected === "content") expect(failure, `${path} failed to load: ${text.slice(0, 300)}`).toBeNull();
   else if (expected === "content-or-not_found") expect([null, "not_found"]).toContain(failure);
   else expect(failure, `${path}: ${text.slice(0, 300)}`).toBe(expected);
