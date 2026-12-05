@@ -12,7 +12,7 @@ const options = { sourceUrl: "http://source", batchSize: 1, pollMs: 1, contractS
 type Internals = {
   sampleContractIndex(): Promise<ContractIndexProgress | null>;
   projectUnderLease(shard: string, head: number): Promise<void>;
-  syncDnsHistory: (height: number) => Promise<void>;
+  syncDnsHistory: (height: number) => Promise<boolean>;
   syncContracts: () => Promise<void>;
   syncStaking: () => Promise<void>;
   syncValidators: () => Promise<void>;
@@ -34,7 +34,7 @@ function cycleHarness(checkpoint: number) {
   const order: string[] = [];
   const sample = internals.sampleContractIndex.bind(internals);
   internals.sampleContractIndex = async () => { order.push("status"); return sample(); };
-  internals.syncDnsHistory = async (height) => { order.push("dns"); dnsHeights.push(height); };
+  internals.syncDnsHistory = async (height) => { order.push("dns"); dnsHeights.push(height); return true; };
   internals.syncContracts = async () => undefined;
   internals.syncStaking = async () => undefined;
   internals.syncValidators = async () => undefined;
@@ -108,12 +108,20 @@ describe("committing the progress in a projection cycle", () => {
     expect(committed).toEqual([]);
   });
 
-  it("clears the progress when the source cannot say", async () => {
+  it("keeps the previous progress when the source cannot say", async () => {
     vi.spyOn(console, "error").mockImplementation(() => undefined);
     vi.stubGlobal("fetch", async () => json({}, 503));
     const { internals, committed } = cycleHarness(180);
     await internals.projectUnderLease("-9223372036854775808", 180);
-    expect(committed).toEqual([null]);
+    expect(committed).toEqual([]);
+  });
+
+  it("keeps the previous progress when the source has no DNS history to sync", async () => {
+    vi.stubGlobal("fetch", async () => json({ ok: true, result: { masterchain_indexed: 200, masterchain_head: 200 } }));
+    const { internals, committed } = cycleHarness(200);
+    internals.syncDnsHistory = async () => false;
+    await internals.projectUnderLease("-9223372036854775808", 200);
+    expect(committed).toEqual([]);
   });
 });
 
@@ -124,7 +132,8 @@ describe("publishing the progress", () => {
       rows: sql.includes("count(*)") ? [{ blocks: 1, transactions: 1, contracts: 0, assets: 0, latest_indexed_at: null }]
         : sql.includes("projection_meta") ? [...meta].map(([key, value]) => ({ key, value })) : [],
     }) } } as unknown as ProjectionDb;
-    const app = buildServer(db, new Metrics());
+    const metrics = new Metrics();
+    const app = buildServer(db, metrics);
     const progress = async () => (await app.inject("/explorer/status")).json().result.contract_index;
     expect(await progress()).toBeNull();
     meta.set("contract_index", JSON.stringify({ indexed: 59379, head: 184370, observedAt: 1796512199 }));
@@ -133,6 +142,9 @@ describe("publishing the progress", () => {
     // No newer progress committed (say a write keeps failing) while the chain moves on: the lag grows.
     meta.set("master_seqno", "184500");
     expect(await progress()).toMatchObject({ masterchain_head: 184500, masterchain_lag: 125121 });
+    // Block projection stalls too (the checkpoint stops), but the node's head moves on.
+    metrics.head = 184600;
+    expect(await progress()).toMatchObject({ masterchain_head: 184600, masterchain_lag: 125221 });
     // A chain reset deletes it; the same warm server stops serving it at once.
     meta.delete("contract_index");
     expect(await progress()).toBeNull();

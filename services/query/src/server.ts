@@ -344,9 +344,10 @@ export function buildServer(
     ]);
     const meta = new Map(metaRows.map((row) => [row.key, row.value]));
     const progress = parseContractIndex(meta.get("contract_index"));
-    // The lag grows with the chain even while no newer progress is committed.
+    // The lag grows with the chain even while no newer progress is committed,
+    // and even while block projection itself is stalled (the node's head).
     const checkpoint = Number(meta.get("master_seqno") ?? 0);
-    const head = progress === null ? 0 : Math.max(progress.head, Number.isSafeInteger(checkpoint) ? checkpoint : 0);
+    const head = progress === null ? 0 : Math.max(progress.head, Number.isSafeInteger(checkpoint) ? checkpoint : 0, metrics.head);
     const count = counts[0]!;
     return { ok: true, result: {
       blocks: count.blocks,

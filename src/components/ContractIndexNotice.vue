@@ -14,6 +14,12 @@ const props = defineProps<{
 /**
  * The source scans every 10 s, so a lag of a few dozen blocks is its normal
  * rhythm (the chain makes about two a second). Beyond this it is catching up.
+ *
+ * Advisory, and meant for real backlogs: the height is the source's scan
+ * progress, and the source may still be refreshing contracts touched in its
+ * last scanned blocks, and a list read just before catch-up can meet a status
+ * read just after it. Both are confined to the last few dozen blocks, which
+ * this threshold already treats as normal.
  */
 const CONTRACT_INDEX_NOTICE_LAG = 60;
 

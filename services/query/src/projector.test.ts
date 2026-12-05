@@ -46,7 +46,7 @@ describe("DNS history projection", () => {
     const projector = new Projector(db, {} as TosRpc, new Metrics(), {
       sourceUrl: "http://source", batchSize: 1, pollMs: 1, contractSyncMs: 1,
     });
-    await (projector as unknown as { syncDnsHistory(seqno: number): Promise<void> }).syncDnsHistory(7);
+    await (projector as unknown as { syncDnsHistory(seqno: number): Promise<boolean> }).syncDnsHistory(7);
     expect(applied).toEqual([[eligible]]);
     expect(requested[0]).toContain("after_mc_seqno=0");
   });
@@ -58,8 +58,8 @@ describe("DNS history projection", () => {
       sourceUrl: "http://source", batchSize: 1, pollMs: 1, contractSyncMs: 1,
     });
     vi.stubGlobal("fetch", async () => new Response(null, { status: 404 }));
-    await expect((projector as unknown as { syncDnsHistory(seqno: number): Promise<void> }).syncDnsHistory(7))
-      .resolves.toBeUndefined();
+    await expect((projector as unknown as { syncDnsHistory(seqno: number): Promise<boolean> }).syncDnsHistory(7))
+      .resolves.toBe(false);
   });
 
   it("fails closed when a source drops DNS history after projection began", async () => {
@@ -69,7 +69,7 @@ describe("DNS history projection", () => {
       sourceUrl: "http://source", batchSize: 1, pollMs: 1, contractSyncMs: 1,
     });
     vi.stubGlobal("fetch", async () => new Response(null, { status: 404 }));
-    await expect((projector as unknown as { syncDnsHistory(seqno: number): Promise<void> }).syncDnsHistory(7))
+    await expect((projector as unknown as { syncDnsHistory(seqno: number): Promise<boolean> }).syncDnsHistory(7))
       .rejects.toThrow("DNS history sync failed (404)");
   });
 });
