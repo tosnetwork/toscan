@@ -881,7 +881,7 @@ export async function getNetworkAnalytics(window: NetworkAnalytics["window"] = "
           fees: String(4_000_000_000 + ((index * 110_000_000) % 3_000_000_000)),
         })),
         contracts: [{ kind: "agent_account", count: 18 }, { kind: "task_escrow", count: 42 }],
-        assets: [{ kind: "jetton", count: 4 }, { kind: "nft_item", count: 15 }],
+        assets: [{ kind: "token", count: 4 }, { kind: "nft_item", count: 15 }],
       };
     },
   );
@@ -998,7 +998,7 @@ export async function getAccount(address: string): Promise<AccountDetail> {
   address = requireAddress(address);
   return withPreview(async () => {
     const info = await rpc.call<AccountInfo>("getAddressInformation", { address });
-    const [capability, agents, events, jettons, nfts, indexedTransactions] = await Promise.all([
+    const [capability, agents, events, tokens, nfts, indexedTransactions] = await Promise.all([
       optional(rpc.call<AccountCapability>("getAccountCapability", { address }), null),
       optional(rpc.call<{ agents: AccountAgent[] }>("getAccountAgents", { address }).then((value) => value.agents), []),
       optional(rpc.call<{ events: WalletEvent[] }>("getAccountEvents", { address, limit: 50 }).then((value) => value.events), []),
@@ -1014,7 +1014,7 @@ export async function getAccount(address: string): Promise<AccountDetail> {
       capability,
       agents,
       events,
-      jettons,
+      tokens,
       nfts,
       indexedTransactions: indexedTransactions.items,
       indexedTransactionTotal: indexedTransactions.total,
@@ -1078,12 +1078,12 @@ export async function getAssetsPage(
   return withPreview(async () => page(await serviceApi.get<ListResponse<ExplorerAsset>>("/explorer/assets", {
     offset, limit, kind, cursor,
   })), () => {
-    const positions: ExplorerAsset[] = getPreviewAccount(previewAddress).jettons.map((position) => ({
-      address: position.jetton_master,
-      kind: "jetton" as const,
+    const positions: ExplorerAsset[] = getPreviewAccount(previewAddress).tokens.map((position) => ({
+      address: position.token_master,
+      kind: "token" as const,
       updated_at: previewBlocks[0]?.time ?? Math.floor(Date.now() / 1000),
       holder_count: 1,
-      data: { ...getPreviewToken(position.jetton_master) },
+      data: { ...getPreviewToken(position.token_master) },
     }));
     positions.push(...getPreviewAccount(previewAddress).nfts.map((position) => ({
       address: position.nft_item,
@@ -1127,8 +1127,8 @@ export async function getAssetHoldersPage(address: string, offset = 0, limit = 5
     )),
     () => {
       const account = getPreviewAccount(previewAddress);
-      const holders: ExplorerAssetHolder[] = account.jettons.filter((position) => position.jetton_master === address).map((position) => ({
-        owner_address: previewAddress, position_address: position.jetton_wallet, kind: "jetton", last_lt: position.last_lt,
+      const holders: ExplorerAssetHolder[] = account.tokens.filter((position) => position.token_master === address).map((position) => ({
+        owner_address: previewAddress, position_address: position.token_wallet, kind: "token", last_lt: position.last_lt,
       }));
       return { items: holders.slice(offset, offset + limit), total: holders.length, offset, limit, complete: true };
     },
@@ -1148,7 +1148,7 @@ export async function getAssetActivityPage(
   offset = 0,
   limit = 50,
   assetAddress?: string,
-  kind?: "jetton" | "nft_item",
+  kind?: "token" | "nft_item",
 ): Promise<Page<ExplorerAssetPositionEvent>> {
   return withPreview(
     async () => page(await serviceApi.get<ListResponse<ExplorerAssetPositionEvent>>("/explorer/assets/activity", {
@@ -1179,15 +1179,15 @@ export async function getIndexedAsset(address: string): Promise<ExplorerAssetDet
     ).then((response) => response.result), null),
     () => {
       const account = getPreviewAccount(previewAddress);
-      const jetton = account.jettons.find((position) => position.jetton_master === address);
+      const token = account.tokens.find((position) => position.token_master === address);
       const nft = account.nfts.find((position) => position.nft_item === address);
-      if (!jetton && !nft) return null;
+      if (!token && !nft) return null;
       return {
-        address, kind: jetton ? "jetton" : "nft_item",
+        address, kind: token ? "token" : "nft_item",
         updated_at: previewBlocks[0]?.time ?? Math.floor(Date.now() / 1000), holder_count: 1,
         data: { ...getPreviewToken(address, nft ? "nft" : undefined) },
-        holders: [{ owner_address: previewAddress, position_address: jetton?.jetton_wallet ?? address,
-          kind: jetton ? "jetton" : "nft_item", last_lt: jetton?.last_lt ?? nft!.last_lt }],
+        holders: [{ owner_address: previewAddress, position_address: token?.token_wallet ?? address,
+          kind: token ? "token" : "nft_item", last_lt: token?.last_lt ?? nft!.last_lt }],
         offset: 0, limit: 50,
       };
     },

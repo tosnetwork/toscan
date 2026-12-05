@@ -12,7 +12,7 @@ const endpoints = [
   ["GET", "/explorer/economy", "Agent Economy projection totals"],
   ["GET", "/explorer/search?q=…", "Exact canonical identity resolution"],
   ["GET", "/explorer/search/suggest?q=…", "Typed prefix and label suggestions"],
-  ["GET", "/explorer/assets", "Discovered Jetton/NFT contracts"],
+  ["GET", "/explorer/assets", "Discovered Token/NFT contracts"],
   ["GET", "/explorer/assets/activity", "Ownership-position observations"],
   ["GET", "/explorer/assets/{address}", "Asset contract and indexed positions"],
   ["GET", "/explorer/assets/{address}/holders", "Observed asset holder positions"],

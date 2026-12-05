@@ -22,8 +22,8 @@ watch(kind, () => pagination.reset());
 
 <template>
   <div class="container page-container">
-    <PageHeading title="Assets" description="Jetton masters, NFT items and collections discovered from verified account positions." eyebrow="On-chain assets">
-      <div class="heading-actions"><select v-model="kind" class="filter-select" aria-label="Filter asset kind"><option value="">All assets</option><option value="jetton">Jettons</option><option value="nft_item">NFT items</option><option value="nft_collection">NFT collections</option></select><ExportButton filename="toscan-assets" :headers="['Address','Kind','Holders','Updated at']" :rows="(data?.items ?? []).map((asset) => [asset.address,asset.kind,asset.holder_count,asset.updated_at])" /></div>
+    <PageHeading title="Assets" description="Token masters, NFT items and collections discovered from verified account positions." eyebrow="On-chain assets">
+      <div class="heading-actions"><select v-model="kind" class="filter-select" aria-label="Filter asset kind"><option value="">All assets</option><option value="token">Tokens</option><option value="nft_item">NFT items</option><option value="nft_collection">NFT collections</option></select><ExportButton filename="toscan-assets" :headers="['Address','Kind','Holders','Updated at']" :rows="(data?.items ?? []).map((asset) => [asset.address,asset.kind,asset.holder_count,asset.updated_at])" /></div>
     </PageHeading>
     <section class="surface page-surface">
       <LoadState :loading="loading" :error="error" :empty="Boolean(data && !data.items.length)" empty-title="No assets discovered yet" @retry="refresh">
@@ -31,7 +31,7 @@ watch(kind, () => pagination.reset());
           <div class="table-caption"><span>{{ formatInteger(data.total) }} indexed assets</span><span>Position-backed discovery</span></div>
           <div class="data-table-wrap"><table class="data-table"><thead><tr><th>Asset</th><th>Kind</th><th>Holders</th><th>Last discovered</th></tr></thead><tbody>
             <tr v-for="asset in data.items" :key="asset.address">
-              <td><RouterLink class="table-entity" :to="{ name: 'token', params: { address: asset.address } }"><span class="asset-symbol" :class="{ 'asset-symbol--nft': asset.kind !== 'jetton' }">{{ asset.kind === 'jetton' ? 'J' : 'N' }}</span><span><strong>{{ String(asset.data.jetton_name ?? (asset.kind === 'jetton' ? 'Jetton master' : asset.kind === 'nft_item' ? 'NFT item' : 'NFT collection')) }}</strong><small class="mono">{{ compact(asset.address, 12, 10) }}</small></span></RouterLink></td>
+              <td><RouterLink class="table-entity" :to="{ name: 'token', params: { address: asset.address } }"><span class="asset-symbol" :class="{ 'asset-symbol--nft': asset.kind !== 'token' }">{{ asset.kind === 'token' ? 'T' : 'N' }}</span><span><strong>{{ String(asset.data.token_name ?? (asset.kind === 'token' ? 'Token master' : asset.kind === 'nft_item' ? 'NFT item' : 'NFT collection')) }}</strong><small class="mono">{{ compact(asset.address, 12, 10) }}</small></span></RouterLink></td>
               <td>{{ asset.kind.replace('_', ' ') }}</td><td>{{ formatInteger(asset.holder_count) }}</td><td>{{ timeAgo(asset.updated_at) }}</td>
             </tr>
           </tbody></table></div>

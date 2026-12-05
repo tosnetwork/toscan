@@ -7,7 +7,7 @@ import type {
   BlockHeader,
   BlockId,
   BlockTransactionsPage,
-  JettonPosition,
+  TokenPosition,
   MasterchainBundle,
   MasterchainInfo,
   ProjectedBlock,
@@ -102,7 +102,7 @@ export class TosRpc {
     return this.call("getMasterchainInfo");
   }
 
-  accountTokens(address: string): Promise<JettonPosition[]> {
+  accountTokens(address: string): Promise<TokenPosition[]> {
     return this.call<unknown>("getAccountTokens", { address, limit: 256 })
       .then(decodeNodeTokenPositions);
   }

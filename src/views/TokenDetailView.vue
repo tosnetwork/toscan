@@ -28,39 +28,39 @@ const { data: indexed } = useAsyncData(() => getIndexedAsset(address.value), [ad
 const { data: holders } = useAsyncData(() => getAssetHoldersPage(address.value, holderOffset.value, pageLimit), [address, holderOffset]);
 const { data: items } = useAsyncData(() => getCollectionItemsPage(address.value, itemOffset.value, pageLimit), [address, itemOffset]);
 const { data: activity } = useAsyncData(() => getAssetActivityPage(activityOffset.value, pageLimit, address.value), [address, activityOffset]);
-const jetton = computed(() => data.value?.["@type"] === "ext.tokens.jettonMasterData" ? data.value : null);
+const token = computed(() => data.value?.["@type"] === "ext.tokens.tokenMasterData" ? data.value : null);
 const nft = computed(() => data.value?.["@type"] === "ext.tokens.nftItemData" ? data.value : null);
 const collection = computed(() => data.value?.["@type"] === "ext.tokens.nftCollectionData" ? data.value : null);
-const kind = computed(() => jetton.value ? "Jetton master" : nft.value ? "NFT item" : "NFT collection");
+const kind = computed(() => token.value ? "Token master" : nft.value ? "NFT item" : "NFT collection");
 const fingerprint = computed(() => indexed.value ? JSON.stringify([indexed.value.updated_at, indexed.value.holder_count, indexed.value.data]) : null);
 </script>
 
 <template>
   <div class="container page-container">
     <nav class="breadcrumbs" aria-label="Breadcrumb"><RouterLink to="/assets">Assets</RouterLink><AppIcon name="chevron" :size="13" /><span>{{ kind }}</span></nav>
-    <PageHeading :title="jetton?.jetton_name || kind" description="Node-authoritative token contract data and committed metadata." eyebrow="Assets">
-      <div class="heading-actions"><StatusBadge :status="jetton?.mintable ? 'mintable' : nft?.init ? 'initialized' : 'on chain'" /><WatchButton kind="asset" :identity="address" :label="jetton?.jetton_name || kind" :route="`/token/${address}`" :fingerprint="fingerprint" /></div>
+    <PageHeading :title="token?.token_name || kind" description="Node-authoritative token contract data and committed metadata." eyebrow="Assets">
+      <div class="heading-actions"><StatusBadge :status="token?.mintable ? 'mintable' : nft?.init ? 'initialized' : 'on chain'" /><WatchButton kind="asset" :identity="address" :label="token?.token_name || kind" :route="`/token/${address}`" :fingerprint="fingerprint" /></div>
     </PageHeading>
     <LoadState :loading="loading" :error="error" @retry="refresh">
       <template v-if="data">
         <section class="surface transaction-hero-card">
-          <span class="asset-symbol" :class="{ 'asset-symbol--nft': !jetton }">{{ jetton ? 'J' : 'N' }}</span>
+          <span class="asset-symbol" :class="{ 'asset-symbol--nft': !token }">{{ token ? 'T' : 'N' }}</span>
           <div><small>{{ kind }} address</small><p class="mono">{{ address }}</p></div>
           <CopyButton :value="address" label="token address" />
         </section>
 
-        <section v-if="jetton" class="detail-grid">
+        <section v-if="token" class="detail-grid">
           <div class="surface detail-summary"><h2>Supply and control</h2><dl class="detail-list">
-            <div><dt>Symbol</dt><dd>{{ jetton.jetton_symbol || 'Not committed' }}</dd></div>
-            <div><dt>Decimals</dt><dd>{{ jetton.jetton_decimals || 'Not committed' }}</dd></div>
-            <div><dt>Total supply (raw)</dt><dd class="mono">{{ jetton.total_supply }}</dd></div>
-            <div><dt>Mintable</dt><dd>{{ jetton.mintable ? 'Yes' : 'No' }}</dd></div>
-            <div><dt>Administrator</dt><dd><RouterLink v-if="jetton.admin_address" class="mono detail-link" :to="{ name: 'address', params: { address: jetton.admin_address } }">{{ compact(jetton.admin_address, 12, 10) }}</RouterLink><span v-else>None</span></dd></div>
+            <div><dt>Symbol</dt><dd>{{ token.token_symbol || 'Not committed' }}</dd></div>
+            <div><dt>Decimals</dt><dd>{{ token.token_decimals || 'Not committed' }}</dd></div>
+            <div><dt>Total supply (raw)</dt><dd class="mono">{{ token.total_supply }}</dd></div>
+            <div><dt>Mintable</dt><dd>{{ token.mintable ? 'Yes' : 'No' }}</dd></div>
+            <div><dt>Administrator</dt><dd><RouterLink v-if="token.admin_address" class="mono detail-link" :to="{ name: 'address', params: { address: token.admin_address } }">{{ compact(token.admin_address, 12, 10) }}</RouterLink><span v-else>None</span></dd></div>
           </dl></div>
           <div class="surface detail-summary"><h2>On-chain metadata</h2><dl class="detail-list">
-            <div><dt>Name</dt><dd>{{ jetton.jetton_name || 'Not committed' }}</dd></div>
-            <div><dt>Description</dt><dd>{{ jetton.jetton_description || 'Not committed' }}</dd></div>
-            <div><dt>Image reference</dt><dd class="mono">{{ jetton.jetton_image || 'Not committed' }}</dd></div>
+            <div><dt>Name</dt><dd>{{ token.token_name || 'Not committed' }}</dd></div>
+            <div><dt>Description</dt><dd>{{ token.token_description || 'Not committed' }}</dd></div>
+            <div><dt>Image reference</dt><dd class="mono">{{ token.token_image || 'Not committed' }}</dd></div>
           </dl></div>
         </section>
 

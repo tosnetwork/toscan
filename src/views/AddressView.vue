@@ -50,7 +50,7 @@ const fingerprint = computed(() => data.value ? JSON.stringify([data.value.info.
           <div class="surface"><small>Account model</small><strong>{{ data.capability?.account_model ?? "Classification unavailable" }}</strong><span>{{ data.capability?.wallet_type ?? data.info.state }}</span></div>
           <div class="surface"><small>Last transaction LT</small><strong class="mono">{{ compact(data.info.last_transaction_id.lt, 10, 5) }}</strong><span>{{ compact(data.info.last_transaction_id.hash) }}</span></div>
           <div class="surface"><small>Agent authorities</small><strong>{{ formatInteger(data.capability?.agent_count ?? data.agents.length) }}</strong><span>{{ data.capability?.supports_agents ? "Capability enabled" : "No agent extension" }}</span></div>
-          <div class="surface"><small>Assets indexed</small><strong>{{ data.jettons.length + data.nfts.length }}</strong><span>{{ data.jettons.length }} jettons · {{ data.nfts.length }} NFTs</span></div>
+          <div class="surface"><small>Assets indexed</small><strong>{{ data.tokens.length + data.nfts.length }}</strong><span>{{ data.tokens.length }} tokens · {{ data.nfts.length }} NFTs</span></div>
         </section>
         <section class="surface account-details-card">
           <div class="tabs" role="tablist" aria-label="Address details">
@@ -74,10 +74,10 @@ const fingerprint = computed(() => data.value ? JSON.stringify([data.value.info.
           <div v-else-if="tab === 'assets'" class="tab-panel" role="tabpanel">
             <h2>Indexed assets</h2><p class="panel-copy">Ownership entries are state-verified by the node wallet index. Live token balances require the respective contract getter.</p>
             <div class="asset-grid">
-              <article v-for="jetton in data.jettons" :key="jetton.jetton_wallet"><span class="asset-symbol">J</span><div><strong>Jetton position</strong><RouterLink class="mono" :to="{ name: 'token', params: { address: jetton.jetton_master }, query: { kind: 'jetton' } }">{{ compact(jetton.jetton_master) }}</RouterLink></div></article>
+              <article v-for="token in data.tokens" :key="token.token_wallet"><span class="asset-symbol">T</span><div><strong>Token position</strong><RouterLink class="mono" :to="{ name: 'token', params: { address: token.token_master }, query: { kind: 'token' } }">{{ compact(token.token_master) }}</RouterLink></div></article>
               <article v-for="nft in data.nfts" :key="nft.nft_item"><span class="asset-symbol asset-symbol--nft">N</span><div><strong>NFT item</strong><RouterLink class="mono" :to="{ name: 'token', params: { address: nft.nft_item }, query: { kind: 'nft' } }">{{ compact(nft.nft_item) }}</RouterLink></div></article>
             </div>
-            <p v-if="!data.jettons.length && !data.nfts.length" class="inline-empty">No Jetton or NFT ownership entries are indexed.</p>
+            <p v-if="!data.tokens.length && !data.nfts.length" class="inline-empty">No Token or NFT ownership entries are indexed.</p>
           </div>
           <div v-else-if="tab === 'authority'" class="tab-panel authority-panel" role="tabpanel">
             <div class="authority-header"><div><h2>Programmable authority</h2><p class="panel-copy">What this account has authorized agents and sessions to do.</p></div><StatusBadge :status="data.capability?.supports_agents ? 'active' : 'not enabled'" /></div>

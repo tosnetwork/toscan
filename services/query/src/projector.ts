@@ -360,7 +360,7 @@ export class Projector {
   }
 
   private assetKind(data: TokenData): ExplorerAsset["kind"] | null {
-    if (data["@type"] === "ext.tokens.jettonMasterData") return "jetton";
+    if (data["@type"] === "ext.tokens.tokenMasterData") return "token";
     if (data["@type"] === "ext.tokens.nftItemData") return "nft_item";
     if (data["@type"] === "ext.tokens.nftCollectionData") return "nft_collection";
     return null;
@@ -390,8 +390,8 @@ export class Projector {
       // when a refusal settled first.
       const fault = failures.findIndex((reason) => !isWalletIndexDisabled(reason));
       if (fault >= 0) throw failures[fault];
-      const [tokens, items, token] = settled;
-      if (tokens.status === "rejected" || items.status === "rejected" || token.status === "rejected") {
+      const [tokenList, items, token] = settled;
+      if (tokenList.status === "rejected" || items.status === "rejected" || token.status === "rejected") {
         // Without a wallet index the node cannot list holdings. Leave the
         // accounts pending (no empty snapshot is recorded as if they held
         // nothing) and let the rest of the projection keep serving.
@@ -401,11 +401,11 @@ export class Projector {
         }
         return;
       }
-      const jettons = tokens.value, nfts = items.value, direct = token.value;
+      const tokens = tokenList.value, nfts = items.value, direct = token.value;
       const candidates = new Map<string, ExplorerAsset>();
       if (direct) candidates.set(direct.address, direct);
       const referenced = new Map<string, ExplorerAsset["kind"]>();
-      for (const position of jettons) referenced.set(position.jetton_master, "jetton");
+      for (const position of tokens) referenced.set(position.token_master, "token");
       for (const position of nfts) {
         referenced.set(position.nft_item, "nft_item");
         if (position.collection) referenced.set(position.collection, "nft_collection");
@@ -419,7 +419,7 @@ export class Projector {
           });
         }));
       }
-      await this.db.replaceAssetSnapshot(owner, jettons, nfts, [...candidates.values()]);
+      await this.db.replaceAssetSnapshot(owner, tokens, nfts, [...candidates.values()]);
     }
   }
 }

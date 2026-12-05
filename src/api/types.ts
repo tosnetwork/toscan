@@ -151,7 +151,7 @@ export interface WalletEvent {
   }>;
 }
 
-export type JettonPosition = import("../../services/query/src/nodeTokens").ExplorerTokenPosition;
+export type TokenPosition = import("../../services/query/src/nodeTokens").ExplorerTokenPosition;
 
 export interface NftPosition {
   nft_item: string;
@@ -159,7 +159,7 @@ export interface NftPosition {
   last_lt: string;
 }
 
-export type JettonMasterData = import("../../services/query/src/nodeTokens").ExplorerTokenMaster;
+export type TokenMasterData = import("../../services/query/src/nodeTokens").ExplorerTokenMaster;
 
 export type NftItemData = import("../../services/query/src/nodeTokens").ExplorerNftItem;
 export type NftCollectionData = import("../../services/query/src/nodeTokens").ExplorerNftCollection;
@@ -533,7 +533,7 @@ export interface ExplorerIndexStatus {
 
 export interface ExplorerAsset {
   address: string;
-  kind: "jetton" | "nft_item" | "nft_collection";
+  kind: "token" | "nft_item" | "nft_collection";
   updated_at: number;
   holder_count: number;
   data: Record<string, unknown>;
@@ -588,7 +588,7 @@ export interface ExplorerAssetDetail extends ExplorerAsset {
   holders: Array<{
     owner_address: string;
     position_address: string | null;
-    kind: "jetton" | "nft_item";
+    kind: "token" | "nft_item";
     last_lt: string;
   }>;
   offset: number;
@@ -598,7 +598,7 @@ export interface ExplorerAssetDetail extends ExplorerAsset {
 export interface ExplorerAssetHolder {
   owner_address: string;
   position_address: string | null;
-  kind: "jetton" | "nft_item";
+  kind: "token" | "nft_item";
   last_lt: string;
 }
 
@@ -683,7 +683,7 @@ export interface AccountDetail {
   capability: AccountCapability | null;
   agents: AccountAgent[];
   events: WalletEvent[];
-  jettons: JettonPosition[];
+  tokens: TokenPosition[];
   nfts: NftPosition[];
   indexedTransactions: TransactionSummary[];
   indexedTransactionTotal: number;

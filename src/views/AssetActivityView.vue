@@ -9,7 +9,7 @@ import { useAsyncData } from "@/composables/useAsyncData";
 import { compact, formatDate, formatInteger } from "@/utils/format";
 
 const offset = ref(0);
-const kind = ref<"" | "jetton" | "nft_item">("");
+const kind = ref<"" | "token" | "nft_item">("");
 const limit = 50;
 const { data, loading, error, refresh } = useAsyncData(
   () => getAssetActivityPage(offset.value, limit, undefined, kind.value || undefined),
@@ -19,8 +19,8 @@ const { data, loading, error, refresh } = useAsyncData(
 
 <template>
   <div class="container page-container">
-    <PageHeading title="Asset activity" description="Durably observed Jetton and NFT ownership-position changes." eyebrow="On-chain assets">
-      <label class="select-control">Asset type<select v-model="kind" @change="offset = 0"><option value="">All</option><option value="jetton">Jetton</option><option value="nft_item">NFT</option></select></label>
+    <PageHeading title="Asset activity" description="Durably observed Token and NFT ownership-position changes." eyebrow="On-chain assets">
+      <label class="select-control">Asset type<select v-model="kind" @change="offset = 0"><option value="">All</option><option value="token">Token</option><option value="nft_item">NFT</option></select></label>
     </PageHeading>
     <LoadState :loading="loading" :error="error" :empty="!data?.items.length" @retry="refresh">
       <section v-if="data?.items.length" class="surface page-surface">
