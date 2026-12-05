@@ -408,6 +408,30 @@ class Backup(unittest.TestCase):
         # written is kept and reported.
         self.assertTrue(all(path.exists() for path in written))
 
+    def test_cleanup_continues_when_withdrawing_one_file_fails(self):
+        def rename(source, target):
+            if target.name.startswith("toscan-source-"):
+                raise OSError("disk full")
+            os.replace(source, target)
+
+        original = Path.unlink
+
+        def unlink(path, missing_ok=False):
+            if path.name == "toscan-20261201T000000Z.dump":
+                raise PermissionError("cannot withdraw")
+            original(path, missing_ok=missing_ok)
+
+        with (
+            patch.object(backup.os, "rename", side_effect=rename),
+            patch.object(Path, "unlink", unlink),
+            self.assertRaisesRegex(OSError, "disk full"),
+        ):
+            backup.backup(self.dest, self.source, now=self.at(1), run=self.postgres())
+        self.assertEqual([path.name for path in self.dest.glob(".toscan-*.part")], [])
+        # The orphaned half is cleared by the next run.
+        backup.backup(self.dest, self.source, now=self.at(2), run=self.postgres())
+        self.assertEqual(sorted(backup.sets(self.dest)), ["20261202T000000Z"])
+
     def test_housekeeping_failure_after_publication_keeps_the_new_set(self):
         with patch.object(backup, "prune", side_effect=PermissionError("read-only")):
             with self.assertRaisesRegex(backup.BackupError, "was written, but cleaning up older backups failed"):

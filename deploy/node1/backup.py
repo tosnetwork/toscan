@@ -271,8 +271,13 @@ def backup(dest: Path, source: Path, now: datetime | None = None, run=None) -> l
         except BaseException:
             # Half a set is not a backup: withdraw anything this run published,
             # and its unpublished parts. On success the parts are already gone.
+            # Try every file even if one cannot be removed; the original error
+            # is the one reported, and the next run clears what is left.
             for path in [*published, *parts]:
-                path.unlink(missing_ok=True)
+                try:
+                    path.unlink(missing_ok=True)
+                except OSError:
+                    pass
             raise
         # The set is published and complete. Housekeeping failures from here
         # on are reported as such and never withdraw it; the next run, under
