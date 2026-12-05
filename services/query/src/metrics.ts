@@ -26,6 +26,12 @@ export class Metrics {
   lastProjectionSuccess = 0;
   lastProjectionError = 0;
   sourceHealthy = false;
+  /**
+   * How far the source service's contract index had scanned when contracts,
+   * staking and DNS were last read from it. Contract-backed pages lag the
+   * chain by this much; null when the source has not reported it.
+   */
+  contractIndex: { indexed: number; head: number; observedAt: number } | null = null;
   private readonly requests = new Map<string, Histogram>();
   private readonly projections = histogram();
 
@@ -73,6 +79,11 @@ export class Metrics {
       `toscan_projection_last_error_unixtime ${this.lastProjectionError}`,
       "# TYPE toscan_projection_source_healthy gauge",
       `toscan_projection_source_healthy ${this.sourceHealthy ? 1 : 0}`,
+      ...(this.contractIndex === null ? [] : [
+        "# HELP toscan_contract_index_lag Masterchain blocks the source's contract index is behind its head.",
+        "# TYPE toscan_contract_index_lag gauge",
+        `toscan_contract_index_lag ${Math.max(0, this.contractIndex.head - this.contractIndex.indexed)}`,
+      ]),
       "# HELP toscan_query_duration_seconds Public query latency by stable route template.",
       "# TYPE toscan_query_duration_seconds histogram",
     ];

@@ -127,6 +127,9 @@ export class Projector {
     await this.syncDnsHistory(this.metrics.indexed);
 
     if (Date.now() - this.lastContractSync >= this.options.contractSyncMs) {
+      // Read the source's progress before its records, so what is reported is
+      // never ahead of what was projected.
+      await this.observeContractIndex();
       await this.syncContracts();
       await this.syncStaking();
       await this.syncValidators(headSeqno);
@@ -153,6 +156,25 @@ export class Projector {
         this.metrics.observeProjection((performance.now() - started) / 1_000);
       }
       await delay(this.options.pollMs, undefined, { signal }).catch(() => undefined);
+    }
+  }
+
+  private async observeContractIndex(): Promise<void> {
+    try {
+      const response = await fetch(new URL("/explorer/status", this.options.sourceUrl), { headers: { accept: "application/json" } });
+      if (!response.ok) throw new Error(`source status failed (${response.status})`);
+      const body = await response.json() as { result?: { masterchain_indexed?: unknown; masterchain_head?: unknown } };
+      const indexed = body.result?.masterchain_indexed;
+      const head = body.result?.masterchain_head;
+      if (!Number.isSafeInteger(indexed) || !Number.isSafeInteger(head) || (indexed as number) < 0 || (head as number) < 0) {
+        throw new Error("source status lacks its masterchain progress");
+      }
+      this.metrics.contractIndex = { indexed: indexed as number, head: head as number, observedAt: Math.floor(Date.now() / 1000) };
+    } catch (error) {
+      // Progress is advisory: without it the pages simply show no notice.
+      // The records themselves are still synced, and fail the cycle on error.
+      this.metrics.contractIndex = null;
+      console.error("contract index progress unavailable", error);
     }
   }
 

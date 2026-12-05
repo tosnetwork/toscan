@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import ContractIndexNotice from "@/components/ContractIndexNotice.vue";
 import { ref, watch } from "vue";
 import LoadState from "@/components/LoadState.vue";
 import PageHeading from "@/components/PageHeading.vue";
@@ -25,6 +26,7 @@ watch(filter, reset);
     <PageHeading title="Tasks" description="Escrow-backed work between people, agents, verifiers and services." eyebrow="AI economy">
       <div class="heading-actions"><RouterLink class="button button--secondary" to="/disputes">Disputes</RouterLink><select v-model="filter" class="filter-select" aria-label="Filter tasks by status"><option value="all">All statuses</option><option value="open">Open</option><option value="accepted">Accepted</option><option value="result_submitted">Result submitted</option><option value="settled">Settled</option><option value="disputed">Disputed</option></select></div>
     </PageHeading>
+    <ContractIndexNotice />
     <section class="surface page-surface">
       <div class="table-caption"><span>Task escrows</span><span>{{ data?.total ?? 0 }} indexed</span></div>
       <LoadState :loading="loading" :error="error" :empty="!data?.items.length" empty-title="No matching tasks" @retry="refresh">

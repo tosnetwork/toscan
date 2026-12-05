@@ -350,6 +350,12 @@ export function buildServer(
       masterchain_indexed: metrics.indexed || null,
       masterchain_lag: metrics.head ? Math.max(0, metrics.head - metrics.indexed) : null,
       checkpoints: checkpoints.map((row) => ({ shard: `${row.workchain}:${row.shard}`, seqno: row.seqno })),
+      contract_index: metrics.contractIndex === null ? null : {
+        masterchain_indexed: metrics.contractIndex.indexed,
+        masterchain_head: metrics.contractIndex.head,
+        masterchain_lag: Math.max(0, metrics.contractIndex.head - metrics.contractIndex.indexed),
+        observed_at: metrics.contractIndex.observedAt,
+      },
     } };
   });
 

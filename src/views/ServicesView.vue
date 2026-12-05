@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import ContractIndexNotice from "@/components/ContractIndexNotice.vue";
 import LoadState from "@/components/LoadState.vue";
 import PageHeading from "@/components/PageHeading.vue";
 import PaginationBar from "@/components/PaginationBar.vue";
@@ -20,6 +21,7 @@ const { data, loading, error, refresh } = useAsyncData(
 <template>
   <div class="container page-container">
     <PageHeading title="Services" description="Indexed Service Actor contracts that agents can call and pay." eyebrow="AI economy" />
+    <ContractIndexNotice />
     <section class="surface page-surface">
       <div class="table-caption"><span>Service actors</span><span>{{ data?.total ?? 0 }} indexed</span></div>
       <LoadState :loading="loading" :error="error" :empty="!data?.items.length" empty-title="No service actors indexed" @retry="refresh">

@@ -529,6 +529,8 @@ export interface ExplorerIndexStatus {
   masterchain_indexed: number | null;
   masterchain_lag: number | null;
   checkpoints: Array<{ shard: string; seqno: number }>;
+  /** Progress of the contract index behind agents, tasks, services, disputes, staking and domains. */
+  contract_index?: { masterchain_indexed: number; masterchain_head: number; masterchain_lag: number; observed_at: number } | null;
 }
 
 export interface ExplorerAsset {

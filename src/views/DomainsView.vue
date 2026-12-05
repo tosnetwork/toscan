@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import ContractIndexNotice from "@/components/ContractIndexNotice.vue";
 import { computed, ref, watch } from "vue";
 import LoadState from "@/components/LoadState.vue";
 import PageHeading from "@/components/PageHeading.vue";
@@ -29,6 +30,7 @@ watch([status, safe], () => { offset.value = 0; });
         <select v-model="safe" class="filter-select" aria-label="Filter resolution safety"><option value="">All records</option><option value="true">Safe to resolve</option><option value="false">Unsafe to resolve</option></select>
       </div>
     </PageHeading>
+    <ContractIndexNotice />
     <section class="surface page-surface">
       <LoadState :loading="loading" :error="error" :empty="Boolean(data && !data.items.length)" empty-title="No .tos domains indexed yet" @retry="refresh">
         <template v-if="data?.items.length">
