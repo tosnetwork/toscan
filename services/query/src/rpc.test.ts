@@ -68,9 +68,9 @@ describe("PostgreSQL projector RPC", () => {
       throw new Error(`unexpected method ${method}`);
     }));
     const rpc = new TosRpc({ baseUrl: "http://node" });
-    await expect(rpc.accountTokens("0:owner")).resolves.toEqual([{ jetton_master: "0:master", jetton_wallet: "0:wallet", last_lt: "10" }]);
+    await expect(rpc.accountTokens("0:owner")).resolves.toEqual([{ token_master: "0:master", token_wallet: "0:wallet", last_lt: "10" }]);
     await expect(rpc.accountNfts("0:owner")).resolves.toHaveLength(1);
-    await expect(rpc.tokenData("0:master")).resolves.toMatchObject({ "@type": "ext.tokens.jettonMasterData", jetton_name: "Credit", jetton_decimals: "6" });
+    await expect(rpc.tokenData("0:master")).resolves.toMatchObject({ "@type": "ext.tokens.tokenMasterData", token_name: "Credit", token_decimals: "6" });
   });
 });
 

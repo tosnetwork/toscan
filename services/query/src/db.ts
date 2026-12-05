@@ -1,8 +1,8 @@
 import pg from "pg";
-import type { DnsDomainHistoryItem, ExplorerAsset, ExplorerContract, ExplorerStakingResponse, GovernanceSnapshot, JettonPosition, MasterchainBundle, NftPosition, ValidatorSetSnapshot } from "./types.js";
+import type { DnsDomainHistoryItem, ExplorerAsset, ExplorerContract, ExplorerStakingResponse, GovernanceSnapshot, TokenPosition, MasterchainBundle, NftPosition, ValidatorSetSnapshot } from "./types.js";
 
 const { Pool } = pg;
-const SCHEMA_VERSION = 11;
+const SCHEMA_VERSION = 12;
 const RAW_ADDRESS = /^-?\d+:[0-9a-f]{64}$/;
 const HEX_HASH = /^[0-9a-f]{64}$/;
 const DNS_LEASE_SECONDS = 31_622_400;
@@ -115,7 +115,7 @@ export class ProjectionDb {
         await client.query("CREATE INDEX IF NOT EXISTS explorer_asset_accounts_pending ON explorer_asset_accounts(scanned_at,last_seen_at)");
         await client.query(`CREATE TABLE IF NOT EXISTS explorer_assets (
           address text PRIMARY KEY,
-          kind text NOT NULL CHECK (kind IN ('jetton','nft_item','nft_collection')),
+          kind text NOT NULL CHECK (kind IN ('token','nft_item','nft_collection')),
           updated_at bigint NOT NULL,
           data jsonb NOT NULL
         )`);
@@ -124,7 +124,7 @@ export class ProjectionDb {
           owner_address text NOT NULL,
           asset_address text NOT NULL,
           position_address text,
-          kind text NOT NULL CHECK (kind IN ('jetton','nft_item')),
+          kind text NOT NULL CHECK (kind IN ('token','nft_item')),
           last_lt numeric(20,0) NOT NULL,
           PRIMARY KEY(owner_address,asset_address,kind)
         )`);
@@ -203,7 +203,7 @@ export class ProjectionDb {
           owner_address text NOT NULL,
           asset_address text NOT NULL,
           position_address text,
-          kind text NOT NULL CHECK (kind IN ('jetton','nft_item')),
+          kind text NOT NULL CHECK (kind IN ('token','nft_item')),
           event_type text NOT NULL CHECK (event_type IN ('observed','removed')),
           last_lt numeric(20,0) NOT NULL,
           observed_at bigint NOT NULL,
@@ -221,7 +221,7 @@ export class ProjectionDb {
         await client.query("CREATE INDEX IF NOT EXISTS explorer_address_labels_address_prefix ON explorer_address_labels(address text_pattern_ops)");
         await client.query("CREATE INDEX IF NOT EXISTS explorer_contracts_name_prefix ON explorer_contracts(lower(COALESCE(data->>'name',data->>'title','')) text_pattern_ops)");
         await client.query("CREATE INDEX IF NOT EXISTS explorer_contracts_address_prefix ON explorer_contracts(address text_pattern_ops)");
-        await client.query("CREATE INDEX IF NOT EXISTS explorer_assets_name_prefix ON explorer_assets(lower(COALESCE(data->>'jetton_name',data->>'jetton_symbol','')) text_pattern_ops)");
+        await client.query("CREATE INDEX IF NOT EXISTS explorer_assets_name_prefix ON explorer_assets(lower(COALESCE(data->>'token_name',data->>'token_symbol','')) text_pattern_ops)");
         await client.query("CREATE INDEX IF NOT EXISTS explorer_assets_address_prefix ON explorer_assets(address text_pattern_ops)");
         await client.query("CREATE INDEX IF NOT EXISTS explorer_transactions_hash_prefix ON explorer_transactions(lower(hash) text_pattern_ops)");
         await client.query("CREATE INDEX IF NOT EXISTS explorer_messages_hash_prefix ON explorer_messages(lower(hash) text_pattern_ops)");
@@ -276,6 +276,25 @@ export class ProjectionDb {
         await client.query("UPDATE explorer_blocks SET attribution_status='available' WHERE production_set_hash IS NOT NULL");
         await client.query("CREATE INDEX IF NOT EXISTS explorer_blocks_attribution_due ON explorer_blocks((attribution_attempts>0),attribution_retry_at,seqno) WHERE workchain=-1 AND attribution_status='unavailable'");
         await client.query("INSERT INTO projection_schema_migrations(version) VALUES(11)");
+      }
+      if (version < 12) {
+        // Assets indexed before version 12 used the former "jetton" name for
+        // token masters and their payload keys; store the node's own token names.
+        for (const [table, kinds] of [["explorer_assets", "'token','nft_item','nft_collection'"], ["explorer_asset_positions", "'token','nft_item'"], ["explorer_asset_position_events", "'token','nft_item'"]] as const) {
+          await client.query(`ALTER TABLE ${table} DROP CONSTRAINT IF EXISTS ${table}_kind_check`);
+          await client.query(`UPDATE ${table} SET kind='token' WHERE kind='jetton'`);
+          await client.query(`ALTER TABLE ${table} ADD CONSTRAINT ${table}_kind_check CHECK (kind IN (${kinds}))`);
+        }
+        await client.query(`UPDATE explorer_assets SET data=(
+            SELECT jsonb_object_agg(
+              CASE WHEN key LIKE 'jetton\\_%' THEN 'token_' || substr(key, 8) ELSE key END,
+              CASE WHEN key='@type' AND value='"ext.tokens.jettonMasterData"'::jsonb THEN '"ext.tokens.tokenMasterData"'::jsonb ELSE value END)
+            FROM jsonb_each(data))
+          WHERE data->>'@type'='ext.tokens.jettonMasterData'
+             OR EXISTS (SELECT 1 FROM jsonb_object_keys(data) key WHERE key LIKE 'jetton\\_%')`);
+        await client.query("DROP INDEX IF EXISTS explorer_assets_name_prefix");
+        await client.query("CREATE INDEX explorer_assets_name_prefix ON explorer_assets(lower(COALESCE(data->>'token_name',data->>'token_symbol','')) text_pattern_ops)");
+        await client.query("INSERT INTO projection_schema_migrations(version) VALUES(12)");
       }
       await client.query("COMMIT");
     } catch (error) {
@@ -751,7 +770,7 @@ export class ProjectionDb {
 
   async replaceAssetSnapshot(
     owner: string,
-    jettons: JettonPosition[],
+    tokens: TokenPosition[],
     nfts: NftPosition[],
     assets: ExplorerAsset[],
   ): Promise<void> {
@@ -762,7 +781,7 @@ export class ProjectionDb {
         owner_address: string;
         asset_address: string;
         position_address: string | null;
-        kind: "jetton" | "nft_item";
+        kind: "token" | "nft_item";
         last_lt: string;
       }>(
         `SELECT owner_address,asset_address,position_address,kind,last_lt::text
@@ -771,11 +790,11 @@ export class ProjectionDb {
       );
       const observedAt = Math.floor(Date.now() / 1000);
       const next = [
-        ...jettons.map((position) => ({
+        ...tokens.map((position) => ({
           owner_address: owner,
-          asset_address: position.jetton_master,
-          position_address: position.jetton_wallet,
-          kind: "jetton" as const,
+          asset_address: position.token_master,
+          position_address: position.token_wallet,
+          kind: "token" as const,
           last_lt: position.last_lt,
         })),
         ...nfts.map((position) => ({
@@ -805,11 +824,11 @@ export class ProjectionDb {
         );
       }
       await client.query("DELETE FROM explorer_asset_positions WHERE owner_address=$1", [owner]);
-      for (const position of jettons) {
+      for (const position of tokens) {
         await client.query(
           `INSERT INTO explorer_asset_positions(owner_address,asset_address,position_address,kind,last_lt)
-           VALUES($1,$2,$3,'jetton',$4)`,
-          [owner, position.jetton_master, position.jetton_wallet, position.last_lt],
+           VALUES($1,$2,$3,'token',$4)`,
+          [owner, position.token_master, position.token_wallet, position.last_lt],
         );
       }
       for (const position of nfts) {

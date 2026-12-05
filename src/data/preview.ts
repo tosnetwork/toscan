@@ -292,7 +292,7 @@ export function getPreviewAccount(address: string): AccountDetail {
         comment: index === 0 ? "Task settlement" : undefined,
       }],
     })),
-    jettons: decodeNodeTokenPositions({ tokens: [{ token_master: `0:${hash(154)}`, token_wallet: `0:${hash(155)}`, last_lt: previewTransactions[0]!.lt }] }),
+    tokens: decodeNodeTokenPositions({ tokens: [{ token_master: `0:${hash(154)}`, token_wallet: `0:${hash(155)}`, last_lt: previewTransactions[0]!.lt }] }),
     nfts: [{ nft_item: `0:${hash(157)}`, collection: `0:${hash(158)}`, last_lt: previewTransactions[1]!.lt }],
     indexedTransactions: previewTransactions.filter((transaction) => transaction.account === address),
     indexedTransactionTotal: previewTransactions.filter((transaction) => transaction.account === address).length,

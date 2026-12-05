@@ -11,8 +11,8 @@ The application is an original Vue 3 implementation designed specifically for TO
 | Overview and search | `/`, `/search` | Chain tip, recent activity, keyboard-first typed suggestions, recent browser-local searches, exact canonical resolution and evidence-backed public-label search |
 | Blocks | `/blocks`, `/block/:workchain/:shard/:seqno` | Chain-wide indexed pagination, canonical hashes and time, headers, logical-time range, complete paginated transactions |
 | Transactions and messages | `/transactions`, `/tx/:account/:lt/:hash`, `/message/:hash` | Chain-wide keyset pagination, compute/action outcomes and message causality |
-| Accounts | `/address/:address` | Balance, complete indexed transaction history, wallet events, Jetton/NFT ownership, programmable authority, evidence-backed public labels and browser-private personal labels |
-| Assets | `/assets`, `/assets/activity`, `/token/:address` | Position-backed Jetton/NFT discovery, paginated holders and collection items, durable ownership observations, node-authoritative getters and safe metadata display |
+| Accounts | `/address/:address` | Balance, complete indexed transaction history, wallet events, Token/NFT ownership, programmable authority, evidence-backed public labels and browser-private personal labels |
+| Assets | `/assets`, `/assets/activity`, `/token/:address` | Position-backed Token/NFT discovery, paginated holders and collection items, durable ownership observations, node-authoritative getters and safe metadata display |
 | Agent economy | `/economy`, `/agents`, `/agent/:address`, `/tasks`, `/task/:address`, `/disputes`, `/dispute/:address`, `/services`, `/service/:address` | Market totals, lifecycle distribution, chain-wide discovery, policy boundaries, evidence and rulings |
 | Consensus, staking and governance | `/network`, `/validators`, `/validator/:publicKey`, `/staking`, `/staking/pool/:address`, `/governance` | Health, current/next proof-decoded validator sets, round progress, searchable/sortable/exportable weight directory, validator selection history, realized Elector reward cycles, pool stake/member history, code-verified Nominator Pools, observed signatures and retained configuration history |
 | Analytics and exports | `/analytics` plus list-page CSV actions | Chain-derived 24-hour/7-day/30-day/90-day activity series and auditable CSV exports of the currently loaded evidence window |
@@ -39,7 +39,7 @@ The indexer:
 - advances on the masterchain timeline and indexes the exact shard heads referenced by each masterchain block, including shards created by split/merge at a non-zero height;
 - stores every block and transaction identity, full unsigned 64-bit logical times, execution phases, fees and inbound/outbound message edges;
 - classifies Agent Account, Task Escrow, Dispute, Service Actor, Capability Registry and Nominator Pool contracts by code hash;
-- discovers Jetton/NFT contracts from node-verified account positions, maintains owner-to-asset edges and retains appearance/removal observations without mislabelling them as decoded transfers;
+- discovers Token/NFT contracts from node-verified account positions, maintains owner-to-asset edges and retains appearance/removal observations without mislabelling them as decoded transfers;
 - snapshots proof-backed configuration cells so governance changes can be compared without inventing authors or votes;
 - detects a canonical masterchain root change and rebuilds chain-derived state from genesis;
 - exposes only public, read-only `/explorer/*` routes to TOSCAN;
@@ -206,8 +206,8 @@ metadata, and home/network counters use a compact indexed summary.
 
 The node adapter uses `getAccountTokens`, `tokens`, `token_master`, `token_wallet`,
 `ext.tokens.tokenMasterData` and `token_*` metadata. Both the query service and the
-browser fallback translate these responses at the RPC boundary. The explorer's
-own stored payloads, position fields and API `kind: "jetton"` remain stable; no
-database or public explorer API migration is needed. Old node response shapes
-are rejected rather than interpreted as empty holdings. Deploy this adapter with
+browser fallback validate these responses at the RPC boundary and keep them in the
+node's own shape: stored payloads, position fields and the API `kind: "token"` use
+the same names. Malformed node responses are rejected rather than interpreted as
+empty holdings. Deploy this adapter with
 the node release containing tosnetwork/tos#250.

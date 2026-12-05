@@ -1,26 +1,26 @@
 export class NodeTokenResponseError extends Error {}
 
-// Keep the explorer's stored payloads and API kinds stable at the node boundary.
+// Token data is validated at the node boundary and kept in the node's own shape.
 export interface ExplorerTokenPosition {
-  jetton_master: string;
-  jetton_wallet: string;
+  token_master: string;
+  token_wallet: string;
   last_lt: string;
 }
 
 export interface ExplorerTokenMaster {
   [key: string]: unknown;
-  "@type": "ext.tokens.jettonMasterData";
+  "@type": "ext.tokens.tokenMasterData";
   total_supply: string;
   mintable: boolean;
   admin_address: string;
-  jetton_content: string;
-  jetton_wallet_code: string;
-  jetton_name?: string;
-  jetton_symbol?: string;
-  jetton_decimals?: string;
-  jetton_image?: string;
-  jetton_description?: string;
-  jetton_metadata_uri?: string;
+  token_content: string;
+  token_wallet_code: string;
+  token_name?: string;
+  token_symbol?: string;
+  token_decimals?: string;
+  token_image?: string;
+  token_description?: string;
+  token_metadata_uri?: string;
 }
 
 export interface ExplorerNftItem {
@@ -58,29 +58,22 @@ export function decodeNodeTokenPositions(value: unknown): ExplorerTokenPosition[
   if (!Array.isArray(data.tokens)) throw new NodeTokenResponseError("Invalid node token list: tokens is required");
   return data.tokens.map((item: unknown) => {
     const entry = object(item);
-    return { jetton_master: text(entry.token_master), jetton_wallet: text(entry.token_wallet), last_lt: text(entry.last_lt) };
+    return { token_master: text(entry.token_master), token_wallet: text(entry.token_wallet), last_lt: text(entry.last_lt) };
   });
 }
 
-const metadataFields = ["content", "wallet_code", "name", "symbol", "decimals", "image", "description", "metadata_uri"] as const;
-
+const metadataFields = ["token_name", "token_symbol", "token_decimals", "token_image", "token_description", "token_metadata_uri"] as const;
 export function decodeNodeTokenData(value: unknown): ExplorerTokenData {
   const data = object(value);
   if (data["@type"] === "ext.tokens.nftItemData" || data["@type"] === "ext.tokens.nftCollectionData") return data as ExplorerNftItem | ExplorerNftCollection;
   if (data["@type"] !== "ext.tokens.tokenMasterData") throw new NodeTokenResponseError("Invalid node token data discriminator");
   if (typeof data.mintable !== "boolean" || typeof data.admin_address !== "string") throw new NodeTokenResponseError("Invalid node token master fields");
-  const normalized: ExplorerTokenMaster = {
-    ...data, "@type": "ext.tokens.jettonMasterData", total_supply: text(data.total_supply),
-    mintable: data.mintable, admin_address: data.admin_address,
-    jetton_content: text(data.token_content), jetton_wallet_code: text(data.token_wallet_code),
-  };
   for (const field of metadataFields) {
-    const key = `token_${field}`;
-    if (data[key] !== undefined) {
-      if (typeof data[key] !== "string") throw new NodeTokenResponseError(`Invalid node token field: ${key}`);
-      normalized[`jetton_${field}`] = data[key];
-    }
-    delete normalized[key];
+    if (data[field] !== undefined && typeof data[field] !== "string") throw new NodeTokenResponseError(`Invalid node token field: ${field}`);
   }
-  return normalized;
+  return {
+    ...data, "@type": "ext.tokens.tokenMasterData", total_supply: text(data.total_supply),
+    mintable: data.mintable, admin_address: data.admin_address,
+    token_content: text(data.token_content), token_wallet_code: text(data.token_wallet_code),
+  };
 }

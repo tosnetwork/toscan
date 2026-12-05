@@ -880,7 +880,7 @@ export function buildServer(
     const query = request.query as Record<string, unknown>;
     const { offset, limit } = page(query, true);
     const kind = query.kind === undefined ? null : String(query.kind);
-    if (kind && !["jetton", "nft_item", "nft_collection"].includes(kind)) {
+    if (kind && !["token", "nft_item", "nft_collection"].includes(kind)) {
       throw Object.assign(new Error("unsupported asset kind"), { statusCode: 400 });
     }
     const cursorKind = `assets:${kind ?? "all"}`;
@@ -927,7 +927,7 @@ export function buildServer(
     }
     if (query.kind !== undefined) {
       const kind = String(query.kind);
-      if (!["jetton", "nft_item"].includes(kind)) {
+      if (!["token", "nft_item"].includes(kind)) {
         throw Object.assign(new Error("unsupported asset activity kind"), { statusCode: 400 });
       }
       values.push(kind);
@@ -1122,7 +1122,7 @@ export function buildServer(
       db.pool.query(
         `SELECT address,kind,data FROM explorer_assets
          WHERE address LIKE $1
-            OR lower(COALESCE(data->>'jetton_name',data->>'jetton_symbol','')) LIKE $1
+            OR lower(COALESCE(data->>'token_name',data->>'token_symbol','')) LIKE $1
          ORDER BY updated_at DESC LIMIT 4`,
         [prefix],
       ),
@@ -1142,7 +1142,7 @@ export function buildServer(
       ...domains.rows.map((row) => ({ kind: "domain", title: row.name, subtitle: row.status, value: row.address, route: `/domain/${row.name}` })),
       ...labels.rows.map((row) => ({ kind: "label", title: row.label, subtitle: row.category, value: row.address, route: `/address/${row.address}` })),
       ...contracts.rows.map((row) => ({ kind: "contract", title: row.data?.name ?? row.kind, subtitle: row.status ?? row.kind, value: row.address, route: routeForContract(row.kind, row.address) })),
-      ...assets.rows.map((row) => ({ kind: "asset", title: row.data?.jetton_name ?? row.data?.jetton_symbol ?? row.kind, subtitle: row.kind, value: row.address, route: `/token/${row.address}` })),
+      ...assets.rows.map((row) => ({ kind: "asset", title: row.data?.token_name ?? row.data?.token_symbol ?? row.kind, subtitle: row.kind, value: row.address, route: `/token/${row.address}` })),
       ...transactions.rows.map((row) => ({ kind: "transaction", title: row.hash, subtitle: `LT ${row.lt}`, value: row.hash, route: `/tx/${row.account}/${row.lt}/${row.hash}` })),
       ...messages.rows.map((row) => ({ kind: "message", title: row.hash, subtitle: row.kind, value: row.hash, route: `/message/${row.hash}` })),
       ...blocks.rows.map((row) => ({ kind: "block", title: `Block ${row.seqno}`, subtitle: row.root_hash, value: String(row.seqno), route: `/block/${row.workchain}/${row.shard}/${row.seqno}` })),
