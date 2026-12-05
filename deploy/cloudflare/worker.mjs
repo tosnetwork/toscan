@@ -38,10 +38,10 @@ export default {
         if (upstream.status >= 300 && upstream.status < 400) throw new Error('origin redirect');
         response = new Response(upstream.body, { status: upstream.status, headers: { 'Content-Type': kind === 'health' ? 'text/plain' : 'application/json', 'Cache-Control': 'no-store' } });
       } else if (url.pathname.startsWith('/tos-service-api/explorer/')) {
-        // A path the allow-list refuses can only come from input that is no
-        // identifier at all. Answer in the query service's own shape so the
+        // A path the allow-list refuses (empty, or with characters no
+        // identifier uses) can only come from input that is no identifier. Answer in the query service's own shape so the
         // page shows a final "invalid request" instead of retrying an outage.
-        response = new Response(JSON.stringify({ ok: false, error: { message: 'This request contains characters no explorer identifier uses.' } }), { status: 400, headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' } });
+        response = new Response(JSON.stringify({ ok: false, error: { message: 'This is not a valid explorer request.' } }), { status: 400, headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' } });
       } else if (url.pathname.startsWith('/tos-rpc') || url.pathname.startsWith('/tos-service-api') || url.pathname.startsWith('/data/')) response = new Response('Not found', { status: 404 });
       // Only built files are served by path. Every other path is an explorer
       // route and gets the app shell as it stands: the asset server would

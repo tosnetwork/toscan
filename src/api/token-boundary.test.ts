@@ -3,6 +3,7 @@ const { call } = vi.hoisted(() => ({ call: vi.fn() }));
 vi.mock("./jsonRpc", async (original) => ({ ...await original<typeof import("./jsonRpc")>(), JsonRpcClient: class { call = call; } }));
 import { getAccount, getAssetActivityPage, getAssetHoldersPage, getCollectionItemsPage, getIndexedAsset, getToken } from "./explorer";
 import { ExplorerFailure } from "./failure";
+import { HttpClient } from "./http";
 import { runtime } from "@/stores/runtime";
 
 describe("browser node token boundary", () => {
@@ -34,8 +35,8 @@ describe("browser node token boundary", () => {
   });
 
   it("refuses an invalid asset address before asking the index", async () => {
-    const fetch = vi.fn();
-    vi.stubGlobal("fetch", fetch);
+    // The index client binds fetch when the module loads, so watch the client.
+    const get = vi.spyOn(HttpClient.prototype, "get");
     for (const load of [
       () => getIndexedAsset("<script>alert(1)</script>"),
       () => getAssetHoldersPage("<script>alert(1)</script>"),
@@ -44,6 +45,7 @@ describe("browser node token boundary", () => {
     ]) {
       await expect(load()).rejects.toSatisfy((error) => error instanceof ExplorerFailure && error.kind === "invalid");
     }
-    expect(fetch).not.toHaveBeenCalled();
+    expect(get).not.toHaveBeenCalled();
+    get.mockRestore();
   });
 });

@@ -62,11 +62,11 @@ async function visit(page: Page, path: string, expected: Outcome): Promise<void>
   const text = await main.innerText();
   expect(text, `${path} shows raw error text`).not.toMatch(RAW_ERROR);
   expect(errors, `${path} raised script errors`).toEqual([]);
+  // A record route must reach its page: the explorer's own "Page not found"
+  // is never an answer for a record or for invalid input to one.
+  if (path !== "/no/such/page") expect(text, `${path} fell through to the not-found page`).not.toMatch(/Page not found/);
   if (expected === "content") expect(failure, `${path} failed to load: ${text.slice(0, 300)}`).toBeNull();
   else if (expected === "content-or-not_found") expect([null, "not_found"]).toContain(failure);
-  // A value holding an encoded slash splits the path, so no route matches and
-  // the explorer's own "Page not found" page is the answer to invalid input.
-  else if (expected === "invalid" && failure === null && /Page not found/.test(text)) expect(path).toMatch(/%2F/i);
   else expect(failure, `${path}: ${text.slice(0, 300)}`).toBe(expected);
   if (failure === "invalid" || failure === "not_found") {
     await expect(page.getByRole("button", { name: /Try again/ })).toHaveCount(0);
@@ -104,7 +104,10 @@ test.describe("detail pages", () => {
   test("normal records", async ({ page }) => {
     await visit(page, `/block/-1/${e(SHARD)}/${sample.block}`, "content");
     await visit(page, `/tx/${e(sample.tx.account)}/${sample.tx.lt}/${e(sample.tx.hash)}`, "content");
-    if (sample.slashed) await visit(page, `/tx/${e(sample.slashed.account)}/${sample.slashed.lt}/${e(sample.slashed.hash)}`, "content");
+    if (sample.slashed) {
+      await visit(page, `/tx/${e(sample.slashed.account)}/${sample.slashed.lt}/${e(sample.slashed.hash)}`, "content");
+      await expect(page.locator("main")).toContainText(sample.slashed.hash);
+    }
     await visit(page, `/address/${e(sample.tx.account)}`, "content");
     if (sample.message) await visit(page, `/message/${e(sample.message)}`, "content");
     for (const key of [sample.validator?.validator_id, sample.validator?.key_id, sample.validator?.adnl_address]) {
