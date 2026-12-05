@@ -37,10 +37,24 @@ interface ProjectorOptions {
   assetScanBatch?: number;
 }
 
+
+// An absent optional parameter (for example ConfigParam 36 outside an election's
+// handover window) is reported as an RPC error. Nodes return it with HTTP 500 or
+// with a JSON-RPC error inside HTTP 200, so match the message, not the status.
+export function isMissingConfigParam(error: unknown, id: number): boolean {
+  return error instanceof Error && new RegExp(`^getConfigParam failed \\(\\d{3}\\): config param ${id} not found$`).test(error.message);
+}
+
+// Account holdings come from the wallet index, a separate service. A node
+// without one rejects these methods; that is a capability gap, not a fault.
+export function isWalletIndexDisabled(error: unknown): boolean {
+  return error instanceof Error && /^getAccount(Tokens|Nfts) failed \(\d{3}\): wallet index disabled on this node$/.test(error.message);
+}
 export class Projector {
   private lastContractSync = 0;
   private pendingStatistics?: {snapshot:ValidatorSetSnapshot;target:BlockId;config:{validator_set?:ValidatorSetConfig;config?:{bytes:string}}};
   private statisticsBusy=false;
+  private walletIndexWarned = false;
   private networkCursor = 0;
   private networkLocations = new Map<string,import("./validatorGeo.js").GeoRecord>();
 
@@ -189,7 +203,7 @@ export class Projector {
       this.rpc.call<{ validator_set?: ValidatorSetConfig; config?: {bytes:string} }>("getConfigParam", { param: 34, seqno: headSeqno }),
       this.rpc.call<{ validator_set?: ValidatorSetConfig }>("getConfigParam", { param: 36, seqno: headSeqno })
         .catch((error: unknown) => {
-          if (error instanceof Error && error.message === "getConfigParam failed (500): config param 36 not found") return null;
+          if (isMissingConfigParam(error, 36)) return null;
           throw error;
         }),
       this.rpc.call<{ "@type"?: string; signatures?: ValidatorSetSnapshot["signatures"]; signatures_available?: boolean; signature_unavailable_reason?: string }>(
@@ -316,7 +330,7 @@ export class Projector {
         "getConfigParam", { param: id, seqno: headSeqno },
       );
       const result = [36, 43, 48].includes(id) ? await request.catch((error: unknown) => {
-        if (error instanceof Error && error.message === `getConfigParam failed (500): config param ${id} not found`) return null;
+        if (isMissingConfigParam(error, id)) return null;
         throw error;
       }) : await request;
       return { id, bytes: result?.config?.bytes ?? null };
@@ -350,11 +364,26 @@ export class Projector {
   private async syncAssets(): Promise<void> {
     const accounts = await this.db.pendingAssetAccounts(this.options.assetScanBatch ?? 16);
     for (const owner of accounts) {
-      const [jettons, nfts, direct] = await Promise.all([
-        this.rpc.accountTokens(owner),
-        this.rpc.accountNfts(owner),
-        this.optionalToken(owner),
-      ]);
+      let jettons: Awaited<ReturnType<TosRpc["accountTokens"]>>;
+      let nfts: Awaited<ReturnType<TosRpc["accountNfts"]>>;
+      let direct: ExplorerAsset | null;
+      try {
+        [jettons, nfts, direct] = await Promise.all([
+          this.rpc.accountTokens(owner),
+          this.rpc.accountNfts(owner),
+          this.optionalToken(owner),
+        ]);
+      } catch (error) {
+        // Without a wallet index the node cannot list holdings. Leave the
+        // accounts pending (no empty snapshot is recorded as if they held
+        // nothing) and let the rest of the projection keep serving.
+        if (!isWalletIndexDisabled(error)) throw error;
+        if (!this.walletIndexWarned) {
+          console.warn("asset projection paused: the upstream node has no wallet index");
+          this.walletIndexWarned = true;
+        }
+        return;
+      }
       const candidates = new Map<string, ExplorerAsset>();
       if (direct) candidates.set(direct.address, direct);
       const referenced = new Map<string, ExplorerAsset["kind"]>();

@@ -1,6 +1,8 @@
 # Native testnet explorer on node-1
 
 This is the December testnet deployment, replacing the earlier small-host handoff.
+For a host of its own with a full node and a Workers VPC origin, see
+[TESTNET-DEDICATED.md](TESTNET-DEDICATED.md).
 The application baseline is **60cd8be8c6f40201e70c3a457e3ebb035810dfbf**;
 build the reviewed deployment commit containing these artifacts and record that
 full commit too. No node binary, validator service, consensus key, election task

@@ -70,6 +70,24 @@ describe('native deployment boundaries', () => {
       expect((await worker.fetch(new Request('https://scan.example/healthz'),env)).status).toBe(502);
     } finally { deadline.mockRestore(); vi.unstubAllGlobals(); }
   });
+  it('Worker reaches the origin through a VPC binding without Access headers or client credentials', async () => {
+    const global=vi.fn();
+    vi.stubGlobal('fetch',global);
+    const vpc={fetch:vi.fn().mockResolvedValue(new Response('{}'))};
+    const env={ORIGIN_VPC:vpc,ASSETS:{fetch:vi.fn().mockResolvedValue(new Response('shell'))}};
+    try {
+      const response=await worker.fetch(new Request('https://scan.example/tos-rpc/getMasterchainInfo',{method:'POST',body:'{}',headers:{Authorization:'untrusted',Cookie:'c=1'}}),env);
+      expect(response.status).toBe(200);
+      expect(global).not.toHaveBeenCalled();
+      expect(vpc.fetch.mock.calls[0]?.[0]).toBe('http://127.0.0.1:18083/tos-rpc/getMasterchainInfo');
+      expect(vpc.fetch.mock.calls[0]?.[1].headers).toEqual({'Content-Type':'application/json'});
+      expect(vpc.fetch.mock.calls[0]?.[1].redirect).toBe('manual');
+      expect((await worker.fetch(new Request('https://scan.example/tos-rpc/sendMessage',{method:'POST'}),env)).status).toBe(404);
+      expect(vpc.fetch).toHaveBeenCalledTimes(1);
+      vpc.fetch.mockResolvedValue(new Response('',{status:302,headers:{Location:'https://elsewhere.example'}}));
+      expect((await worker.fetch(new Request('https://scan.example/healthz'),env)).status).toBe(502);
+    } finally { vi.unstubAllGlobals(); }
+  });
   it('renders capped, hardened units and loopback database settings without privileges', async () => {
     const out=await mkdtemp(join(tmpdir(),'toscan-units-'));
     execFileSync('python3',['deploy/node1/render.py',out]);

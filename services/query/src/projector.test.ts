@@ -3,7 +3,7 @@ import nativeFixture from "../../../src/api/fixtures/pq-native.json";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ProjectionDb } from "./db.js";
 import { Metrics } from "./metrics.js";
-import { CONTRACT_KINDS, Projector, unavailablePqSignatures } from "./projector.js";
+import { CONTRACT_KINDS, Projector, isMissingConfigParam, isWalletIndexDisabled, unavailablePqSignatures } from "./projector.js";
 import type { TosRpc } from "./rpc.js";
 import type { DnsDomainHistoryItem, GovernanceSnapshot, ValidatorSetConfig, ValidatorSetSnapshot } from "./types.js";
 
@@ -137,7 +137,8 @@ describe("governance projection", () => {
     const snapshots: GovernanceSnapshot[] = [];
     const rpc = {
       call: async (_method: string, params: { param?: number }) => {
-        if (params.param === 36) throw new Error("getConfigParam failed (500): config param 36 not found");
+        // A node can report the absent parameter as a JSON-RPC error inside HTTP 200.
+        if (params.param === 36) throw new Error("getConfigParam failed (200): config param 36 not found");
         return { config: { bytes: `cell-${params.param}` } };
       },
     } as unknown as TosRpc;
@@ -371,4 +372,55 @@ it("does not let a pending DHT/statistics lookup delay subsequent core indexing"
   expect(checkpoint.seqno).toBe(3);expect(spies[4]).toHaveBeenCalledTimes(3);
   finish(null);await optional;
  }finally{if(finish)finish(null);await optional;for(const spy of spies)spy.mockRestore();}
+});
+
+describe("missing configuration parameters", () => {
+  it("treats an absent parameter as missing whatever the HTTP status, and nothing else", () => {
+    expect(isMissingConfigParam(new Error("getConfigParam failed (500): config param 36 not found"), 36)).toBe(true);
+    expect(isMissingConfigParam(new Error("getConfigParam failed (200): config param 36 not found"), 36)).toBe(true);
+    expect(isMissingConfigParam(new Error("getConfigParam failed (200): config param 36 not found"), 43)).toBe(false);
+    expect(isMissingConfigParam(new Error("getConfigParam failed (200): config param 360 not found"), 36)).toBe(false);
+    expect(isMissingConfigParam(new Error("getConfigParam failed (502): upstream unavailable"), 36)).toBe(false);
+    expect(isMissingConfigParam(new Error("getConfigParam failed (200): node not synced"), 36)).toBe(false);
+    expect(isMissingConfigParam("config param 36 not found", 36)).toBe(false);
+  });
+});
+
+describe("asset projection without a wallet index", () => {
+  const disabled = (method: string) => new Error(`${method} failed (200): wallet index disabled on this node`);
+  const setup = (failure: Error) => {
+    const replaceAssetSnapshot = vi.fn();
+    const db = { pendingAssetAccounts: async () => ["-1:aa", "-1:bb"], replaceAssetSnapshot } as unknown as ProjectionDb;
+    const rpc = {
+      accountTokens: async () => { throw failure; },
+      accountNfts: async () => ({ nfts: [] }),
+      call: async () => { throw new Error("getTokenData failed (200): not a token"); },
+    } as unknown as TosRpc;
+    const projector = new Projector(db, rpc, new Metrics(), { sourceUrl: "http://source", batchSize: 1, pollMs: 1, contractSyncMs: 1 });
+    return { replaceAssetSnapshot, run: () => (projector as unknown as { syncAssets(): Promise<void> }).syncAssets() };
+  };
+
+  it("pauses without recording empty holdings and warns once", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const { replaceAssetSnapshot, run } = setup(disabled("getAccountTokens"));
+    await expect(run()).resolves.toBeUndefined();
+    await expect(run()).resolves.toBeUndefined();
+    expect(replaceAssetSnapshot).not.toHaveBeenCalled();
+    expect(warn).toHaveBeenCalledTimes(1);
+    warn.mockRestore();
+  });
+
+  it("still fails the cycle on any other error", async () => {
+    const { run } = setup(new Error("getAccountTokens failed (502): upstream unavailable"));
+    await expect(run()).rejects.toThrow("upstream unavailable");
+  });
+
+  it("recognises only the wallet index refusal of the holdings methods", () => {
+    expect(isWalletIndexDisabled(disabled("getAccountTokens"))).toBe(true);
+    expect(isWalletIndexDisabled(disabled("getAccountNfts"))).toBe(true);
+    expect(isWalletIndexDisabled(new Error("getAccountTokens failed (500): wallet index disabled on this node"))).toBe(true);
+    expect(isWalletIndexDisabled(disabled("getTokenData"))).toBe(false);
+    expect(isWalletIndexDisabled(new Error("getAccountTokens failed (200): node not synced"))).toBe(false);
+    expect(isWalletIndexDisabled("wallet index disabled on this node")).toBe(false);
+  });
 });
