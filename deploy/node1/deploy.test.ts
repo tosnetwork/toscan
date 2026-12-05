@@ -270,3 +270,20 @@ describe('visitor attribution for the node read budget', () => {
     }
   });
 });
+
+describe('Worker security headers', () => {
+  it('sends HSTS with every response and keeps the CSP and framing rules', async () => {
+    const env = { ORIGIN_VPC: { fetch: vi.fn().mockResolvedValue(new Response('{}')) }, ASSETS: { fetch: vi.fn().mockResolvedValue(new Response('shell')) } };
+    for (const request of [
+      new Request('https://scan.example/'),
+      new Request('https://scan.example/tos-service-api/explorer/status'),
+      new Request('https://scan.example/tos-rpc/sendMessage', { method: 'POST' }),
+    ]) {
+      const response = await worker.fetch(request, env);
+      expect(response.headers.get('strict-transport-security')).toBe('max-age=31536000');
+      expect(response.headers.get('content-security-policy')).toBe("default-src 'self'; connect-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'");
+      expect(response.headers.get('x-frame-options')).toBe('DENY');
+      expect(response.headers.get('x-content-type-options')).toBe('nosniff');
+    }
+  });
+});
