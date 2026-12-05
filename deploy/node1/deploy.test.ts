@@ -287,3 +287,19 @@ describe('Worker security headers', () => {
     }
   });
 });
+
+describe('Worker app routes', () => {
+  it('serves the app shell for explorer routes without letting the asset server rewrite the path', async () => {
+    const assets = vi.fn(async (request: Request) => new Response(new URL(request.url).pathname));
+    const env = { ORIGIN_VPC: { fetch: vi.fn() }, ASSETS: { fetch: assets } };
+    for (const path of ['/tx/-1%3A55/5/YG%2FWu%2Bx%3D', '/message/YG%2FWu', '/address/-1:55', '/domain/alice.tos', '/blocks', '/']) {
+      const response = await worker.fetch(new Request(`https://scan.example${path}`), env);
+      expect(response.status, path).toBe(200);
+      expect(await response.text(), path).toBe('/');
+    }
+    for (const path of ['/assets/index-abc123.js', '/favicon.svg', '/openapi.json', '/robots.txt', '/site.webmanifest', '/og-toscan.png']) {
+      await worker.fetch(new Request(`https://scan.example${path}`), env);
+      expect(new URL(assets.mock.lastCall?.[0].url ?? '').pathname, path).toBe(path);
+    }
+  });
+});
