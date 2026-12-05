@@ -37,6 +37,13 @@ interface ProjectorOptions {
   assetScanBatch?: number;
 }
 
+
+// An absent optional parameter (for example ConfigParam 36 outside an election's
+// handover window) is reported as an RPC error. Nodes return it with HTTP 500 or
+// with a JSON-RPC error inside HTTP 200, so match the message, not the status.
+export function isMissingConfigParam(error: unknown, id: number): boolean {
+  return error instanceof Error && new RegExp(`^getConfigParam failed \\(\\d{3}\\): config param ${id} not found$`).test(error.message);
+}
 export class Projector {
   private lastContractSync = 0;
   private pendingStatistics?: {snapshot:ValidatorSetSnapshot;target:BlockId;config:{validator_set?:ValidatorSetConfig;config?:{bytes:string}}};
@@ -189,7 +196,7 @@ export class Projector {
       this.rpc.call<{ validator_set?: ValidatorSetConfig; config?: {bytes:string} }>("getConfigParam", { param: 34, seqno: headSeqno }),
       this.rpc.call<{ validator_set?: ValidatorSetConfig }>("getConfigParam", { param: 36, seqno: headSeqno })
         .catch((error: unknown) => {
-          if (error instanceof Error && error.message === "getConfigParam failed (500): config param 36 not found") return null;
+          if (isMissingConfigParam(error, 36)) return null;
           throw error;
         }),
       this.rpc.call<{ "@type"?: string; signatures?: ValidatorSetSnapshot["signatures"]; signatures_available?: boolean; signature_unavailable_reason?: string }>(
@@ -316,7 +323,7 @@ export class Projector {
         "getConfigParam", { param: id, seqno: headSeqno },
       );
       const result = [36, 43, 48].includes(id) ? await request.catch((error: unknown) => {
-        if (error instanceof Error && error.message === `getConfigParam failed (500): config param ${id} not found`) return null;
+        if (isMissingConfigParam(error, id)) return null;
         throw error;
       }) : await request;
       return { id, bytes: result?.config?.bytes ?? null };
