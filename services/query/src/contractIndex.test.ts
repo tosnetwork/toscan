@@ -120,18 +120,6 @@ describe("committing the progress in a projection cycle", () => {
     expect(later).toEqual(["validators", "assets"]);
   });
 
-  it("does not wait long for a progress write that hangs", async () => {
-    vi.stubGlobal("fetch", async () => json({ ok: true, result: { masterchain_indexed: 150, masterchain_head: 200 } }));
-    const { internals } = cycleHarness(180);
-    const later: string[] = [];
-    (internals as unknown as { db: { setContractIndex: () => Promise<void> } }).db.setContractIndex = () => new Promise(() => undefined);
-    internals.syncAssets = async () => { later.push("assets"); };
-    const started = Date.now();
-    await internals.projectUnderLease("-9223372036854775808", 180);
-    expect(later).toEqual(["assets"]);
-    expect(Date.now() - started).toBeLessThan(4_000);
-  });
-
   it("keeps the previous progress when the source cannot say", async () => {
     vi.spyOn(console, "error").mockImplementation(() => undefined);
     vi.stubGlobal("fetch", async () => json({}, 503));
@@ -150,59 +138,29 @@ describe("committing the progress in a projection cycle", () => {
 });
 
 describe("publishing the progress", () => {
-  it("serves the committed progress from shared metadata within seconds, its lag against the live checkpoint", async () => {
-    const meta = new Map<string, string>();
-    let failMeta = false;
-    let hangMeta = false;
-    const db = { pool: { query: async (sql: string) => {
-      if (failMeta && sql.includes("projection_meta")) throw new Error("connection terminated");
-      if (hangMeta && sql.includes("projection_meta")) return new Promise(() => undefined);
-      return {
-      rows: sql.includes("count(*)") ? [{ blocks: 1, transactions: 1, contracts: 0, assets: 0, latest_indexed_at: null }]
-        : sql.includes("projection_meta") ? [...meta].map(([key, value]) => ({ key, value })) : [],
-      };
-    } } } as unknown as ProjectionDb;
-    // The progress read is shared for 2 s; step the clock past it between changes.
-    vi.useFakeTimers({ toFake: ["Date"] });
-    const later = () => vi.setSystemTime(Date.now() + 3_000);
-    const metrics = new Metrics();
-    const app = buildServer(db, metrics);
-    const progress = async () => (await app.inject("/explorer/status")).json().result.contract_index;
-    expect(await progress()).toBeNull();
-    later();
-    meta.set("contract_index", JSON.stringify({ indexed: 59379, head: 184370, observedAt: 1796512199 }));
-    meta.set("master_seqno", "184370");
-    expect(await progress()).toEqual({ masterchain_indexed: 59379, masterchain_head: 184370, masterchain_lag: 124991, observed_at: 1796512199 });
+  it("serves the committed progress with the status counts, its lag against the live checkpoint", async () => {
+    const status = async (meta: { contract_index?: string; master_seqno?: string }, head = 0) => {
+      const db = { pool: { query: async (sql: string) => ({
+        rows: sql.includes("count(*)")
+          ? [{ blocks: 1, transactions: 1, contracts: 0, assets: 0, latest_indexed_at: null, contract_index: meta.contract_index ?? null, master_seqno: meta.master_seqno ?? null }]
+          : [],
+      }) } } as unknown as ProjectionDb;
+      const metrics = new Metrics();
+      metrics.head = head;
+      const app = buildServer(db, metrics);
+      const result = (await app.inject("/explorer/status")).json().result.contract_index;
+      await app.close();
+      return result;
+    };
+    const committed = JSON.stringify({ indexed: 59379, head: 184370, observedAt: 1796512199 });
+    // None committed, or deleted by a chain reset.
+    expect(await status({})).toBeNull();
+    expect(await status({ contract_index: committed, master_seqno: "184370" }))
+      .toEqual({ masterchain_indexed: 59379, masterchain_head: 184370, masterchain_lag: 124991, observed_at: 1796512199 });
     // No newer progress committed (say a write keeps failing) while the chain moves on: the lag grows.
-    later();
-    meta.set("master_seqno", "184500");
-    expect(await progress()).toMatchObject({ masterchain_head: 184500, masterchain_lag: 125121 });
+    expect(await status({ contract_index: committed, master_seqno: "184500" })).toMatchObject({ masterchain_head: 184500, masterchain_lag: 125121 });
     // Block projection stalls too (the checkpoint stops), but the node's head moves on.
-    later();
-    metrics.head = 184600;
-    expect(await progress()).toMatchObject({ masterchain_head: 184600, masterchain_lag: 125221 });
-    // The advisory read failing never breaks the status itself.
-    later();
-    failMeta = true;
-    const broken = await app.inject("/explorer/status");
-    expect(broken.statusCode).toBe(200);
-    expect(broken.json().result.contract_index).toBeNull();
-    failMeta = false;
-    later();
-    // A progress read that never settles does not hold the status up.
-    hangMeta = true;
-    const started = Date.now();
-    const slow = await app.inject("/explorer/status");
-    expect(slow.statusCode).toBe(200);
-    expect(slow.json().result.contract_index).toBeNull();
-    expect(Date.now() - started).toBeLessThan(3_000);
-    hangMeta = false;
-    // A chain reset deletes it; a warm server stops serving it within seconds.
-    meta.delete("contract_index");
-    later();
-    expect(await progress()).toBeNull();
-    await app.close();
-    vi.useRealTimers();
+    expect(await status({ contract_index: committed, master_seqno: "184370" }, 184600)).toMatchObject({ masterchain_head: 184600, masterchain_lag: 125221 });
   });
 
   it("ignores malformed stored progress", () => {

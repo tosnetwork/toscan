@@ -282,8 +282,6 @@ interface ReadinessOptions {
   maxStaleSeconds: number;
 }
 
-const CONTRACT_INDEX_READ_TIMEOUT_MS = 1_000;
-
 export function buildServer(
   db: ProjectionDb,
   metrics: Metrics,
@@ -294,10 +292,6 @@ export function buildServer(
   // from a short-lived cache instead of scanning on every request.
   const totals = aggregateCache<number>(30_000);
   const statusCounts = aggregateCache<QueryResultRow[]>(15_000);
-  // One progress read in flight per process however often pages poll, so a
-  // stalled metadata query can never take more than one pooled connection;
-  // while it is stalled the status is served without progress (no notice).
-  const contractIndexRead = aggregateCache<Array<{ key: string; value: string }>>(2_000, { maxStaleMs: 2_000, cooldownMs: 2_000 });
   const analyticsSeries = aggregateCache<QueryResultRow[]>(60_000);
   const requestStarted = new WeakMap<object, bigint>();
   app.addHook("onRequest", async (request) => { requestStarted.set(request, process.hrtime.bigint()); });
@@ -336,31 +330,25 @@ export function buildServer(
   app.get("/metrics", async (_request, reply) => reply.type("text/plain; version=0.0.4").send(metrics.render()));
 
   app.get("/explorer/status", async () => {
-    const [counts, checkpoints, metaRows] = await Promise.all([
+    const [counts, checkpoints] = await Promise.all([
       statusCounts("counts", async () => (await db.pool.query(`SELECT
         (SELECT count(*) FROM explorer_blocks)::int blocks,
         (SELECT count(*) FROM explorer_transactions)::int transactions,
         (SELECT count(*) FROM explorer_contracts)::int contracts,
         (SELECT count(*) FROM explorer_assets)::int assets,
-        (SELECT max(indexed_at) FROM explorer_blocks) latest_indexed_at`)).rows),
+        (SELECT max(indexed_at) FROM explorer_blocks) latest_indexed_at,
+        (SELECT value FROM projection_meta WHERE key = 'contract_index') contract_index,
+        (SELECT value FROM projection_meta WHERE key = 'master_seqno') master_seqno`)).rows),
       statusCounts("checkpoints", async () => (await db.pool.query("SELECT workchain, shard::text, max(seqno)::int seqno FROM explorer_blocks GROUP BY workchain,shard ORDER BY workchain,shard")).rows),
-      // Committed by the lease holder; read uncached from shared metadata so
-      // every replica sees the current value, and none after a chain reset.
-      // Advisory: if it fails or is slow, the status is served without it.
-      Promise.race([
-        contractIndexRead("meta", async () => (await db.pool.query<{ key: string; value: string }>(
-          "SELECT key, value FROM projection_meta WHERE key IN ('contract_index', 'master_seqno')",
-        )).rows).catch(() => [] as Array<{ key: string; value: string }>),
-        new Promise<Array<{ key: string; value: string }>>((resolve) => { setTimeout(() => resolve([]), CONTRACT_INDEX_READ_TIMEOUT_MS).unref(); }),
-      ]),
     ]);
-    const meta = new Map(metaRows.map((row) => [row.key, row.value]));
-    const progress = parseContractIndex(meta.get("contract_index"));
-    // The lag grows with the chain even while no newer progress is committed,
-    // and even while block projection itself is stalled (the node's head).
-    const checkpoint = Number(meta.get("master_seqno") ?? 0);
-    const head = progress === null ? 0 : Math.max(progress.head, Number.isSafeInteger(checkpoint) ? checkpoint : 0, metrics.head);
     const count = counts[0]!;
+    // Read with the counts (same cache, same query): committed by the lease
+    // holder, so every replica sees it. The lag grows with the chain even
+    // while no newer progress is committed, and even while block projection
+    // itself is stalled (the node's head).
+    const progress = parseContractIndex(count.contract_index ?? undefined);
+    const checkpoint = Number(count.master_seqno ?? 0);
+    const head = progress === null ? 0 : Math.max(progress.head, Number.isSafeInteger(checkpoint) ? checkpoint : 0, metrics.head);
     return { ok: true, result: {
       blocks: count.blocks,
       transactions: count.transactions,
