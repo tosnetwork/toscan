@@ -428,6 +428,13 @@ archive is sensitive: `explorer.json` can hold the node RPC key.
   on its busy timeout), checks the copy with `PRAGMA integrity_check`, and
   archives the copy. Both state files must be present, and anything other than
   regular files and SQLite side files fails the run.
+- The in-memory copy keeps that lock to about 0.1 s for a 92 MiB index and
+  peaks at about the database size plus 30 MiB. At the source's retention the
+  index is expected near 340 MiB, so the unit allows `MemoryHigh=768M` and
+  `MemoryMax=1G`, and the script refuses an index above 640 MiB with a message
+  instead of being killed. Watch the index size
+  (`/var/lib/toscan-source/tosctl-indexer.db`); if it approaches that limit,
+  raise `MAX_SNAPSHOT_BYTES` and `MemoryMax` together.
 - The dump is verified by restoring it to `/dev/null`, and the archive by
   reading its whole gzip stream and every member back.
 - Both files are written as hidden `.part` files and renamed only once both

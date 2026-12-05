@@ -43,6 +43,12 @@ STAGING_PREFIX = ".toscan-staging-"
 DUMP = re.compile(r"^toscan-(\d{8}T\d{6}Z)\.dump$")
 ARCHIVE = re.compile(r"^toscan-source-(\d{8}T\d{6}Z)\.tar\.gz$")
 CHUNK = 1 << 20
+# The snapshot is held in memory, which keeps the source's read lock short
+# (about 0.1 s for 92 MiB, against about 0.4 s when copied to a file). At its
+# retention of 345600 blocks the source index is expected near 340 MiB, and
+# the copy peaks at about the database size plus 30 MiB. The unit allows
+# MemoryMax=1G; refuse a larger database clearly instead of being killed.
+MAX_SNAPSHOT_BYTES = 640 << 20
 
 
 class BackupError(RuntimeError):
@@ -138,6 +144,11 @@ def _regular(path: Path) -> os.stat_result:
 
 def _snapshot_sqlite(source: Path, target: Path) -> None:
     before = _regular(source)
+    if before.st_size > MAX_SNAPSHOT_BYTES:
+        raise BackupError(
+            f"{source.name} is {before.st_size >> 20} MiB, above the {MAX_SNAPSHOT_BYTES >> 20} MiB in-memory snapshot limit; "
+            "raise MAX_SNAPSHOT_BYTES in backup.py together with the unit's MemoryMax"
+        )
     # Read-only: the backup never creates a journal in the service's directory.
     # A short lock wait: if the writer holds its lock this long, fail and let
     # the next run try, rather than queue behind it.

@@ -113,6 +113,7 @@ describe('native deployment boundaries', () => {
     expect(backup).toContain('ExecStart=/usr/bin/python3 /opt/toscan/releases/60cd8be8c6f40201e70c3a457e3ebb035810dfbf/deploy/node1/backup.py');
     expect(backup).toContain('Type=oneshot');
     expect(backup).toContain('ProtectSystem=strict');
+    expect(backup).toContain('MemoryMax=1G');
     expect(await readFile(join(out, 'toscan-backup.timer'), 'utf8')).toContain('OnCalendar=*-*-* 03:30:00 UTC');
     expect(await readFile(join(out, 'toscan-tunnel.service'), 'utf8')).toContain('--metrics 127.0.0.1:18085');
     const edge = await readFile('deploy/node1/edge.mjs', 'utf8');
