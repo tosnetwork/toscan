@@ -18,6 +18,9 @@ const { data, loading, error, refresh } = useAsyncData(
   () => getDnsDomainsPage(offset.value, limit, status.value || undefined,
     safe.value === "" ? undefined : safe.value === "true"),
   [dependency],
+  // Refreshed like the contract-index notice above it, so the list never
+  // stays empty after the warning clears.
+  { refreshInterval: 30_000 },
 );
 watch([status, safe], () => { offset.value = 0; });
 </script>

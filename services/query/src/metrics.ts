@@ -17,6 +17,14 @@ function histogram(): Histogram {
   return { count: 0, sum: 0, buckets: LATENCY_BUCKETS.map(() => 0) };
 }
 
+/**
+ * How far the source service's scan had reached when the contract, staking
+ * and DNS projections were last committed, bounded by Query's own checkpoint
+ * (DNS history is only applied up to it). Pages backed by those projections
+ * lag the chain by at least head - indexed.
+ */
+export interface ContractIndexProgress { indexed: number; head: number; observedAt: number }
+
 export class Metrics {
   head = 0;
   indexed = 0;
@@ -26,12 +34,8 @@ export class Metrics {
   lastProjectionSuccess = 0;
   lastProjectionError = 0;
   sourceHealthy = false;
-  /**
-   * How far the source service's contract index had scanned when contracts,
-   * staking and DNS were last read from it. Contract-backed pages lag the
-   * chain by this much; null when the source has not reported it.
-   */
-  contractIndex: { indexed: number; head: number; observedAt: number } | null = null;
+  /** The committed contract-index progress, mirrored for the lag gauge. */
+  contractIndex: ContractIndexProgress | null = null;
   private readonly requests = new Map<string, Histogram>();
   private readonly projections = histogram();
 

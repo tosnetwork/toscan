@@ -26,7 +26,7 @@ function percent(value: number | null | undefined): string {
     <PageHeading title="Staking" description="Network rewards and Nominator Pools, reconstructed from Elector state and canonical pool contracts." eyebrow="Chain-derived rewards">
       <button class="button button--secondary" type="button" @click="refresh"><AppIcon name="refresh" :size="17" />Refresh</button>
     </PageHeading>
-    <ContractIndexNotice />
+    <ContractIndexNotice scope="staking" />
     <LoadState :loading="loading" :error="error" @retry="refresh">
       <template v-if="data">
         <section class="metric-strip" aria-label="Staking summary">

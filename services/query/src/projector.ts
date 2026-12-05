@@ -6,7 +6,7 @@ import { statistics, normalizedId, memberId } from "./validatorStatistics.js";
 import { NodeTokenResponseError } from "./nodeTokens.js";
 import { setTimeout as delay } from "node:timers/promises";
 import { ProjectionDb } from "./db.js";
-import { Metrics } from "./metrics.js";
+import { Metrics, type ContractIndexProgress } from "./metrics.js";
 import { pqSignatures } from "./pq.js";
 import type { PqSignatures } from "./pq.js";
 import { TosRpc, TosRpcError } from "./rpc.js";
@@ -17,6 +17,8 @@ export function unavailablePqSignatures(error: unknown): { signatures: []; signa
   if (!(error instanceof Error) || !error.message.endsWith(": post-quantum block signatures are not supported by JSON-RPC yet")) throw error;
   return { signatures: [], signatures_available: false, signature_unavailable_reason: "PQ signature carrier is not exposed by this node RPC" };
 }
+
+const CONTRACT_INDEX_STATUS_TIMEOUT_MS = 5_000;
 
 export const CONTRACT_KINDS = [
   "agent_account",
@@ -102,11 +104,13 @@ export class Projector {
     let checkpoint = await this.db.checkpoint();
     if (checkpoint.seqno > headSeqno) {
       await this.db.resetChain();
+      this.metrics.contractIndex = null;
       checkpoint = { seqno: 0, rootHash: null };
     } else if (checkpoint.seqno > 0 && checkpoint.rootHash) {
       const canonical = await this.rpc.blockId(-1, masterShard, checkpoint.seqno);
       if (canonical.root_hash !== checkpoint.rootHash) {
         await this.db.resetChain();
+        this.metrics.contractIndex = null;
         checkpoint = { seqno: 0, rootHash: null };
       }
     }
@@ -124,14 +128,20 @@ export class Projector {
       this.metrics.indexed = checkpoint.seqno;
     }
 
-    await this.syncDnsHistory(this.metrics.indexed);
+    const dnsHeight = this.metrics.indexed;
+    await this.syncDnsHistory(dnsHeight);
 
     if (Date.now() - this.lastContractSync >= this.options.contractSyncMs) {
-      // Read the source's progress before its records, so what is reported is
-      // never ahead of what was projected.
-      await this.observeContractIndex();
+      // Sample the source's progress before reading its records, and commit
+      // it only once they are written: what is published is never ahead of
+      // what was projected. A failed write keeps the previous progress, which
+      // still describes the data in place.
+      const scanned = await this.sampleContractIndex();
       await this.syncContracts();
       await this.syncStaking();
+      const progress = scanned === null ? null : { ...scanned, indexed: Math.min(scanned.indexed, dnsHeight) };
+      await this.db.setContractIndex(progress);
+      this.metrics.contractIndex = progress;
       await this.syncValidators(headSeqno);
       await this.syncGovernance(headSeqno);
       this.lastContractSync = Date.now();
@@ -159,9 +169,13 @@ export class Projector {
     }
   }
 
-  private async observeContractIndex(): Promise<void> {
+  private async sampleContractIndex(): Promise<ContractIndexProgress | null> {
     try {
-      const response = await fetch(new URL("/explorer/status", this.options.sourceUrl), { headers: { accept: "application/json" } });
+      // Advisory and under the writer lease: never let it hold up projection.
+      const response = await fetch(new URL("/explorer/status", this.options.sourceUrl), {
+        headers: { accept: "application/json" },
+        signal: AbortSignal.timeout(CONTRACT_INDEX_STATUS_TIMEOUT_MS),
+      });
       if (!response.ok) throw new Error(`source status failed (${response.status})`);
       const body = await response.json() as { result?: { masterchain_indexed?: unknown; masterchain_head?: unknown } };
       const indexed = body.result?.masterchain_indexed;
@@ -169,12 +183,12 @@ export class Projector {
       if (!Number.isSafeInteger(indexed) || !Number.isSafeInteger(head) || (indexed as number) < 0 || (head as number) < 0) {
         throw new Error("source status lacks its masterchain progress");
       }
-      this.metrics.contractIndex = { indexed: indexed as number, head: head as number, observedAt: Math.floor(Date.now() / 1000) };
+      return { indexed: indexed as number, head: head as number, observedAt: Math.floor(Date.now() / 1000) };
     } catch (error) {
-      // Progress is advisory: without it the pages simply show no notice.
-      // The records themselves are still synced, and fail the cycle on error.
-      this.metrics.contractIndex = null;
+      // Without progress the pages show no notice; the records themselves
+      // are still synced, and fail the cycle on error.
       console.error("contract index progress unavailable", error);
+      return null;
     }
   }
 

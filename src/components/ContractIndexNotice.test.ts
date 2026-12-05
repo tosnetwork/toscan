@@ -15,10 +15,27 @@ it("says how far the contract index has scanned when it is catching up", async (
   const wrapper = mount(ContractIndexNotice);
   await flushPromises();
   const notice = wrapper.get("[data-contract-index-lag]");
-  expect(notice.attributes("role")).toBe("status");
+  // Inside a live region that was already mounted, so it is announced.
+  expect(notice.element.parentElement?.getAttribute("role")).toBe("status");
   expect(notice.text()).toContain("catching up");
-  expect(notice.text()).toContain(`#${(59379).toLocaleString()} of #${(184370).toLocaleString()}`);
-  expect(notice.text()).toContain("may be incomplete");
+  expect(notice.text()).toContain(`block #${(59379).toLocaleString()}; the chain is at #${(184370).toLocaleString()}`);
+  expect(notice.text()).toContain("lists and counts below may be incomplete");
+  wrapper.unmount();
+});
+
+it("mounts the live region empty before the status arrives", async () => {
+  api.getExplorerStatus.mockReturnValue(new Promise(() => undefined));
+  const wrapper = mount(ContractIndexNotice);
+  await flushPromises();
+  expect(wrapper.get("[role='status']").text()).toBe("");
+  wrapper.unmount();
+});
+
+it("scopes the staking warning to pool records and totals", async () => {
+  api.getExplorerStatus.mockResolvedValue(status({ masterchain_indexed: 59379, masterchain_head: 184370, masterchain_lag: 124991, observed_at: 1 }));
+  const wrapper = mount(ContractIndexNotice, { props: { scope: "staking" } });
+  await flushPromises();
+  expect(wrapper.get("[data-contract-index-lag]").text()).toContain("pool records and totals below may be incomplete");
   wrapper.unmount();
 });
 

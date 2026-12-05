@@ -1,8 +1,22 @@
 import pg from "pg";
+import type { ContractIndexProgress } from "./metrics.js";
 import type { DnsDomainHistoryItem, ExplorerAsset, ExplorerContract, ExplorerStakingResponse, GovernanceSnapshot, TokenPosition, MasterchainBundle, NftPosition, ValidatorSetSnapshot } from "./types.js";
 
 const { Pool } = pg;
 const SCHEMA_VERSION = 12;
+
+export function parseContractIndex(value: string | undefined): ContractIndexProgress | null {
+  if (value === undefined) return null;
+  try {
+    const parsed = JSON.parse(value) as Partial<ContractIndexProgress>;
+    const fields = [parsed.indexed, parsed.head, parsed.observedAt];
+    return fields.every((field) => Number.isSafeInteger(field) && (field as number) >= 0)
+      ? { indexed: parsed.indexed as number, head: parsed.head as number, observedAt: parsed.observedAt as number }
+      : null;
+  } catch {
+    return null;
+  }
+}
 const RAW_ADDRESS = /^-?\d+:[0-9a-f]{64}$/;
 const HEX_HASH = /^[0-9a-f]{64}$/;
 const DNS_LEASE_SECONDS = 31_622_400;
@@ -352,7 +366,7 @@ export class ProjectionDb {
     try {
       await client.query("BEGIN");
       await client.query("TRUNCATE explorer_validator_rewards, explorer_validator_statistics, explorer_dns_domains, explorer_dns_domain_history, explorer_governance_snapshots, explorer_asset_position_events, explorer_pool_snapshots, explorer_validator_sets, explorer_staking_cycles, explorer_staking_overview, explorer_asset_positions, explorer_asset_accounts, explorer_assets, explorer_messages, explorer_transactions, explorer_blocks, explorer_contracts RESTART IDENTITY");
-      await client.query("DELETE FROM projection_meta WHERE key IN ('master_seqno', 'master_root', 'dns_mc_seqno', 'dns_address')");
+      await client.query("DELETE FROM projection_meta WHERE key IN ('master_seqno', 'master_root', 'dns_mc_seqno', 'dns_address', 'contract_index')");
       await client.query("COMMIT");
     } catch (error) {
       await client.query("ROLLBACK");
@@ -364,6 +378,22 @@ export class ProjectionDb {
 
   async applyBundle(bundle: MasterchainBundle): Promise<void> {
     await this.applyBundles([bundle]);
+  }
+
+  async contractIndex(): Promise<ContractIndexProgress | null> {
+    const result = await this.pool.query<{ value: string }>("SELECT value FROM projection_meta WHERE key = 'contract_index'");
+    return parseContractIndex(result.rows[0]?.value);
+  }
+
+  async setContractIndex(progress: ContractIndexProgress | null): Promise<void> {
+    if (progress === null) {
+      await this.pool.query("DELETE FROM projection_meta WHERE key = 'contract_index'");
+      return;
+    }
+    await this.pool.query(
+      "INSERT INTO projection_meta(key,value) VALUES('contract_index',$1) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value",
+      [JSON.stringify(progress)],
+    );
   }
 
   async dnsCursor(): Promise<{ mcSeqno: number; address: string }> {
