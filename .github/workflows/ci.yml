@@ -42,6 +42,8 @@ jobs:
           DATABASE_URL: postgresql://toscan:ci-only@postgres:5432/toscan
         run: pnpm production:validate
       - run: pnpm check
+      - name: Deployment rejection controls
+        run: python3 deploy/node1/controls.py
       - run: pnpm exec playwright install --with-deps chromium
       - run: pnpm test:e2e
       - uses: actions/upload-artifact@v4

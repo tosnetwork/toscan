@@ -9,8 +9,8 @@ CONTROLS = (
     (
         "page burst queue",
         "deploy/node1/edge.mjs",
-        "waiting.length >= 64",
-        "waiting.length >= 0",
+        "if (waiting.length >= WAITING_READS)",
+        "if (waiting.length >= 0)",
     ),
     (
         "TIME_WAIT restart",
@@ -39,8 +39,8 @@ CONTROLS = (
     (
         "credential forwarding",
         "deploy/cloudflare/worker.mjs",
-        "const upstream = await fetch",
-        "headers.Authorization = request.headers.get('Authorization'); const upstream = await fetch",
+        "if (visitor) headers['X-Toscan-Client-Ip'] = visitor;",
+        "headers.Authorization = request.headers.get('Authorization'); if (visitor) headers['X-Toscan-Client-Ip'] = visitor;",
     ),
     ("query memory ceiling", "deploy/node1/render.py", "MemoryMax=1G", "MemoryMax=2G"),
 )
