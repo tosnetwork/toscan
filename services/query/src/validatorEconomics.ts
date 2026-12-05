@@ -81,7 +81,12 @@ export async function collectEconomics(rpc: TosRpc, block: BlockId): Promise<Val
   const info = await rpc.call<{ data?: string }>("getAddressInformation", { address, seqno: block.seqno });
   if (!info.data) throw new Error("Elector account data unavailable");
   const elector = decodeElector(info.data), current_set_hash = cell(currentCell).hash().toString("hex");
-  if (elector.active_hash !== current_set_hash || !elector.past.some((p) => p.election_id === elector.active_id && p.hash === current_set_hash)) throw new Error("Elector and current set commitments differ");
+  // The genesis set is installed with the zero state, not by an election: until
+  // the first elected set takes office the Elector commits to it with active
+  // election id 0 and holds no frozen record for it. Accept only that state;
+  // every elected set must match its own frozen record.
+  const genesisSet = elector.active_id === 0 && !elector.past.some((p) => p.election_id === 0);
+  if (elector.active_hash !== current_set_hash || (!genesisSet && !elector.past.some((p) => p.election_id === elector.active_id && p.hash === current_set_hash))) throw new Error("Elector and current set commitments differ");
   const after = await rpc.blockId(block.workchain, block.shard, block.seqno);
   if (after.root_hash !== block.root_hash || after.file_hash !== block.file_hash) throw new Error("Statistics checkpoint changed");
   return { block, timing: decodeTiming(timingCell), elector, current_set_hash };

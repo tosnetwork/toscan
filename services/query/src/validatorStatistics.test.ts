@@ -6,18 +6,18 @@ import type { ValidatorSetSnapshot } from "./types.js";
 import type { TosRpc } from "./rpc.js";
 const id = "1".repeat(64), owner = "2".repeat(64);
 const value = {serialize(c:Cell,b:ReturnType<typeof beginCell>) { b.storeSlice(c.beginParse()); },parse() { throw new Error("test encoder only"); }};
-function fixture() {
+function fixture(active: { id?: number; hash?: Buffer; past?: boolean } = {}) {
   const currentSet = beginCell().storeUint(0x12,8).endCell();
   const frozen = Dictionary.empty(Dictionary.Keys.BigUint(256),value);
   frozen.set(BigInt(`0x${id}`),beginCell().storeBuffer(Buffer.from(owner,"hex")).storeUint(100,64).storeCoins(1000).storeBit(false).endCell());
   const past = Dictionary.empty(Dictionary.Keys.Uint(32),value);
-  past.set(1000,beginCell().storeUint(2000,32).storeUint(1000,32).storeBuffer(currentSet.hash()).storeDict(frozen).storeCoins(1000).storeCoins(50).storeDict(null).endCell());
+  if (active.past !== false) past.set(1000,beginCell().storeUint(2000,32).storeUint(1000,32).storeBuffer(currentSet.hash()).storeDict(frozen).storeCoins(1000).storeCoins(50).storeDict(null).endCell());
   const members = Dictionary.empty(Dictionary.Keys.BigUint(256),value);
   members.set(BigInt(`0x${id}`),beginCell().storeCoins(200).storeUint(1200,32).storeUint(65536,32).storeBuffer(Buffer.alloc(32)).storeBuffer(Buffer.alloc(32)).storeUint(1,16).storeRef(beginCell().endCell()).endCell());
   const election = beginCell().storeUint(2000,32).storeUint(1900,32).storeCoins(100).storeCoins(200).storeDict(members).storeBit(false).storeBit(false).endCell();
   const credits = Dictionary.empty(Dictionary.Keys.BigUint(256),value);
   credits.set(BigInt(`0x${owner}`),beginCell().storeCoins(99).endCell());
-  const elector = beginCell().storeMaybeRef(election).storeDict(credits).storeDict(past).storeCoins(500).storeUint(1000,32).storeBuffer(currentSet.hash()).endCell();
+  const elector = beginCell().storeMaybeRef(election).storeDict(credits).storeDict(past).storeCoins(500).storeUint(active.id ?? 1000,32).storeBuffer(active.hash ?? currentSet.hash()).endCell();
   const timing=beginCell().storeUint(1000,32).storeUint(300,32).storeUint(100,32).storeUint(1000,32).endCell();
   return {currentSet,elector,timing};
 }
@@ -86,6 +86,23 @@ describe("validator statistics",()=>{
     expect((await collectEconomics(rpc,block)).elector.active_id).toBe(1000);
     expect(calls.every(c=>c.seqno===10)).toBe(true);
     changed=true;await expect(collectEconomics(rpc,block)).rejects.toThrow(/checkpoint changed/);
+  });
+  it("accepts the genesis set only while no election has installed a set",async()=>{
+    const block={workchain:-1,shard:"s",seqno:10,root_hash:"r",file_hash:"f"};
+    const read=(f:ReturnType<typeof fixture>)=>collectEconomics({blockId:async()=>block,call:async(method:string,params:Record<string,unknown>)=>{
+      if(method==="getAddressInformation")return {data:boc(f.elector)};
+      const c=params.param===1?beginCell().storeBuffer(Buffer.alloc(32,3)).endCell():params.param===15?f.timing:f.currentSet;
+      return {config:{bytes:boc(c)}};
+    }} as unknown as TosRpc,block);
+    // Before the first handover: active id 0, no frozen record, hash of ConfigParam 34.
+    const genesis=await read(fixture({id:0,past:false}));
+    expect(genesis.elector).toMatchObject({active_id:0,past:[]});
+    const rows=statistics(snapshot(),{...genesis,current_set_hash:genesis.current_set_hash},{total:0,attributed:0,members:{}},1500);
+    expect(rows.validators[0]).toMatchObject({validator_id:id,active_stake:"0"});
+    // Genesis id with another set's hash, or an elected id with no frozen record, still differ.
+    await expect(read(fixture({id:0,past:false,hash:Buffer.alloc(32,9)}))).rejects.toThrow(/commitments differ/);
+    await expect(read(fixture({id:1000,past:false}))).rejects.toThrow(/commitments differ/);
+    await expect(read(fixture({id:2000}))).rejects.toThrow(/commitments differ/);
   });
   it("keeps unknown location/version stake in concentration denominators",()=>{
     expect(weightedGroups([{weight:"30",group:"A"},{weight:"70",group:null}])).toContainEqual({group:"Unknown",weight:"70",share:70});
