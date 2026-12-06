@@ -183,16 +183,21 @@ describe("shard blocks between two masterchain blocks", () => {
   const left = "-4611686018427387904", right = "4611686018427387904", whole = "-9223372036854775808";
   const bid = (workchain: number, shard: string, seqno: number) => ({ workchain, shard, seqno, root_hash: `r${workchain}:${shard}:${seqno}`, file_hash: `f${workchain}:${shard}:${seqno}` });
   // prev: block key -> previous block ids; tops: masterchain seqno -> shard tops.
-  function node(tops: Record<number, ReturnType<typeof bid>[]>, prev: (id: ReturnType<typeof bid>) => unknown[]) {
+  function node(tops: Record<number, ReturnType<typeof bid>[]>, prev: (id: ReturnType<typeof bid>) => unknown, header?: (id: ReturnType<typeof bid>) => Record<string, unknown>) {
     const headers: string[] = [];
     vi.stubGlobal("fetch", vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
       const method = new URL(String(input)).pathname.slice(1);
       const body = JSON.parse(String(init?.body ?? "{}")) as { workchain: number; shard: string; seqno: number };
-      if (method === "shards") return response({ shards: tops[body.seqno] ?? [] });
+      if (method === "shards") {
+        // As the node: shards reads a masterchain block, and the zerostate is none.
+        if (body.seqno === 0) return new Response(JSON.stringify({ error: { code: -32603, message: "lookupBlock: block not found" } }), { status: 200 });
+        return response({ shards: tops[body.seqno] ?? [] });
+      }
       const id = bid(body.workchain, body.shard, body.seqno);
       if (method === "getBlockHeader") {
         headers.push(`${body.workchain}:${body.shard}:${body.seqno}`);
-        return response({ id, gen_utime: 1_700_000_000 + body.seqno, prev_blocks: body.workchain === -1 ? [] : prev(id) });
+        const base = { id, gen_utime: 1_700_000_000 + body.seqno, prev_blocks: body.workchain === -1 ? [] : prev(id) };
+        return response(body.workchain === -1 || !header ? base : { ...base, ...header(id) });
       }
       if (method === "getBlockTransactionsExt") return response({ id, incomplete: false, transactions: [] });
       throw new Error(`unexpected method ${method}`);
@@ -241,6 +246,23 @@ describe("shard blocks between two masterchain blocks", () => {
     node({ 9: [bid(0, whole, 1)], 10: [bid(0, whole, 1000)] }, chain);
     await expect(new TosRpc({ baseUrl: "http://node" }).masterchainBundle(MC, 10)).rejects.toThrow(/more than 256 new shard blocks/);
   }, 30_000);
+
+  it("refuses a shard header without its previous blocks instead of indexing only the top", async () => {
+    for (const [name, override] of [["missing", { prev_blocks: undefined }], ["empty", { prev_blocks: [] }], ["three", { prev_blocks: [bid(0, whole, 4), bid(0, whole, 3), bid(0, whole, 2)] }]] as const) {
+      node({ 9: [bid(0, whole, 2)], 10: [bid(0, whole, 5)] }, chain, () => override);
+      await expect(new TosRpc({ baseUrl: "http://node" }).masterchainBundle(MC, 10), name).rejects.toThrow(/lacks its previous blocks/);
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("refuses a shard header that is not the block the walk asked for", async () => {
+    for (const override of [{ id: undefined }, { id: { ...bid(0, whole, 4), seqno: 4, root_hash: "other" } }, { id: { ...bid(0, whole, 4), file_hash: "other" } }]) {
+      // Block 4 answers with another identity; 5 is honest.
+      node({ 9: [bid(0, whole, 2)], 10: [bid(0, whole, 5)] }, chain, (id) => (id.seqno === 4 ? override : {}));
+      await expect(new TosRpc({ baseUrl: "http://node" }).masterchainBundle(MC, 10)).rejects.toThrow(/header identity differs/);
+      vi.unstubAllGlobals();
+    }
+  });
 
   it("refuses a previous block that is not an earlier block of the same workchain", async () => {
     for (const bad of [[bid(0, whole, 5)], [bid(1, whole, 4)], [{ workchain: 0, shard: whole, seqno: 4 }], ["x"]]) {

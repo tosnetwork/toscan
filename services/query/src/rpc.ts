@@ -41,9 +41,11 @@ export interface RpcOptions {
   requestsPerSecond?: number;
 }
 
-// Shards normally produce a few blocks per masterchain block. A walk longer
-// than this means the previous tops were never reached; refuse instead of
-// reading the shard's history from the beginning.
+// Bounds the blocks one walk reads, summed over every shard. A node accepts
+// only a few new blocks per shard under one masterchain block, so on the
+// present topology a longer walk means the previous tops were not reached.
+// The refusal is retried and never checkpoints a partial set; a topology that
+// can legitimately exceed it needs a larger bound, not a cut.
 const MAX_SHARD_BLOCKS_PER_MASTERCHAIN_BLOCK = 256;
 
 function isBlockId(value: unknown): value is BlockId {
@@ -251,7 +253,9 @@ export class TosRpc {
     const [master, topology, previous] = await Promise.all([
       this.block(-1, masterShard, seqno, seqno),
       this.call<ShardsInfo>("shards", { seqno }),
-      seqno > 0 ? this.call<ShardsInfo>("shards", { seqno: seqno - 1 }) : Promise.resolve({ shards: [] }),
+      // The node answers shards only for masterchain blocks, not the zerostate;
+      // under the first block every shard walks back to its first block.
+      seqno > 1 ? this.call<ShardsInfo>("shards", { seqno: seqno - 1 }) : Promise.resolve({ shards: [] }),
     ]);
     const committed = await this.committedShardBlocks(topology.shards, previous.shards);
     const shardBlocks = await Promise.all(committed
@@ -276,8 +280,15 @@ export class TosRpc {
           throw new Error(`more than ${MAX_SHARD_BLOCKS_PER_MASTERCHAIN_BLOCK} new shard blocks under one masterchain block`);
         }
         const header = await this.call<BlockHeader>("getBlockHeader", { workchain: id.workchain, shard: id.shard, seqno: id.seqno });
+        // The header must be the block the topology or its successor named.
+        if (!header.id || header.id.root_hash !== id.root_hash || header.id.file_hash !== id.file_hash) throw new Error("Shard block header identity differs");
+        // Without its predecessors the walk cannot tell where the new blocks
+        // end; refuse rather than index only this block.
+        if (!Array.isArray(header.prev_blocks) || header.prev_blocks.length === 0 || header.prev_blocks.length > 2) {
+          throw new Error("Shard block header lacks its previous blocks");
+        }
         found.push({ id, header });
-        for (const prev of header.prev_blocks ?? []) {
+        for (const prev of header.prev_blocks) {
           if (!isBlockId(prev) || prev.workchain !== id.workchain || prev.seqno >= id.seqno) throw new Error("Invalid previous shard block");
           if (prev.seqno > 0) next.push(prev);
         }
