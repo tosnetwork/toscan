@@ -1,11 +1,14 @@
 export type CsvCell = string | number | boolean | null | undefined;
 
-// Spreadsheets evaluate a cell that starts with = + - @, a tab or a carriage
-// return as a formula: a masterchain address such as -1:3333... or a base64
-// hash that starts with + would show an error, and a crafted value could run
-// one. They also keep only 15 significant digits, so a 19-digit shard id,
-// weight or amount would change. Such text cells get a leading apostrophe,
-// which spreadsheets read as "this is text". Number cells are left alone.
+// The export is meant to be opened in a spreadsheet. Spreadsheets evaluate a
+// cell that starts with = + - @, a tab or a carriage return as a formula, so a
+// masterchain address such as -1:3333... or a base64 hash that starts with +
+// would show an error, and a crafted value could run one. They also keep only
+// 15 significant digits, so a 19-digit shard id, weight or amount would change.
+// Such text cells get a leading apostrophe, which Excel reads as "this is
+// text". This changes the bytes: a plain CSV reader, and some import settings,
+// keep the apostrophe. Programs should read the API, not this file. Number
+// cells are left alone.
 function spreadsheetText(value: string): string {
   return /^[=+\-@\t\r]/.test(value) || /^\d{16,}$/.test(value) ? `'${value}` : value;
 }
