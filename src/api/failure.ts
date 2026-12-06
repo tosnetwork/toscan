@@ -1,3 +1,4 @@
+import { shallowRef } from "vue";
 import { RpcError, TransportError } from "./jsonRpc";
 
 /**
@@ -86,13 +87,18 @@ export function isBlockLookupFailure(error: unknown): boolean {
 // "unavailable", which keeps the manual retry. Bounded, newest wins.
 const CONFLICT = "conflict";
 const kinds = new Map<string, FailureKind | typeof CONFLICT>();
+// The Map is not reactive; this counter is, so a view that read a kind
+// recomputes when a later failure turns that message into a conflict.
+const generation = shallowRef(0);
 export function rememberFailure(message: string, kind: FailureKind): void {
   const known = kinds.get(message);
   kinds.delete(message);
   kinds.set(message, known !== undefined && known !== kind ? CONFLICT : kind);
   if (kinds.size > 128) kinds.delete(kinds.keys().next().value as string);
+  generation.value += 1;
 }
 export function rememberedFailureKind(message: string): FailureKind {
+  void generation.value;
   const kind = kinds.get(message);
   return kind === undefined || kind === CONFLICT ? "unavailable" : kind;
 }
