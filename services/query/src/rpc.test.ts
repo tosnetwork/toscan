@@ -199,7 +199,10 @@ describe("shard blocks between two masterchain blocks", () => {
         const base = { id, gen_utime: 1_700_000_000 + body.seqno, prev_blocks: body.workchain === -1 ? [] : prev(id) };
         return response(body.workchain === -1 || !header ? base : { ...base, ...header(id) });
       }
-      if (method === "getBlockTransactionsExt") return response({ id, incomplete: false, transactions: [] });
+      // A header override's id is served by the transaction page too, so a
+      // block that answers as another block is consistent with itself.
+      const answered = body.workchain !== -1 && header ? ((header(id).id as typeof id | undefined) ?? id) : id;
+      if (method === "getBlockTransactionsExt") return response({ id: answered, incomplete: false, transactions: [] });
       throw new Error(`unexpected method ${method}`);
     }));
     return headers;
@@ -256,8 +259,9 @@ describe("shard blocks between two masterchain blocks", () => {
   });
 
   it("refuses a shard header that is not the block the walk asked for", async () => {
-    for (const override of [{ id: undefined }, { id: { ...bid(0, whole, 4), seqno: 4, root_hash: "other" } }, { id: { ...bid(0, whole, 4), file_hash: "other" } }]) {
-      // Block 4 answers with another identity; 5 is honest.
+    for (const override of [{ id: undefined }, { id: { ...bid(0, whole, 4), root_hash: "other" } }, { id: { ...bid(0, whole, 4), file_hash: "other" } }]) {
+      // Block 4 answers, in its header and its transaction page alike, as a
+      // block other than the one block 5 names as its predecessor.
       node({ 9: [bid(0, whole, 2)], 10: [bid(0, whole, 5)] }, chain, (id) => (id.seqno === 4 ? override : {}));
       await expect(new TosRpc({ baseUrl: "http://node" }).masterchainBundle(MC, 10)).rejects.toThrow(/header identity differs/);
       vi.unstubAllGlobals();
