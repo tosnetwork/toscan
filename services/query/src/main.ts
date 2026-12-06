@@ -6,6 +6,7 @@ import { Metrics } from "./metrics.js";
 import { Projector } from "./projector.js";
 import { TosRpc } from "./rpc.js";
 import { buildServer } from "./server.js";
+import { once, shutdownInOrder } from "./shutdown.js";
 
 const databaseUrl = process.env.DATABASE_URL;
 if (!databaseUrl) throw new Error("DATABASE_URL is required");
@@ -39,17 +40,29 @@ const app = buildServer(db, metrics, {
   maxStaleSeconds: Math.max(1, Number(process.env.QUERY_READY_MAX_STALE_SECONDS ?? 30)),
 });
 const abort = new AbortController();
-const shutdown = async (): Promise<void> => {
-  abort.abort();
-  await app.close();
-  await db.close();
+const workers = [
+  projector.run(abort.signal),
+  projector.runOptional(abort.signal),
+  new AttributionBackfill(db, rpc).run(abort.signal),
+];
+// The service manager allows 60 s to stop and is the hard limit; waiting
+// at most half of it for the loops leaves time to close the pool.
+const shutdown = once(() => shutdownInOrder({
+  abort,
+  workers,
+  closeServer: () => app.close(),
+  closeDatabase: () => db.close(),
+  drainTimeoutMs: 30_000,
+}));
+const stop = (): void => {
+  shutdown().catch((error: unknown) => {
+    console.error("shutdown failed", error);
+    process.exitCode = 1;
+  });
 };
-process.once("SIGINT", () => { void shutdown(); });
-process.once("SIGTERM", () => { void shutdown(); });
+process.once("SIGINT", stop);
+process.once("SIGTERM", stop);
 
-void projector.run(abort.signal);
-void projector.runOptional(abort.signal);
-void new AttributionBackfill(db,rpc).run(abort.signal);
 await app.listen({
   host: process.env.QUERY_HOST ?? "0.0.0.0",
   port: Number(process.env.QUERY_PORT ?? 8081),
