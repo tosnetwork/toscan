@@ -43,9 +43,10 @@ const {
 watch(identity, () => transactionPagination.reset());
 // Masterchain and basechain number their blocks separately, and a plain number
 // in the search box opens the masterchain block. When the block is not found,
-// offer the same number on the other chain (single-shard basechain).
+// offer the same number on the other chain (single-shard basechain). Block 0
+// is a zerostate on both chains, so it has no other block to offer.
 const otherChain = computed(() => {
-  if (!error.value || rememberedFailureKind(error.value) !== "not_found" || Number.isNaN(seqno.value)) return null;
+  if (!error.value || rememberedFailureKind(error.value) !== "not_found" || !(seqno.value > 0)) return null;
   if (workchain.value === -1) return { workchain: "0", label: "basechain" };
   if (workchain.value === 0) return { workchain: "-1", label: "masterchain" };
   return null;
@@ -58,7 +59,7 @@ const otherChain = computed(() => {
     <PageHeading :title="Number.isNaN(seqno) ? 'Block' : `Block ${formatInteger(seqno)}`" description="Finalized block and its indexed transactions." :eyebrow="chainLabel">
       <span v-if="data" class="status-badge" data-tone="positive">Finalized</span>
     </PageHeading>
-    <p v-if="otherChain" class="search-help" data-other-chain>
+    <p v-if="otherChain" class="other-chain-hint" data-other-chain>
       <RouterLink :to="{ name: 'block', params: { workchain: otherChain.workchain, shard: '-9223372036854775808', seqno: String(seqno) } }">Looking for {{ otherChain.label }} block {{ formatInteger(seqno) }}?</RouterLink>
     </p>
     <LoadState :loading="loading" :error="error" @retry="refresh">
