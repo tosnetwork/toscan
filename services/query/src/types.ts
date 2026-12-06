@@ -22,6 +22,7 @@ export interface BlockHeader {
   global_id?: number;
   created_by?: string;
   gen_software?: { version: number; capabilities: string };
+  prev_blocks?: BlockId[];
 }
 
 export interface BlockTransaction {
