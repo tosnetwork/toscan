@@ -495,6 +495,17 @@ free space for the indexes and their WAL. A query binary refuses a schema newer
 than its own, even one that only added indexes, so rollback is the
 pre-migration dump below, not the old binary.
 
+Schema 14 adds the hourly activity totals. It builds an index on block time and
+fills the totals from every retained block and transaction in the same
+transaction, so block writes stay blocked until the fill commits. Measured on
+450,000 blocks and 1,350,000 transactions: about 9.2 s for the whole migration,
+of which about 4.1 s is the index and 4.7 s the fill; qualify it on the
+deployment host. Stop every older `toscan-query` before starting the new one:
+an older process that keeps indexing does not maintain the totals. After the
+upgrade, each indexed batch recomputes the hours it touches; on that data a
+batch took 207–714 ms (median 271 ms). The cost follows the size of the
+affected hours, not the number of new blocks.
+
 ## 9. Rollback
 
 Owner switches the Worker to its previous immutable deployment or a maintenance

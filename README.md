@@ -130,7 +130,7 @@ Public `tosctld` reads include:
 - `/explorer/staking/pools/{address}` (retained on-chain pool observations and current members);
 - `/explorer/validators` (proof-decoded current/next sets, round timing and a joined network-level Elector summary);
 - `/explorer/validators/{publicKey}` (retained current/next selection observations, weight history, membership state and explicitly non-attributed reward/signature context);
-- `/explorer/analytics?window=24h|7d|30d|90d` (chain-derived activity buckets);
+- `/explorer/analytics?window=24h|7d|30d|90d` (chain-derived activity in UTC hour or day buckets; a window starts at the whole UTC hour containing its first second, so its first bucket can include up to 59 minutes more, and its first day and the current bucket can be partial);
 - `/explorer/labels/{address}` (reviewed public address-label evidence);
 - `/explorer/governance/history` (retained raw configuration commitments);
 - `/explorer/contracts/{kind}`, `/explorer/contracts/{kind}/{address}`;

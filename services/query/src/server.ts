@@ -794,29 +794,20 @@ export function buildServer(
     };
     const selected = windows[window];
     if (!selected) throw Object.assign(new Error("unsupported analytics window"), { statusCode: 400 });
-    // Blocks are unique per (workchain, shard, seqno), so counting blocks and
-    // their transactions in two plain aggregations gives the same series as one
-    // DISTINCT join, without sorting every joined row. One statement keeps both
-    // aggregates on the same snapshot.
+    // Per-hour totals are kept beside the blocks (explorer_activity_hourly), so
+    // a window reads at most one row per hour. Buckets are UTC hours or days;
+    // the window starts at the hour that contains its first second.
     const activity = await analyticsSeries(window, async () => {
       const since = Math.floor(Date.now() / 1000) - selected.seconds;
+      const size = selected.bucket === "hour" ? 3_600 : 86_400;
       const result = await db.pool.query(
-        `WITH b AS MATERIALIZED (
-           SELECT workchain, shard, seqno,
-                  extract(epoch from date_trunc($1,to_timestamp(gen_utime)))::bigint bucket
-           FROM explorer_blocks WHERE gen_utime >= $2),
-         blocks AS (SELECT bucket, count(*)::int blocks FROM b GROUP BY bucket),
-         transactions AS (
-           SELECT b.bucket, count(*)::int transactions, COALESCE(sum(t.fee),0)::text fees
-           FROM explorer_transactions t
-           JOIN b ON t.workchain=b.workchain AND t.shard=b.shard AND t.seqno=b.seqno
-           GROUP BY b.bucket)
-         SELECT blocks.bucket::text bucket, blocks.blocks,
-                COALESCE(transactions.transactions,0)::int transactions,
-                COALESCE(transactions.fees,'0') fees
-         FROM blocks LEFT JOIN transactions ON transactions.bucket=blocks.bucket
-         ORDER BY blocks.bucket`,
-        [selected.bucket, since],
+        `SELECT bucket::text bucket, blocks, transactions, fees::text fees FROM (
+           SELECT (bucket / $1::bigint) * $1::bigint bucket, sum(blocks)::int blocks,
+                  sum(transactions)::int transactions, sum(fees) fees
+           FROM explorer_activity_hourly WHERE bucket >= $2::bigint
+           GROUP BY 1) totals
+         ORDER BY totals.bucket`,
+        [size, Math.floor(since / 3_600) * 3_600],
       );
       return result.rows;
     });
