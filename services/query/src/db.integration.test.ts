@@ -144,16 +144,25 @@ suite("PostgreSQL projection", () => {
       await db.resetChain();
       const now = Math.floor(Date.now() / 1000), hour = Math.floor(now / 3_600) * 3_600, day = Math.floor(now / 86_400) * 86_400;
       await db.applyBundles([bundle(1, [at(1, "f1", hour + 1)])]);
-      await db.pool.query("ALTER DATABASE CURRENT SET timezone TO 'Asia/Tokyo'").catch(() => undefined);
-      const app = buildServer(db, new Metrics());
+      // Every connection of this reader starts in Tokyo time, nine hours from
+      // UTC, so a day bucketed in the session's zone would start at another hour.
+      const url = new URL(databaseUrl!);
+      url.searchParams.set("options", "-c TimeZone=Asia/Tokyo");
+      const tokyo = new ProjectionDb(url.toString());
+      const app = buildServer(tokyo, new Metrics());
       try {
+        const zones = await Promise.all([0, 1, 2].map(async () => {
+          const client = await tokyo.pool.connect();
+          try { return (await client.query("SHOW TimeZone")).rows[0].TimeZone; } finally { client.release(); }
+        }));
+        expect(zones).toEqual(["Asia/Tokyo", "Asia/Tokyo", "Asia/Tokyo"]);
         const hourly = (await app.inject("/explorer/analytics?window=24h")).json().result.activity;
         const daily = (await app.inject("/explorer/analytics?window=30d")).json().result.activity;
         expect(hourly).toEqual([{ bucket: hour, blocks: 1, transactions: 1, fees: "42" }]);
         expect(daily).toEqual([{ bucket: day, blocks: 1, transactions: 1, fees: "42" }]);
       } finally {
         await app.close();
-        await db.pool.query("ALTER DATABASE CURRENT RESET timezone").catch(() => undefined);
+        await tokyo.close();
         await db.resetChain();
       }
     });
