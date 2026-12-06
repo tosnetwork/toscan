@@ -41,6 +41,20 @@ export interface RpcOptions {
   requestsPerSecond?: number;
 }
 
+// Bounds the blocks one walk reads, summed over every shard. A node accepts
+// only a few new blocks per shard under one masterchain block, so on the
+// present topology a longer walk means the previous tops were not reached.
+// The refusal is retried and never checkpoints a partial set; a topology that
+// can legitimately exceed it needs a larger bound, not a cut.
+const MAX_SHARD_BLOCKS_PER_MASTERCHAIN_BLOCK = 256;
+
+function isBlockId(value: unknown): value is BlockId {
+  if (!value || typeof value !== "object") return false;
+  const id = value as Record<string, unknown>;
+  return Number.isSafeInteger(id.workchain) && typeof id.shard === "string" && Number.isSafeInteger(id.seqno) && (id.seqno as number) >= 0
+    && typeof id.root_hash === "string" && id.root_hash.length > 0 && typeof id.file_hash === "string" && id.file_hash.length > 0;
+}
+
 export class TosRpc {
   private nextRequestAt = 0;
 
@@ -120,7 +134,7 @@ export class TosRpc {
     return this.call("lookupBlock", { workchain, shard, seqno });
   }
 
-  private async block(workchain: number, shard: string, seqno: number, observedMcSeqno: number): Promise<ProjectedBlock> {
+  private async block(workchain: number, shard: string, seqno: number, observedMcSeqno: number, knownHeader?: BlockHeader): Promise<ProjectedBlock> {
     const transactions: ProjectedTransaction[] = [];
     let afterLt: string | undefined;
     let afterAccount: string | undefined;
@@ -168,7 +182,7 @@ export class TosRpc {
     }
 
     id ??= await this.blockId(workchain, shard, seqno);
-    const header = await this.call<BlockHeader>("getBlockHeader", { workchain, shard, seqno });
+    const header = knownHeader ?? await this.call<BlockHeader>("getBlockHeader", { workchain, shard, seqno });
     genUtime = header.gen_utime;
     if (!Number.isSafeInteger(genUtime) || genUtime < 0) throw new Error("Invalid block timestamp");
     if (header.id && (header.id.root_hash !== id.root_hash || header.id.file_hash !== id.file_hash)) throw new Error("Block header identity differs");
@@ -229,14 +243,58 @@ export class TosRpc {
     return {attribution_status:"available",creator_id:observation.creator_id,production_set_hash:setHash,software_version:observation.software?.version??null,software_capabilities:observation.software?.capabilities??null};
   }
 
+  /**
+   * A masterchain block records only the newest block of each shard. Shards can
+   * produce several blocks between two masterchain blocks, so every shard block
+   * this masterchain block commits is found by walking back from its shard tops
+   * to the tops the previous masterchain block recorded.
+   */
   async masterchainBundle(masterShard: string, seqno: number): Promise<MasterchainBundle> {
-    const [master, topology] = await Promise.all([
+    const [master, topology, previous] = await Promise.all([
       this.block(-1, masterShard, seqno, seqno),
       this.call<ShardsInfo>("shards", { seqno }),
+      // The node answers shards only for masterchain blocks, not the zerostate;
+      // under the first block every shard walks back to its first block.
+      seqno > 1 ? this.call<ShardsInfo>("shards", { seqno: seqno - 1 }) : Promise.resolve({ shards: [] }),
     ]);
-    const shardBlocks = await Promise.all(topology.shards
-      .filter((shard) => shard.seqno > 0)
-      .map((shard) => this.block(shard.workchain, shard.shard, shard.seqno, seqno)));
+    const committed = await this.committedShardBlocks(topology.shards, previous.shards);
+    const shardBlocks = await Promise.all(committed
+      .map(({ id, header }) => this.block(id.workchain, id.shard, id.seqno, seqno, header)));
     return { seqno, rootHash: master.root_hash, blocks: [master, ...shardBlocks] };
+  }
+
+  private async committedShardBlocks(tops: BlockId[], previousTops: BlockId[]): Promise<Array<{ id: BlockId; header: BlockHeader }>> {
+    const key = (id: BlockId) => `${id.root_hash}:${id.file_hash}`;
+    const known = new Set(previousTops.map(key));
+    const seen = new Set<string>();
+    const found: Array<{ id: BlockId; header: BlockHeader }> = [];
+    let frontier = tops.filter((id) => id.seqno > 0);
+    while (frontier.length > 0) {
+      const next: BlockId[] = [];
+      for (const id of frontier) {
+        if (!isBlockId(id)) throw new Error("Invalid shard block id");
+        const k = key(id);
+        if (known.has(k) || seen.has(k)) continue;
+        seen.add(k);
+        if (found.length >= MAX_SHARD_BLOCKS_PER_MASTERCHAIN_BLOCK) {
+          throw new Error(`more than ${MAX_SHARD_BLOCKS_PER_MASTERCHAIN_BLOCK} new shard blocks under one masterchain block`);
+        }
+        const header = await this.call<BlockHeader>("getBlockHeader", { workchain: id.workchain, shard: id.shard, seqno: id.seqno });
+        // The header must be the block the topology or its successor named.
+        if (!header.id || header.id.root_hash !== id.root_hash || header.id.file_hash !== id.file_hash) throw new Error("Shard block header identity differs");
+        // Without its predecessors the walk cannot tell where the new blocks
+        // end; refuse rather than index only this block.
+        if (!Array.isArray(header.prev_blocks) || header.prev_blocks.length === 0 || header.prev_blocks.length > 2) {
+          throw new Error("Shard block header lacks its previous blocks");
+        }
+        found.push({ id, header });
+        for (const prev of header.prev_blocks) {
+          if (!isBlockId(prev) || prev.workchain !== id.workchain || prev.seqno >= id.seqno) throw new Error("Invalid previous shard block");
+          if (prev.seqno > 0) next.push(prev);
+        }
+      }
+      frontier = next;
+    }
+    return found.sort((a, b) => a.id.workchain - b.id.workchain || a.id.shard.localeCompare(b.id.shard) || b.id.seqno - a.id.seqno);
   }
 }

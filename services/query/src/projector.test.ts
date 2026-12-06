@@ -468,3 +468,42 @@ describe("asset projection without a wallet index", () => {
     expect(isWalletIndexDisabled(rpcError("getAccountTokens", "node not synced", -32603, "UPSTREAM_UNAVAILABLE", 200, true))).toBe(false);
   });
 });
+
+it("keeps its checkpoint when a shard walk is refused, and indexes every block once the node answers", async () => {
+  const { TosRpc: Rpc } = await import("./rpc.js");
+  const MC = "-9223372036854775808";
+  const mc = (seqno: number) => ({ workchain: -1, shard: MC, seqno, root_hash: `m${seqno}`, file_hash: `mf${seqno}` });
+  const bc = (seqno: number) => ({ workchain: 0, shard: MC, seqno, root_hash: `b${seqno}`, file_hash: `bf${seqno}` });
+  let ancestry = false;
+  vi.stubGlobal("fetch", vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+    const method = new URL(String(input)).pathname.slice(1), body = JSON.parse(String(init?.body ?? "{}"));
+    const id = body.workchain === 0 ? bc(body.seqno) : mc(body.seqno);
+    const result = method === "getMasterchainInfo" ? { last: mc(10) }
+      : method === "lookupBlock" ? id
+      : method === "shards" ? { shards: [bc(body.seqno === 9 ? 2 : 5)] }
+      : method === "getBlockHeader" ? { id, gen_utime: 1_700_000_000 + body.seqno, ...(body.workchain === 0 && ancestry ? { prev_blocks: [bc(body.seqno - 1)] } : {}) }
+      : { id, incomplete: false, transactions: [] };
+    return new Response(JSON.stringify({ ok: true, result }), { status: 200 });
+  }));
+  let checkpoint = { seqno: 9, rootHash: "m9" as string | null };
+  const applied: number[][] = [];
+  const db = { setContractIndex: async () => {}, checkpoint: async () => checkpoint, acquireProjectionLease: async () => async () => {},
+    applyBundles: async (bundles: import("./types.js").MasterchainBundle[]) => {
+      for (const b of bundles) { applied.push(b.blocks.filter((x) => x.workchain === 0).map((x) => x.seqno)); checkpoint = { seqno: b.seqno, rootHash: b.rootHash }; }
+    } } as unknown as ProjectionDb;
+  const projector = new Projector(db, new Rpc({ baseUrl: "http://node" }), new Metrics(), { sourceUrl: "http://source", batchSize: 1, pollMs: 1, contractSyncMs: 60_000 });
+  const stages = projector as unknown as Record<string, () => Promise<void>>;
+  const spies = ["syncDnsHistory", "syncContracts", "syncStaking", "syncValidators", "syncGovernance", "syncAssets"].map((name) => vi.spyOn(stages, name).mockResolvedValue());
+  try {
+    await expect(projector.cycle()).rejects.toThrow(/lacks its previous blocks/);
+    expect(applied).toEqual([]);
+    expect(checkpoint.seqno).toBe(9);
+    ancestry = true;
+    await projector.cycle();
+    expect(applied).toEqual([[5, 4, 3]]);
+    expect(checkpoint.seqno).toBe(10);
+  } finally {
+    for (const spy of spies) spy.mockRestore();
+    vi.unstubAllGlobals();
+  }
+});
