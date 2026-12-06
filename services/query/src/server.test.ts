@@ -226,8 +226,8 @@ describe("boundary and extreme inputs", () => {
     await app.close();
   });
 
-  it("builds the activity series in one statement and caches it", async () => {
-    const { db, queries } = recording((sql) => sql.includes("WITH b AS MATERIALIZED") ? [{ bucket: "3600", blocks: 2, transactions: 0, fees: "0" }, { bucket: "7200", blocks: 3, transactions: 5, fees: "9" }] : []);
+  it("reads the activity series from the hourly totals and caches it", async () => {
+    const { db, queries } = recording((sql) => sql.includes("FROM explorer_activity_hourly") ? [{ bucket: "3600", blocks: 2, transactions: 0, fees: "0" }, { bucket: "7200", blocks: 3, transactions: 5, fees: "9" }] : []);
     const app = buildServer(db, new Metrics());
     const response = await app.inject("/explorer/analytics?window=24h");
     expect(response.json().result.activity).toEqual([
@@ -235,7 +235,8 @@ describe("boundary and extreme inputs", () => {
       { bucket: 7200, blocks: 3, transactions: 5, fees: "9" },
     ]);
     await app.inject("/explorer/analytics?window=24h");
-    expect(queries.filter((sql) => sql.includes("WITH b AS MATERIALIZED"))).toHaveLength(1);
+    expect(queries.filter((sql) => sql.includes("FROM explorer_activity_hourly"))).toHaveLength(1);
+    expect(queries.some((sql) => /FROM explorer_(blocks|transactions)\b/.test(sql))).toBe(false);
     expect((await app.inject("/explorer/analytics?window=1y")).statusCode).toBe(400);
     await app.close();
   });

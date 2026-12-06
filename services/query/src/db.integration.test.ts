@@ -1,6 +1,6 @@
 import { decodeNodeTokenData, decodeNodeTokenPositions } from "./nodeTokens.js";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { BLOCK_HASH_SUGGEST_SQL, ProjectionDb } from "./db.js";
+import { ACTIVITY_INSERT_SQL, BLOCK_HASH_SUGGEST_SQL, ProjectionDb } from "./db.js";
 import { Metrics } from "./metrics.js";
 import { buildServer } from "./server.js";
 import type { DnsDomainHistoryItem, MasterchainBundle, ProjectedBlock } from "./types.js";
@@ -48,7 +48,7 @@ suite("PostgreSQL projection", () => {
     db = new ProjectionDb(databaseUrl!);
     await db.migrate();
     await db.migrate();
-    expect(await db.schemaVersion()).toBe(13);
+    expect(await db.schemaVersion()).toBe(14);
     await db.resetChain();
     await db.pool.query("TRUNCATE explorer_address_labels");
   });
@@ -73,6 +73,90 @@ suite("PostgreSQL projection", () => {
     } finally {
       await db.resetChain();
     }
+  });
+
+  describe("hourly activity totals", () => {
+    const H = 1_700_002_800; // a UTC hour boundary
+    const at = (seqno: number, hash: string, genUtime: number, observed = seqno): ProjectedBlock => ({ ...block(seqno, hash, observed), gen_utime: genUtime });
+    // What the totals must equal: a fresh aggregation of the block and transaction tables.
+    const direct = async () => (await db.pool.query(
+      `SELECT ((b.gen_utime/3600)::bigint*3600)::text bucket, count(DISTINCT (b.workchain,b.shard,b.seqno))::int blocks,
+              count(t.hash)::int transactions, COALESCE(sum(t.fee),0)::text fees
+       FROM explorer_blocks b LEFT JOIN explorer_transactions t ON t.workchain=b.workchain AND t.shard=b.shard AND t.seqno=b.seqno
+       GROUP BY 1 ORDER BY 1`)).rows;
+    const kept = async () => (await db.pool.query("SELECT bucket::text bucket, blocks, transactions, fees::text fees FROM explorer_activity_hourly ORDER BY bucket")).rows;
+
+    it("match a fresh aggregation after appends, rewrites, retirements and moved transactions", async () => {
+      await db.resetChain();
+      await db.applyBundles([bundle(1, [at(1, "a1", H + 10)]), bundle(2, [at(2, "a2", H + 20)])]);
+      expect(await kept()).toEqual([{ bucket: String(H), blocks: 2, transactions: 2, fees: "84" }]);
+      // A rewrite moves block 2 to the next hour.
+      await db.applyBundles([bundle(2, [at(2, "b2", H + 3_700)])]);
+      expect(await kept()).toEqual([{ bucket: String(H), blocks: 1, transactions: 1, fees: "42" }, { bucket: String(H + 3_600), blocks: 1, transactions: 1, fees: "42" }]);
+      expect(await kept()).toEqual(await direct());
+      // Replaying masterchain block 2 without its block retires it; that hour's row goes.
+      const basechain = at(2, "c2", H + 30);
+      await db.applyBundles([bundle(2, [{ ...basechain, workchain: 0, transactions: basechain.transactions.map((t) => ({ ...t, workchain: 0 })) }])]);
+      expect(await kept()).toEqual(await direct());
+      expect((await kept()).map((row) => row.bucket)).toEqual([String(H)]);
+      // A transaction that moves to a block in another hour leaves its old hour.
+      const moved = at(3, "d3", H + 7_300);
+      moved.transactions[0]!.hash = "tx-a1";
+      await db.applyBundles([bundle(3, [moved])]);
+      expect(await kept()).toEqual(await direct());
+      expect((await kept()).find((row) => row.bucket === String(H))?.transactions).toBe(1);
+      await db.resetChain();
+      expect(await kept()).toEqual([]);
+    });
+
+    it("refresh one hour through the per-block transaction index, not a scan of every transaction", async () => {
+      const client = await db.pool.connect();
+      try {
+        await client.query("BEGIN");
+        await client.query(`INSERT INTO explorer_blocks(workchain,shard,seqno,root_hash,file_hash,gen_utime,observed_mc_seqno,indexed_at)
+          SELECT -1,-9223372036854775808,n,md5('pr'||n),md5('pf'||n),${H}+n*2,n,0 FROM generate_series(1,50000) n`);
+        await client.query(`INSERT INTO explorer_transactions(hash,account,lt,workchain,shard,seqno,fee,in_msg_hash,details,indexed_at)
+          SELECT 'ph'||n,'-1:x',n,-1,-9223372036854775808,n,1,null,'{}',0 FROM generate_series(1,50000) n`);
+        await client.query("ANALYZE explorer_blocks; ANALYZE explorer_transactions");
+        const plan = (await client.query(`EXPLAIN ${ACTIVITY_INSERT_SQL}`, [[String(H + 36_000)]])).rows.map((row) => row["QUERY PLAN"]).join("\n");
+        expect(plan).toContain("explorer_blocks_gen_utime");
+        expect(plan).toContain("explorer_transactions_block");
+        expect(plan).not.toMatch(/Seq Scan on explorer_(transactions|blocks)/);
+      } finally {
+        await client.query("ROLLBACK");
+        client.release();
+      }
+    });
+
+    it("are backfilled from existing blocks when migrating to schema 14", async () => {
+      await db.resetChain();
+      await db.applyBundles([bundle(1, [at(1, "e1", H + 5)]), bundle(2, [at(2, "e2", H + 9_000)])]);
+      await db.pool.query("TRUNCATE explorer_activity_hourly");
+      await db.pool.query("DELETE FROM projection_schema_migrations WHERE version>=14");
+      await db.migrate();
+      expect(await db.schemaVersion()).toBe(14);
+      expect(await kept()).toEqual(await direct());
+      expect((await kept()).length).toBe(2);
+      await db.resetChain();
+    });
+
+    it("serve UTC buckets whatever the database session's time zone", async () => {
+      await db.resetChain();
+      const now = Math.floor(Date.now() / 1000), hour = Math.floor(now / 3_600) * 3_600, day = Math.floor(now / 86_400) * 86_400;
+      await db.applyBundles([bundle(1, [at(1, "f1", hour + 1)])]);
+      await db.pool.query("ALTER DATABASE CURRENT SET timezone TO 'Asia/Tokyo'").catch(() => undefined);
+      const app = buildServer(db, new Metrics());
+      try {
+        const hourly = (await app.inject("/explorer/analytics?window=24h")).json().result.activity;
+        const daily = (await app.inject("/explorer/analytics?window=30d")).json().result.activity;
+        expect(hourly).toEqual([{ bucket: hour, blocks: 1, transactions: 1, fees: "42" }]);
+        expect(daily).toEqual([{ bucket: day, blocks: 1, transactions: 1, fees: "42" }]);
+      } finally {
+        await app.close();
+        await db.pool.query("ALTER DATABASE CURRENT RESET timezone").catch(() => undefined);
+        await db.resetChain();
+      }
+    });
   });
 
   it("answers a block-hash prefix that matches nothing from the prefix indexes", async () => {
@@ -380,7 +464,7 @@ suite("PostgreSQL projection", () => {
 
     await db.migrate();
     await db.migrate();
-    expect(await db.schemaVersion()).toBe(13);
+    expect(await db.schemaVersion()).toBe(14);
     for (const [table] of tables) {
       const kinds = await db.pool.query(`SELECT DISTINCT kind FROM ${table} ORDER BY kind`);
       expect(kinds.rows.map((row) => row.kind), table).not.toContain("jetton");

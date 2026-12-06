@@ -2,9 +2,39 @@ import pg from "pg";
 import type { DnsDomainHistoryItem, ExplorerAsset, ExplorerContract, ExplorerStakingResponse, GovernanceSnapshot, TokenPosition, MasterchainBundle, NftPosition, ValidatorSetSnapshot } from "./types.js";
 
 const { Pool } = pg;
-const SCHEMA_VERSION = 13;
+const SCHEMA_VERSION = 14;
 
 /** Search suggestions for a block hash prefix ($1 is the escaped, lowercased prefix with a trailing %). */
+/**
+ * Inserts the hourly activity rows for the UTC hours in $1 (epoch seconds,
+ * each a multiple of 3600), computed from the block and transaction tables.
+ * refreshActivity deletes those hours first, so an hour with no block loses
+ * its row.
+ */
+export const ACTIVITY_INSERT_SQL = `WITH hours AS (SELECT DISTINCT unnest($1::bigint[]) bucket),
+  -- Each block's transactions are counted inside a per-block aggregate, which
+  -- the planner cannot flatten into a join: it reads them through
+  -- explorer_transactions_block. A range join over the hours is estimated far
+  -- too large, and as a hash join one hour's refresh read every transaction.
+  per_block AS (
+    SELECT h.bucket, t.transactions, t.fees FROM hours h
+    JOIN explorer_blocks x ON x.gen_utime >= h.bucket AND x.gen_utime < h.bucket + 3600
+    CROSS JOIN LATERAL (
+      SELECT count(*)::int transactions, COALESCE(sum(y.fee),0) fees FROM explorer_transactions y
+      WHERE y.workchain=x.workchain AND y.shard=x.shard AND y.seqno=x.seqno) t)
+  INSERT INTO explorer_activity_hourly(bucket,blocks,transactions,fees)
+  SELECT bucket, count(*)::int, sum(transactions)::int, sum(fees) FROM per_block GROUP BY bucket`;
+
+export async function refreshActivity(client: { query: (sql: string, values: unknown[]) => Promise<unknown> }, hours: Iterable<number | string>): Promise<void> {
+  const buckets = [...hours].map(String);
+  if (buckets.length === 0) return;
+  await client.query("DELETE FROM explorer_activity_hourly WHERE bucket = ANY($1::bigint[])", [buckets]);
+  await client.query(ACTIVITY_INSERT_SQL, [buckets]);
+}
+
+/** The UTC hour (epoch seconds) a block time falls in. */
+export const activityHour = (genUtime: number): number => Math.floor(genUtime / 3600) * 3600;
+
 export const BLOCK_HASH_SUGGEST_SQL = "SELECT workchain,shard::text,seqno,root_hash FROM explorer_blocks WHERE lower(root_hash) LIKE $1 OR lower(file_hash) LIKE $1 ORDER BY observed_mc_seqno DESC LIMIT 3";
 
 /**
@@ -330,6 +360,20 @@ export class ProjectionDb {
         await client.query("ANALYZE explorer_blocks");
         await client.query("INSERT INTO projection_schema_migrations(version) VALUES(13)");
       }
+      if (version < 14) {
+        // Network analytics reads per-hour totals kept beside the blocks
+        // instead of aggregating every block and transaction in its window.
+        // Hours are UTC, independent of the database session's time zone.
+        await client.query(`CREATE TABLE IF NOT EXISTS explorer_activity_hourly (
+          bucket bigint PRIMARY KEY CHECK (bucket % 3600 = 0),
+          blocks integer NOT NULL CHECK (blocks > 0),
+          transactions integer NOT NULL CHECK (transactions >= 0),
+          fees numeric(60,0) NOT NULL CHECK (fees >= 0))`);
+        await client.query("CREATE INDEX IF NOT EXISTS explorer_blocks_gen_utime ON explorer_blocks(gen_utime)");
+        await refreshActivity(client, (await client.query<{ bucket: string }>("SELECT DISTINCT (gen_utime/3600)::bigint*3600 bucket FROM explorer_blocks")).rows.map((row) => row.bucket));
+        await client.query("ANALYZE explorer_activity_hourly");
+        await client.query("INSERT INTO projection_schema_migrations(version) VALUES(14)");
+      }
       await client.query("COMMIT");
     } catch (error) {
       await client.query("ROLLBACK");
@@ -385,7 +429,7 @@ export class ProjectionDb {
     const client = await this.pool.connect();
     try {
       await client.query("BEGIN");
-      await client.query("TRUNCATE explorer_validator_rewards, explorer_validator_statistics, explorer_dns_domains, explorer_dns_domain_history, explorer_governance_snapshots, explorer_asset_position_events, explorer_pool_snapshots, explorer_validator_sets, explorer_staking_cycles, explorer_staking_overview, explorer_asset_positions, explorer_asset_accounts, explorer_assets, explorer_messages, explorer_transactions, explorer_blocks, explorer_contracts RESTART IDENTITY");
+      await client.query("TRUNCATE explorer_validator_rewards, explorer_validator_statistics, explorer_dns_domains, explorer_dns_domain_history, explorer_governance_snapshots, explorer_asset_position_events, explorer_pool_snapshots, explorer_validator_sets, explorer_staking_cycles, explorer_staking_overview, explorer_asset_positions, explorer_asset_accounts, explorer_assets, explorer_messages, explorer_transactions, explorer_blocks, explorer_activity_hourly, explorer_contracts RESTART IDENTITY");
       await client.query("DELETE FROM projection_meta WHERE key IN ('master_seqno', 'master_root', 'dns_mc_seqno', 'dns_address', 'contract_index')");
       await client.query("COMMIT");
     } catch (error) {
@@ -556,6 +600,22 @@ export class ProjectionDb {
     const indexedAt = Math.floor(Date.now() / 1000);
     try {
       await client.query("BEGIN");
+      // Every hour this batch can change: the new blocks' hours, and the hours
+      // of the rows it replaces or retires (blocks in its masterchain range,
+      // blocks it rewrites, and blocks its transactions move away from).
+      const hours = new Set<number>(blockRows.map((row) => activityHour(row.gen_utime)));
+      const previous = await client.query<{ gen_utime: number }>(
+        `SELECT b.gen_utime FROM explorer_blocks b WHERE b.observed_mc_seqno BETWEEN $2 AND $3
+         UNION
+         SELECT b.gen_utime FROM jsonb_to_recordset($1::jsonb) AS i(workchain integer, shard numeric(20,0), seqno integer)
+           JOIN explorer_blocks b ON b.workchain=i.workchain AND b.shard=i.shard AND b.seqno=i.seqno
+         UNION
+         SELECT b.gen_utime FROM jsonb_to_recordset($4::jsonb) AS x(hash text)
+           JOIN explorer_transactions t ON t.hash=x.hash
+           JOIN explorer_blocks b ON b.workchain=t.workchain AND b.shard=t.shard AND b.seqno=t.seqno`,
+        [JSON.stringify(blockRows), ordered[0]!.seqno, lastBundle.seqno, JSON.stringify(transactionRows.map((row) => ({ hash: row.hash })))],
+      );
+      for (const row of previous.rows) hours.add(activityHour(row.gen_utime));
       await client.query(
         `WITH incoming AS (
            SELECT * FROM jsonb_to_recordset($1::jsonb)
@@ -642,6 +702,7 @@ export class ProjectionDb {
           [JSON.stringify(messages)],
         );
       }
+      await refreshActivity(client, hours);
       await client.query(
         `INSERT INTO projection_meta(key,value) VALUES ('master_seqno',$1),('master_root',$2)
          ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value`,
