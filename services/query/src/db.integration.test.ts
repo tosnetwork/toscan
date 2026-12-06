@@ -55,6 +55,26 @@ suite("PostgreSQL projection", () => {
 
   afterAll(async () => db.close());
 
+  it("uses the prefix indexes right after upgrading a populated schema-12 database", async () => {
+    // As deployed: blocks with base64 hashes, analyzed under schema 12, then
+    // migrated; no analysis pass besides the migration's own.
+    await db.resetChain();
+    try {
+      await db.pool.query(`INSERT INTO explorer_blocks(workchain,shard,seqno,root_hash,file_hash,gen_utime,observed_mc_seqno,indexed_at)
+        SELECT -1,-9223372036854775808,n,encode(sha256(('r'||n)::bytea),'base64'),encode(sha256(('f'||n)::bytea),'base64'),n,n,n
+        FROM generate_series(1,50000) n`);
+      await db.pool.query("DROP INDEX explorer_blocks_root_hash_prefix, explorer_blocks_file_hash_prefix");
+      await db.pool.query("DELETE FROM projection_schema_migrations WHERE version>=13");
+      await db.pool.query("ANALYZE explorer_blocks");
+      await db.migrate();
+      const plan = (await db.pool.query(`EXPLAIN ${BLOCK_HASH_SUGGEST_SQL}`, ["zzzzzzzz%"])).rows.map((row) => row["QUERY PLAN"]).join("\n");
+      expect(plan).toContain("explorer_blocks_root_hash_prefix");
+      expect(plan).toContain("explorer_blocks_file_hash_prefix");
+    } finally {
+      await db.resetChain();
+    }
+  });
+
   it("answers a block-hash prefix that matches nothing from the prefix indexes", async () => {
     const client = await db.pool.connect();
     try {

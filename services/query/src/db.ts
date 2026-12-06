@@ -324,6 +324,10 @@ export class ProjectionDb {
         // prefix that matches no block reads every block row.
         await client.query("CREATE INDEX IF NOT EXISTS explorer_blocks_root_hash_prefix ON explorer_blocks(lower(root_hash) text_pattern_ops)");
         await client.query("CREATE INDEX IF NOT EXISTS explorer_blocks_file_hash_prefix ON explorer_blocks(lower(file_hash) text_pattern_ops)");
+        // Statistics for the new expressions exist only after an analysis
+        // pass; without it the planner keeps the full backward scan until
+        // autovacuum happens to analyze the table.
+        await client.query("ANALYZE explorer_blocks");
         await client.query("INSERT INTO projection_schema_migrations(version) VALUES(13)");
       }
       await client.query("COMMIT");
