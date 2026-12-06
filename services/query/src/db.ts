@@ -2,7 +2,10 @@ import pg from "pg";
 import type { DnsDomainHistoryItem, ExplorerAsset, ExplorerContract, ExplorerStakingResponse, GovernanceSnapshot, TokenPosition, MasterchainBundle, NftPosition, ValidatorSetSnapshot } from "./types.js";
 
 const { Pool } = pg;
-const SCHEMA_VERSION = 12;
+const SCHEMA_VERSION = 13;
+
+/** Search suggestions for a block hash prefix ($1 is the escaped, lowercased prefix with a trailing %). */
+export const BLOCK_HASH_SUGGEST_SQL = "SELECT workchain,shard::text,seqno,root_hash FROM explorer_blocks WHERE lower(root_hash) LIKE $1 OR lower(file_hash) LIKE $1 ORDER BY observed_mc_seqno DESC LIMIT 3";
 
 /**
  * How far the source service's scan had reached, at least, when the contract,
@@ -315,6 +318,17 @@ export class ProjectionDb {
         await client.query("DROP INDEX IF EXISTS explorer_assets_name_prefix");
         await client.query("CREATE INDEX explorer_assets_name_prefix ON explorer_assets(lower(COALESCE(data->>'token_name',data->>'token_symbol','')) text_pattern_ops)");
         await client.query("INSERT INTO projection_schema_migrations(version) VALUES(12)");
+      }
+      if (version < 13) {
+        // Search suggestions match block hashes by prefix. Without these, a
+        // prefix that matches no block reads every block row.
+        await client.query("CREATE INDEX IF NOT EXISTS explorer_blocks_root_hash_prefix ON explorer_blocks(lower(root_hash) text_pattern_ops)");
+        await client.query("CREATE INDEX IF NOT EXISTS explorer_blocks_file_hash_prefix ON explorer_blocks(lower(file_hash) text_pattern_ops)");
+        // Statistics for the new expressions exist only after an analysis
+        // pass; without it the planner keeps the full backward scan until
+        // autovacuum happens to analyze the table.
+        await client.query("ANALYZE explorer_blocks");
+        await client.query("INSERT INTO projection_schema_migrations(version) VALUES(13)");
       }
       await client.query("COMMIT");
     } catch (error) {

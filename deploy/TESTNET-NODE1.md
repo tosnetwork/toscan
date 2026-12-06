@@ -485,6 +485,16 @@ Record hashes; test `pg_restore` into a separate temporary database before calli
 recovery ready. Include root-only envs/tokens in the secret manager, separately
 from public data. Preserve the previous release and schema backup.
 
+Schema migrations run when `toscan-query` starts, in one transaction, before it
+serves or indexes. Index builds in a migration are not concurrent: they block
+writes to their table until the transaction commits, while reads continue.
+Schema 13 builds two block-hash prefix indexes and analyzes `explorer_blocks`.
+Measured on 450,000 synthetic blocks, that is about 2.6 s of blocked block
+writes and about 60 MiB of new index; qualify it on the deployment host. Leave
+free space for the indexes and their WAL. A query binary refuses a schema newer
+than its own, even one that only added indexes, so rollback is the
+pre-migration dump below, not the old binary.
+
 ## 9. Rollback
 
 Owner switches the Worker to its previous immutable deployment or a maintenance
