@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { shutdownInOrder } from "./shutdown.js";
+import { once, shutdownInOrder } from "./shutdown.js";
 
 function deferred() {
   let resolve: () => void = () => undefined;
@@ -40,7 +40,7 @@ describe("shutdownInOrder", () => {
     expect(closeDatabase).toHaveBeenCalledOnce();
   });
 
-  it("closes the database after the bound when a loop does not stop", async () => {
+  it("stops waiting for the loops at the bound, then closes the database", async () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
     const closeDatabase = vi.fn(async () => undefined);
     const started = Date.now();
@@ -55,5 +55,36 @@ describe("shutdownInOrder", () => {
     expect(closeDatabase).toHaveBeenCalledOnce();
     expect(warn).toHaveBeenCalledOnce();
     warn.mockRestore();
+  });
+
+  it("does not bound closing the server or the database", async () => {
+    const server = deferred(), database = deferred();
+    let settled = false;
+    const stopping = shutdownInOrder({
+      abort: new AbortController(),
+      workers: [],
+      closeServer: () => server.promise,
+      closeDatabase: () => database.promise,
+      drainTimeoutMs: 10,
+    }).then((outcome) => { settled = true; return outcome; });
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(settled).toBe(false);
+    server.resolve();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(settled).toBe(false);
+    database.resolve();
+    await expect(stopping).resolves.toBe("drained");
+  });
+});
+
+describe("once", () => {
+  it("runs the stop once and hands later callers the same promise", async () => {
+    const stop = vi.fn(async () => "stopped");
+    const shutdown = once(stop);
+    const first = shutdown();
+    expect(shutdown()).toBe(first);
+    await expect(first).resolves.toBe("stopped");
+    expect(shutdown()).toBe(first);
+    expect(stop).toHaveBeenCalledOnce();
   });
 });

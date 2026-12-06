@@ -6,7 +6,7 @@ import { Metrics } from "./metrics.js";
 import { Projector } from "./projector.js";
 import { TosRpc } from "./rpc.js";
 import { buildServer } from "./server.js";
-import { shutdownInOrder } from "./shutdown.js";
+import { once, shutdownInOrder } from "./shutdown.js";
 
 const databaseUrl = process.env.DATABASE_URL;
 if (!databaseUrl) throw new Error("DATABASE_URL is required");
@@ -45,16 +45,23 @@ const workers = [
   projector.runOptional(abort.signal),
   new AttributionBackfill(db, rpc).run(abort.signal),
 ];
-// The service manager allows 60 s to stop; leave half of it for the drain.
-const shutdown = (): Promise<unknown> => shutdownInOrder({
+// The service manager allows 60 s to stop and is the hard limit; waiting
+// at most half of it for the loops leaves time to close the pool.
+const shutdown = once(() => shutdownInOrder({
   abort,
   workers,
   closeServer: () => app.close(),
   closeDatabase: () => db.close(),
   drainTimeoutMs: 30_000,
-});
-process.once("SIGINT", () => { void shutdown(); });
-process.once("SIGTERM", () => { void shutdown(); });
+}));
+const stop = (): void => {
+  shutdown().catch((error: unknown) => {
+    console.error("shutdown failed", error);
+    process.exitCode = 1;
+  });
+};
+process.once("SIGINT", stop);
+process.once("SIGTERM", stop);
 
 await app.listen({
   host: process.env.QUERY_HOST ?? "0.0.0.0",
