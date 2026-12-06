@@ -1,6 +1,6 @@
 import { decodeNodeTokenData, decodeNodeTokenPositions } from "./nodeTokens.js";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { ProjectionDb } from "./db.js";
+import { BLOCK_HASH_SUGGEST_SQL, ProjectionDb } from "./db.js";
 import { Metrics } from "./metrics.js";
 import { buildServer } from "./server.js";
 import type { DnsDomainHistoryItem, MasterchainBundle, ProjectedBlock } from "./types.js";
@@ -48,12 +48,29 @@ suite("PostgreSQL projection", () => {
     db = new ProjectionDb(databaseUrl!);
     await db.migrate();
     await db.migrate();
-    expect(await db.schemaVersion()).toBe(12);
+    expect(await db.schemaVersion()).toBe(13);
     await db.resetChain();
     await db.pool.query("TRUNCATE explorer_address_labels");
   });
 
   afterAll(async () => db.close());
+
+  it("answers a block-hash prefix that matches nothing from the prefix indexes", async () => {
+    const client = await db.pool.connect();
+    try {
+      await client.query("BEGIN");
+      await client.query(`INSERT INTO explorer_blocks(workchain,shard,seqno,root_hash,file_hash,gen_utime,observed_mc_seqno,indexed_at)
+        SELECT 0,-9223372036854775808,n,md5('r'||n),md5('f'||n),n,n,n FROM generate_series(1,50000) n`);
+      await client.query("ANALYZE explorer_blocks");
+      const plan = (await client.query(`EXPLAIN ${BLOCK_HASH_SUGGEST_SQL}`, ["zz%"])).rows.map((row) => row["QUERY PLAN"]).join("\n");
+      expect(plan).toContain("explorer_blocks_root_hash_prefix");
+      expect(plan).toContain("explorer_blocks_file_hash_prefix");
+      expect(plan).not.toContain("explorer_blocks_observed");
+    } finally {
+      await client.query("ROLLBACK");
+      client.release();
+    }
+  });
 
   it("stores contract-index progress and clears it with a chain reset", async () => {
     await db.setContractIndex({ indexed: 10, head: 20, observedAt: 30 });
@@ -324,7 +341,7 @@ suite("PostgreSQL projection", () => {
     const tables = [["explorer_assets", "'jetton','nft_item','nft_collection'"], ["explorer_asset_positions", "'jetton','nft_item'"], ["explorer_asset_position_events", "'jetton','nft_item'"]] as const;
     await db.pool.query("TRUNCATE explorer_assets, explorer_asset_positions, explorer_asset_position_events");
     // Rewind to the schema 11 shape and data a database migrated before 12 holds.
-    await db.pool.query("DELETE FROM projection_schema_migrations WHERE version=12");
+    await db.pool.query("DELETE FROM projection_schema_migrations WHERE version>=12");
     for (const [table, kinds] of tables) {
       await db.pool.query(`ALTER TABLE ${table} DROP CONSTRAINT ${table}_kind_check`);
       await db.pool.query(`ALTER TABLE ${table} ADD CONSTRAINT ${table}_kind_check CHECK (kind IN (${kinds}))`);
@@ -343,7 +360,7 @@ suite("PostgreSQL projection", () => {
 
     await db.migrate();
     await db.migrate();
-    expect(await db.schemaVersion()).toBe(12);
+    expect(await db.schemaVersion()).toBe(13);
     for (const [table] of tables) {
       const kinds = await db.pool.query(`SELECT DISTINCT kind FROM ${table} ORDER BY kind`);
       expect(kinds.rows.map((row) => row.kind), table).not.toContain("jetton");

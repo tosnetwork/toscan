@@ -1,6 +1,6 @@
 import Fastify, { type FastifyError, type FastifyInstance } from "fastify";
 import type { QueryResultRow } from "pg";
-import { ProjectionDb, parseContractIndex } from "./db.js";
+import { BLOCK_HASH_SUGGEST_SQL, ProjectionDb, parseContractIndex } from "./db.js";
 import { Metrics } from "./metrics.js";
 import { CONTRACT_KINDS } from "./projector.js";
 
@@ -1146,7 +1146,7 @@ export function buildServer(
       /^\d{1,10}$/.test(q) && Number(q) <= MAX_SEQNO
         ? db.pool.query("SELECT workchain,shard::text,seqno,root_hash FROM explorer_blocks WHERE seqno=$1 ORDER BY workchain,shard LIMIT 3", [Number(q)])
         : /^\d+$/.test(q) ? Promise.resolve({ rows: [] as QueryResultRow[] })
-        : db.pool.query("SELECT workchain,shard::text,seqno,root_hash FROM explorer_blocks WHERE lower(root_hash) LIKE $1 OR lower(file_hash) LIKE $1 ORDER BY observed_mc_seqno DESC LIMIT 3", [prefix]),
+        : db.pool.query(BLOCK_HASH_SUGGEST_SQL, [prefix]),
       db.pool.query("SELECT address,compiler,repository_url FROM explorer_contract_verifications WHERE address LIKE $1 ORDER BY verified_at DESC LIMIT 3", [prefix]),
     ]);
     const routeForContract = (kind: string, address: string) => {
