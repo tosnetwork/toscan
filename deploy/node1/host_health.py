@@ -86,6 +86,29 @@ def unit_property(unit, prop, run=subprocess.run, kind="service"):
     return result.stdout.strip() or "unknown"
 
 
+def restart_observation(unit, run=subprocess.run):
+    """(automatic restart count, invocation id) from one query, or None.
+
+    Both come from a single `systemctl show`, which reads them in one manager
+    call, so they describe the same invocation. Anything not well formed is
+    treated as unreadable rather than as a new identity.
+    """
+    result = run(
+        ["systemctl", "show", f"{unit}.service", "-p", "NRestarts", "-p", "InvocationID"],
+        capture_output=True,
+        text=True,
+        timeout=10,
+        check=False,
+    )
+    if result.returncode != 0:
+        return None
+    values = dict(line.split("=", 1) for line in result.stdout.splitlines() if "=" in line)
+    count, invocation = values.get("NRestarts", ""), values.get("InvocationID", "")
+    if not count.isdigit() or not re.fullmatch(r"[0-9a-f]{32}", invocation):
+        return None
+    return int(count), invocation
+
+
 def restart_problems(run, now, state_path):
     """Report services that systemd restarted automatically in the recent past.
 
@@ -121,15 +144,14 @@ def restart_problems(run, now, state_path):
             continue
         seen = previous.get(unit) if isinstance(previous.get(unit), dict) else {}
         rose_at = seen.get("rose_at") if isinstance(seen.get("rose_at"), int) else None
-        raw = unit_property(unit, "NRestarts", run)
-        invocation = unit_property(unit, "InvocationID", run)
-        if not raw.isdigit():
+        observation = restart_observation(unit, run)
+        if observation is None:
             # Keep what was known, including an alert still in its window.
             if seen:
                 current[unit] = seen
             problems.append(f"{unit}: restart count unreadable")
         else:
-            count = int(raw)
+            count, invocation = observation
             if "count" in seen and count > 0 and (invocation != seen.get("invocation") or count != seen.get("count")):
                 rose_at = moment
             current[unit] = {"count": count, "invocation": invocation, "rose_at": rose_at}

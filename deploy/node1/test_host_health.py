@@ -25,6 +25,11 @@ def disk(free_gib, total_gib=100):
 NOW = 1_800_000_000
 
 
+def inv(tag):
+    """A well-formed invocation id for a short tag."""
+    return tag.encode().hex().ljust(32, "0")[:32]
+
+
 def systemctl(states):
     def run(args, **_kwargs):
         if args[0] == "busctl":
@@ -35,10 +40,17 @@ def systemctl(states):
             return SimpleNamespace(returncode=0, stdout=f"t {value}\n")
         unit = args[2]
         unit = unit.removesuffix(".service")
-        prop = args[4]
-        defaults = {"ActiveState": "active", "Result": "success", "NRestarts": "0", "InvocationID": "inv-0"}
-        if unit == "toscan-backup" and prop == "ActiveState":
+        props = [args[i + 1] for i, a in enumerate(args) if a == "-p"]
+        defaults = {"ActiveState": "active", "Result": "success", "NRestarts": "0", "InvocationID": inv("0")}
+        if unit == "toscan-backup":
             defaults["ActiveState"] = "inactive"
+        if "--value" not in args:
+            # One query for several properties, answered together.
+            values = {prop: states.get((unit, prop), defaults[prop]) for prop in props}
+            if any(value is None for value in values.values()):
+                return SimpleNamespace(returncode=1, stdout="")
+            return SimpleNamespace(returncode=0, stdout="".join(f"{k}={v}\n" for k, v in values.items()))
+        prop = props[0]
         value = states.get((unit, prop), defaults[prop])
         if value is None:
             return SimpleNamespace(returncode=1, stdout="")
@@ -118,7 +130,8 @@ class Collect(unittest.TestCase):
                     states[(unit, "NRestarts")] = None
                 else:
                     states[(unit, "NRestarts")] = str(value[0])
-                    states[(unit, "InvocationID")] = value[1]
+                    tag = value[1]
+                    states[(unit, "InvocationID")] = tag[4:] if tag.startswith("raw:") else inv(tag)
             return host_health.collect(["/"], 10, 5, statvfs=disk(60), run=systemctl(states), now=lambda: NOW + seconds, state_path=state)
 
         return at
@@ -179,6 +192,36 @@ class Collect(unittest.TestCase):
             self.assertEqual(again["problems"], ["toscan-query: restarted automatically within the last 30 min"])
             self.assertTrue(at(120 + 30 * 60, {"toscan-query": (1, "b")})["ok"])
 
+    def test_restart_at_the_read_boundary_and_bad_identity_raise_nothing(self):
+        with tempfile.TemporaryDirectory() as directory:
+            state = Path(directory) / "restarts.json"
+            at = self.restarts(state)
+            unreadable = "toscan-query: restart count unreadable"
+            at(0, {"toscan-query": (5, "a")})
+            # Count and invocation are read in one query, so a deliberate
+            # restart is seen whole: count 0 with the new invocation.
+            self.assertTrue(at(120, {"toscan-query": (0, "b")})["ok"])
+            # A failed or malformed identity is unreadable, not a new invocation.
+            for bad in ("raw:unknown", "raw:", "raw:" + "g" * 32):
+                report = at(240, {"toscan-query": (0, bad)})
+                self.assertEqual(report["problems"], [unreadable], bad)
+            # On recovery the kept baseline matches: no restart is claimed.
+            self.assertTrue(at(360, {"toscan-query": (0, "b")})["ok"])
+            saved = json.loads(state.read_text())["toscan-query"]
+            self.assertEqual(saved, {"count": 0, "invocation": inv("b"), "rose_at": None})
+
+    def test_both_properties_come_from_one_query(self):
+        calls = []
+
+        def run(args, **kwargs):
+            calls.append(args)
+            return systemctl({})(args, **kwargs)
+
+        self.assertEqual(host_health.restart_observation("toscan-query", run), (0, inv("0")))
+        self.assertEqual(len(calls), 1)
+        self.assertIn("NRestarts", calls[0])
+        self.assertIn("InvocationID", calls[0])
+
     def test_unreadable_restart_state_is_reported_as_lost_history(self):
         with tempfile.TemporaryDirectory() as directory:
             state = Path(directory) / "restarts.json"
@@ -187,7 +230,7 @@ class Collect(unittest.TestCase):
             lost = "restart history was unreadable and started over: earlier restarts are unknown"
             first = at(0, {})
             self.assertEqual(first["problems"], [lost])
-            self.assertEqual(json.loads(state.read_text())["toscan-query"], {"count": 0, "invocation": "inv-0", "rose_at": None})
+            self.assertEqual(json.loads(state.read_text())["toscan-query"], {"count": 0, "invocation": inv("0"), "rose_at": None})
             self.assertEqual(at(29 * 60, {})["problems"], [lost])
             self.assertTrue(at(30 * 60, {})["ok"])
             # A missing file is a first installation, not lost history.
