@@ -13,9 +13,14 @@ name: TOSCAN public monitor
 # Scheduled runs can start late or be skipped under GitHub load, so this is a
 # backstop, not a precise uptime measurement.
 
+# Minutes 7, 17, ... rather than 0, 10, ...: runs at the top of the hour are
+# the ones GitHub most often delays or drops under load. The first cron line
+# (every ten minutes from minute 0) never produced a scheduled run in its
+# first 14 hours, while manual runs worked; check `gh run list --workflow
+# monitor.yml --event schedule` after changing this line.
 on:
   schedule:
-    - cron: "*/10 * * * *"
+    - cron: "7-59/10 * * * *"
   workflow_dispatch:
     inputs:
       origin:
