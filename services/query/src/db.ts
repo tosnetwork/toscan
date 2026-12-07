@@ -893,6 +893,28 @@ export class ProjectionDb {
   async recordValidatorRewardState(data:import("./validatorRewards.js").RewardState):Promise<void> {
     await this.pool.query("INSERT INTO explorer_validator_rewards(singleton,data) VALUES(true,$1) ON CONFLICT(singleton) DO UPDATE SET data=EXCLUDED.data WHERE (explorer_validator_rewards.data->>'seqno')::bigint<=(EXCLUDED.data->>'seqno')::bigint",[data]);
   }
+  /**
+   * Validator locations from the newest published statistics, so a restart
+   * starts from them instead of an empty cache. The projector is the only
+   * writer of these rows and validated each observation before publishing
+   * it, so this checks only a minimum shape and expiry, not the full record;
+   * the caller still checks set membership and ADNL id.
+   */
+  async publishedValidatorLocations(now = Math.floor(Date.now() / 1000)): Promise<Map<string, import("./validatorGeo.js").GeoRecord>> {
+    const result = await this.pool.query<{ data: { validators?: unknown } }>("SELECT data FROM explorer_validator_statistics ORDER BY term_since DESC LIMIT 1");
+    const locations = new Map<string, import("./validatorGeo.js").GeoRecord>();
+    const rows = result.rows[0]?.data.validators;
+    if (!Array.isArray(rows)) return locations;
+    for (const row of rows as ({ validator_id?: unknown; location?: Partial<import("./validatorGeo.js").GeoRecord> | null } | null)[]) {
+      if (!row || typeof row !== "object") continue;
+      const location = row.location;
+      if (typeof row.validator_id !== "string" || !location || typeof location.adnl_id !== "string" || typeof location.public_address !== "string"
+        || !Number.isSafeInteger(location.observed_at) || !Number.isSafeInteger(location.expires_at) || (location.expires_at as number) <= now) continue;
+      locations.set(row.validator_id, location as import("./validatorGeo.js").GeoRecord);
+    }
+    return locations;
+  }
+
   async recordValidatorStatistics<T extends {term: {since: number}; observed_mc_seqno: number; observed_at: number}>(data: T): Promise<void> {
     const client = await this.pool.connect();
     try {

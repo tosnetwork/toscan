@@ -418,6 +418,22 @@ suite("PostgreSQL projection", () => {
     await app.close();
   });
 
+  it("returns only well-formed, unexpired locations from the newest published statistics", async () => {
+    await db.pool.query("TRUNCATE explorer_validator_statistics");
+    expect((await db.publishedValidatorLocations(1000)).size).toBe(0);
+    const loc = (adnl: string, expires_at: number) => ({ adnl_id: adnl, public_address: "10.0.0.1", public_port: null, country: null, city: null, asn: null, provider: null, data_center: null, observed_at: 900, expires_at, database: "d", license: "l" });
+    const stats = (since: number, validators: unknown[]) => ({ term: { since }, observed_mc_seqno: since, observed_at: since, validators });
+    await db.recordValidatorStatistics(stats(10, [{ validator_id: "old", location: loc("a", 5000) }]));
+    await db.recordValidatorStatistics(stats(20, [
+      { validator_id: "live", location: loc("b", 2000) },
+      { validator_id: "expired", location: loc("c", 1000) },
+      { validator_id: "none", location: null },
+      { validator_id: "broken", location: { adnl_id: "d", expires_at: 2000 } },
+      null,
+    ]));
+    expect([...(await db.publishedValidatorLocations(1000)).keys()]).toEqual(["live"]);
+  });
+
   it("keeps chain-named system contract labels current without touching other labels", async () => {
     const config = `-1:${"55".repeat(32)}`, elector = `-1:${"33".repeat(32)}`, moved = `-1:${"44".repeat(32)}`, treasury = `0:${"82".repeat(32)}`;
     await db.pool.query("TRUNCATE explorer_address_labels");
