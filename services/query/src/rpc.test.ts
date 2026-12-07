@@ -115,7 +115,7 @@ describe("block attribution boundary", () => {
   });
 });
 
-it("attributes a switching block to the pre-state stable validator id, not its PQ key id",async()=>{
+async function masterchainBlock(){
  const {beginCell}=await import("@ton/core");const {createHash}=await import("node:crypto");
  const empty=beginCell().endCell(),creator="a".repeat(64);
  const info=beginCell().storeUint(0x9bc7a987,32).storeUint(0,32).storeBit(false).storeUint(0,7).storeUint(1,8)
@@ -125,6 +125,11 @@ it("attributes a switching block to the pre-state stable validator id, not its P
  const extra=beginCell().storeUint(0x4a33f6fd,32).storeBuffer(Buffer.alloc(32)).storeBuffer(Buffer.from(creator,"hex")).storeBit(false).storeRef(empty).storeRef(empty).storeRef(empty).endCell();
  const root=beginCell().storeUint(0x11ef55aa,32).storeInt(2,32).storeRef(info).storeRef(empty).storeRef(empty).storeRef(extra).endCell(),bytes=root.toBoc();
  const id={workchain:-1,shard:"-9223372036854775808",seqno:2,root_hash:root.hash().toString("hex"),file_hash:createHash("sha256").update(bytes).digest("hex")};
+ return {empty,creator,bytes,id};
+}
+
+it("attributes a switching block to the pre-state stable validator id, not its PQ key id",async()=>{
+ const {empty,creator,bytes,id}=await masterchainBlock();
  const calls:Record<string,unknown>[]=[];
  vi.stubGlobal("fetch",vi.fn(async(input:string|URL|Request,init?:RequestInit)=>{
   const method=new URL(String(input)).pathname.slice(1),body=JSON.parse(String(init?.body));calls.push({method,...body});
@@ -139,6 +144,24 @@ it("attributes a switching block to the pre-state stable validator id, not its P
  expect((await rpc.masterchainBundle(id.shard,2)).blocks[0]).toMatchObject({attribution_status:"unavailable",creator_id:null});
  expect(await rpc.attributeBlock(id)).toMatchObject({attribution_status:"available",creator_id:creator,software_version:16,software_capabilities:"123",production_set_hash:empty.hash().toString("hex")});
  expect(calls.find(c=>c.method==="getConfigParam")).toMatchObject({param:34,seqno:1});
+});
+
+it.each([
+ ["getConfigParam failed: [Error : 602 : cannot load state for (-1,8000000000000000,1)]",true],
+ ["lookupBlock: [Error : 651 : cannot find block (-1,8000000000000000,1)]",true],
+ ["getBlockHeader: lookupBlock: [Error : -503 : timeout]",false],
+ ["shard client: [Error : 6020 : something else]",false],
+])("marks a pruned pre-state, and only that, as not retained: %s",async(message,pruned)=>{
+ const {bytes,id}=await masterchainBlock();
+ vi.stubGlobal("fetch",vi.fn(async(input:string|URL|Request,init?:RequestInit)=>{
+  const method=new URL(String(input)).pathname.slice(1),body=JSON.parse(String(init?.body));
+  if(method==="lookupBlock")return response({...id,seqno:body.seqno});
+  if(method==="getConfigParam")return new Response(JSON.stringify({ok:false,error:message}),{status:200});
+  throw new Error("Unexpected method");
+ }));
+ const result=await new TosRpc({baseUrl:"http://node",blockReader:async()=>bytes}).attributeBlock(id);
+ expect(result).toMatchObject({attribution_status:"unavailable",creator_id:null});
+ expect(result.state_not_retained===true).toBe(pruned);
 });
 
 it.each([{created_by:"invalid"},{created_by:{toString:{}}},{gen_software:{version:16,capabilities:{toString:{}}}},{gen_software:"invalid"}])("drops invalid optional metadata without refusing the RPC block: %j",async(metadata)=>{

@@ -2,7 +2,7 @@ import pg from "pg";
 import type { DnsDomainHistoryItem, ExplorerAsset, ExplorerContract, ExplorerStakingResponse, GovernanceSnapshot, TokenPosition, MasterchainBundle, NftPosition, ValidatorSetSnapshot } from "./types.js";
 
 const { Pool } = pg;
-const SCHEMA_VERSION = 14;
+const SCHEMA_VERSION = 15;
 
 /** Search suggestions for a block hash prefix ($1 is the escaped, lowercased prefix with a trailing %). */
 /**
@@ -373,6 +373,14 @@ export class ProjectionDb {
         await refreshActivity(client, (await client.query<{ bucket: string }>("SELECT DISTINCT (gen_utime/3600)::bigint*3600 bucket FROM explorer_blocks")).rows.map((row) => row.bucket));
         await client.query("ANALYZE explorer_activity_hourly");
         await client.query("INSERT INTO projection_schema_migrations(version) VALUES(14)");
+      }
+      if (version < 15) {
+        // Attribution takes the newest due block first: the current term is
+        // what validator statistics show, and the node prunes old states, so
+        // the oldest blocks are the least likely to succeed.
+        await client.query("CREATE INDEX IF NOT EXISTS explorer_blocks_attribution_newest ON explorer_blocks((attribution_attempts>0),seqno DESC) WHERE workchain=-1 AND attribution_status='unavailable'");
+        await client.query("DROP INDEX IF EXISTS explorer_blocks_attribution_due");
+        await client.query("INSERT INTO projection_schema_migrations(version) VALUES(15)");
       }
       await client.query("COMMIT");
     } catch (error) {
@@ -804,7 +812,7 @@ export class ProjectionDb {
       const result=await this.pool.query<import("./attributionBackfill.js").AttributionJob>(`WITH candidate AS (
         SELECT workchain,shard,seqno FROM explorer_blocks WHERE workchain=-1 AND attribution_status='unavailable'
           AND attribution_retry_at<=$2 AND (attribution_attempts>0)=$4
-        ORDER BY attribution_retry_at,seqno LIMIT 1 FOR UPDATE SKIP LOCKED
+        ORDER BY seqno DESC LIMIT 1 FOR UPDATE SKIP LOCKED
       ) UPDATE explorer_blocks b SET attribution_claim=$1,attribution_retry_at=$3,attribution_attempts=LEAST(b.attribution_attempts,15)+1
         FROM candidate c WHERE b.workchain=c.workchain AND b.shard=c.shard AND b.seqno=c.seqno
         RETURNING b.workchain,b.shard::text,b.seqno,b.root_hash,b.file_hash,b.gen_utime,b.attribution_claim,b.attribution_attempts`,[token,now,now+300,retry]);

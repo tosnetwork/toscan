@@ -1,5 +1,5 @@
 import { afterEach,expect,it,vi } from "vitest";
-import { AttributionBackfill, type AttributionJob } from "./attributionBackfill.js";
+import { AttributionBackfill, STATE_NOT_RETAINED_RETRY_SECONDS, type AttributionJob } from "./attributionBackfill.js";
 import { TosRpc } from "./rpc.js";
 import type { ProjectionDb } from "./db.js";
 import type { AttributionResult } from "./blockObservation.js";
@@ -27,6 +27,13 @@ it("retries unavailable attribution after backoff and recovers without reindexin
  s.now=160;available=true;await worker.cycle();
  expect(s.results.at(-1)).toMatchObject({attribution_status:"available",creator_id:fixture.expected.creator_id,software_version:fixture.expected.software.version});
  expect(reader).toHaveBeenCalledTimes(2);
+});
+it("retries a block whose pre-state the node has pruned only once a day",async()=>{
+ const s=store();
+ const rpc=new TosRpc({baseUrl:"http://node",blockReader:async()=>Buffer.from(fixture.boc,"base64")});
+ vi.spyOn(rpc,"attributeBlock").mockResolvedValue({attribution_status:"unavailable",creator_id:null,production_set_hash:null,software_version:null,software_capabilities:null,state_not_retained:true});
+ await new AttributionBackfill(s.db,rpc,()=>s.now).cycle();
+ expect(s.due).toBe(100+STATE_NOT_RETAINED_RETRY_SECONDS);
 });
 it("refuses invalid evidence for attribution only and never retries it as unavailable",async()=>{
  const s=store(),reader=vi.fn(async()=>Buffer.from("invalid block"));

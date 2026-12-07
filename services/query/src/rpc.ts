@@ -29,6 +29,8 @@ interface RpcEnvelope<T> {
   error_info?: RpcErrorInfo;
 }
 
+const STATE_NOT_RETAINED = /\[Error : (?:602|651) : /;
+
 export class TosRpcError extends Error {
   constructor(message: string, readonly status: number, readonly code?: number, readonly errorInfo?: RpcEnvelope<unknown>["error_info"]) { super(message); this.name = "TosRpcError"; }
 }
@@ -231,7 +233,12 @@ export class TosRpc {
         config=await this.call("getConfigParam",{param:34,seqno:id.seqno-1});
         after=await this.blockId(-1,id.shard,id.seqno-1);
         canonical=await this.blockId(id.workchain,id.shard,id.seqno);
-      } catch { return emptyAttribution(); }
+      } catch (error) {
+        // The node answers 602 (cannot load state) or 651 (cannot find block)
+        // once the state before this block has been pruned. Asking again soon
+        // cannot succeed, so the caller retries such blocks rarely.
+        return error instanceof TosRpcError && STATE_NOT_RETAINED.test(error.message) ? {...emptyAttribution(),state_not_retained:true} : emptyAttribution();
+      }
       if(previous.root_hash!==after.root_hash || previous.file_hash!==after.file_hash || canonical.root_hash!==id.root_hash || canonical.file_hash!==id.file_hash) return emptyAttribution("invalid");
       if(!config.config?.bytes || !config.validator_set?.validators.length) return emptyAttribution();
       try {

@@ -4,6 +4,8 @@ import { randomUUID } from "node:crypto";
 import type { BlockId } from "./types.js";
 import type { ProjectionDb } from "./db.js";
 import type { TosRpc } from "./rpc.js";
+/** Retry interval for a block whose preceding state the node has pruned. */
+export const STATE_NOT_RETAINED_RETRY_SECONDS=86_400;
 export interface AttributionJob extends BlockId {gen_utime:number;attribution_attempts:number;attribution_claim:string}
 export class AttributionBackfill {
  private busy=false;
@@ -26,7 +28,7 @@ export class AttributionBackfill {
     const result=await this.rpc.attributeBlock(job);
     if(signal?.aborted)return done;
     if(!Number.isInteger(job.attribution_attempts)||job.attribution_attempts<1||job.attribution_attempts>16)throw new Error("Invalid attribution attempt count");
-    const backoff=Math.min(3600,60*2**Math.min(job.attribution_attempts-1,6));
+    const backoff=result.state_not_retained ? STATE_NOT_RETAINED_RETRY_SECONDS : Math.min(3600,60*2**Math.min(job.attribution_attempts-1,6));
     await this.db.finishAttribution(job,result,this.clock()+backoff);
     done++;
    }

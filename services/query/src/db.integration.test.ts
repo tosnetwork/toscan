@@ -48,7 +48,7 @@ suite("PostgreSQL projection", () => {
     db = new ProjectionDb(databaseUrl!);
     await db.migrate();
     await db.migrate();
-    expect(await db.schemaVersion()).toBe(14);
+    expect(await db.schemaVersion()).toBe(15);
     await db.resetChain();
     await db.pool.query("TRUNCATE explorer_address_labels");
   });
@@ -134,7 +134,7 @@ suite("PostgreSQL projection", () => {
       await db.pool.query("TRUNCATE explorer_activity_hourly");
       await db.pool.query("DELETE FROM projection_schema_migrations WHERE version>=14");
       await db.migrate();
-      expect(await db.schemaVersion()).toBe(14);
+      expect(await db.schemaVersion()).toBe(15);
       expect(await kept()).toEqual(await direct());
       expect((await kept()).length).toBe(2);
       await db.resetChain();
@@ -473,7 +473,7 @@ suite("PostgreSQL projection", () => {
 
     await db.migrate();
     await db.migrate();
-    expect(await db.schemaVersion()).toBe(14);
+    expect(await db.schemaVersion()).toBe(15);
     for (const [table] of tables) {
       const kinds = await db.pool.query(`SELECT DISTINCT kind FROM ${table} ORDER BY kind`);
       expect(kinds.rows.map((row) => row.kind), table).not.toContain("jetton");
@@ -674,6 +674,22 @@ suite("PostgreSQL projection", () => {
   expect(groups.find(g=>g.software_version===null)?.count).toBe(1);
   const state={seqno:920,elector:{active_id:1,active_hash:"h",credits:{},election:null,past:[]},records:[]};
   await db.recordValidatorRewardState(state);expect(await db.validatorRewardState()).toEqual(state);
+ });
+ it("claims the newest due block first in each attribution queue",async()=>{
+  await db.resetChain();
+  const now=9000000000;
+  const empty={creator_id:null,production_set_hash:null,software_version:null,software_capabilities:null};
+  const older={...block(1200,"older"),attribution_status:"unavailable" as const},newer={...block(1201,"newer"),attribution_status:"unavailable" as const};
+  await db.applyBundle(bundle(older.seqno,[older]));await db.applyBundle(bundle(newer.seqno,[newer]));
+  const first=await db.claimAttribution("n1",now,false);expect(first?.seqno).toBe(1201);
+  expect(await db.finishAttribution(first!,{...empty,attribution_status:"unavailable"},now+10)).toBe(true);
+  const second=await db.claimAttribution("n2",now,false);expect(second?.seqno).toBe(1200);
+  // The older block becomes due first, yet the newer one is still taken first.
+  expect(await db.finishAttribution(second!,{...empty,attribution_status:"unavailable"},now+5)).toBe(true);
+  expect((await db.claimAttribution("n3",now+10,true))?.seqno).toBe(1201);
+  expect((await db.claimAttribution("n4",now+10,true))?.seqno).toBe(1200);
+  const indexes=await db.pool.query("SELECT indexname FROM pg_indexes WHERE tablename='explorer_blocks' AND indexname LIKE 'explorer_blocks_attribution%'");
+  expect(indexes.rows.map(r=>r.indexname)).toEqual(["explorer_blocks_attribution_newest"]);
  });
  it("retries attribution durably, preserves same-block results, and fences replaced blocks",async()=>{
   await db.resetChain();
