@@ -10,6 +10,8 @@ export interface AttributionResult {
   production_set_hash: string | null;
   software_version: number | null;
   software_capabilities: string | null;
+  /** Set when the node no longer keeps the state that names the block's validator set. */
+  state_not_retained?: true;
 }
 export function emptyAttribution(status: "unavailable" | "invalid" = "unavailable"): AttributionResult {
   return {attribution_status:status,creator_id:null,production_set_hash:null,software_version:null,software_capabilities:null};

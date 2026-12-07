@@ -115,7 +115,7 @@ describe("block attribution boundary", () => {
   });
 });
 
-it("attributes a switching block to the pre-state stable validator id, not its PQ key id",async()=>{
+async function masterchainBlock(){
  const {beginCell}=await import("@ton/core");const {createHash}=await import("node:crypto");
  const empty=beginCell().endCell(),creator="a".repeat(64);
  const info=beginCell().storeUint(0x9bc7a987,32).storeUint(0,32).storeBit(false).storeUint(0,7).storeUint(1,8)
@@ -125,6 +125,11 @@ it("attributes a switching block to the pre-state stable validator id, not its P
  const extra=beginCell().storeUint(0x4a33f6fd,32).storeBuffer(Buffer.alloc(32)).storeBuffer(Buffer.from(creator,"hex")).storeBit(false).storeRef(empty).storeRef(empty).storeRef(empty).endCell();
  const root=beginCell().storeUint(0x11ef55aa,32).storeInt(2,32).storeRef(info).storeRef(empty).storeRef(empty).storeRef(extra).endCell(),bytes=root.toBoc();
  const id={workchain:-1,shard:"-9223372036854775808",seqno:2,root_hash:root.hash().toString("hex"),file_hash:createHash("sha256").update(bytes).digest("hex")};
+ return {empty,creator,bytes,id};
+}
+
+it("attributes a switching block to the pre-state stable validator id, not its PQ key id",async()=>{
+ const {empty,creator,bytes,id}=await masterchainBlock();
  const calls:Record<string,unknown>[]=[];
  vi.stubGlobal("fetch",vi.fn(async(input:string|URL|Request,init?:RequestInit)=>{
   const method=new URL(String(input)).pathname.slice(1),body=JSON.parse(String(init?.body));calls.push({method,...body});
@@ -139,6 +144,45 @@ it("attributes a switching block to the pre-state stable validator id, not its P
  expect((await rpc.masterchainBundle(id.shard,2)).blocks[0]).toMatchObject({attribution_status:"unavailable",creator_id:null});
  expect(await rpc.attributeBlock(id)).toMatchObject({attribution_status:"available",creator_id:creator,software_version:16,software_capabilities:"123",production_set_hash:empty.hash().toString("hex")});
  expect(calls.find(c=>c.method==="getConfigParam")).toMatchObject({param:34,seqno:1});
+});
+
+describe("pre-state retention",()=>{
+ const DAY=86_400;
+ const pruned="getConfigParam failed: [Error : 602 : cannot load state for (-1,8000000000000000,1)]";
+ async function attempt(failures:Record<string,string|undefined>,age:number){
+  const {bytes,id,empty,creator}=await masterchainBlock();
+  const lookups:number[]=[];
+  vi.stubGlobal("fetch",vi.fn(async(input:string|URL|Request,init?:RequestInit)=>{
+   const method=new URL(String(input)).pathname.slice(1),body=JSON.parse(String(init?.body));
+   const key=method==="lookupBlock"?`lookupBlock@${body.seqno===id.seqno?"target":"previous"}#${lookups.push(body.seqno)}`:method;
+   const failure=failures[key]??failures[method];
+   if(failure)return new Response(JSON.stringify({ok:false,error:failure}),{status:200});
+   if(method==="lookupBlock")return response({...id,seqno:body.seqno});
+   if(method==="getConfigParam")return response({config:{bytes:empty.toBoc().toString("base64")},validator_set:{validators:[{validator_id:creator,key_id:"b".repeat(64)}]}});
+   throw new Error("Unexpected method");
+  }));
+  // The block reader returns the block whose own time is 1700000000.
+  return new TosRpc({baseUrl:"http://node",blockReader:async()=>bytes,clock:()=>1700000000+age}).attributeBlock({...id,gen_utime:1700000000});
+ }
+ it("marks a state that cannot be loaded for an old block as not retained",async()=>{
+  expect(await attempt({getConfigParam:pruned},DAY)).toMatchObject({attribution_status:"unavailable",state_not_retained:true});
+ });
+ it.each([
+  ["the same failure for a recent block",{getConfigParam:pruned},3600],
+  ["a block the node cannot find yet",{getConfigParam:"getConfigParam failed: lookupBlock: [Error : 651 : cannot find block (-1,8000000000000000,1)]"},DAY],
+  ["a node timeout",{getConfigParam:"getBlockHeader: lookupBlock: [Error : -503 : timeout]"},DAY],
+  ["another 602 error",{getConfigParam:"getConfigParam failed: [Error : 602 : bad parameter]"},DAY],
+  ["the target block's own lookup",{"lookupBlock@target#3":"lookupBlock: [Error : 602 : cannot load state for (-1,8000000000000000,2)]"},DAY],
+  ["the previous block's lookup",{"lookupBlock@previous#1":"lookupBlock: [Error : 602 : cannot load state for (-1,8000000000000000,1)]"},DAY],
+ ])("keeps the normal retry for %s",async(_name,failures,age)=>{
+  const result=await attempt(failures,age);
+  expect(result).toMatchObject({attribution_status:"unavailable",creator_id:null});
+  expect(result.state_not_retained).toBeUndefined();
+ });
+ it("attributes a block once a node that was not ready catches up",async()=>{
+  expect((await attempt({getConfigParam:"getConfigParam failed: lookupBlock: [Error : 651 : cannot find block (-1,8000000000000000,1)]"},DAY)).state_not_retained).toBeUndefined();
+  expect(await attempt({},DAY)).toMatchObject({attribution_status:"available"});
+ });
 });
 
 it.each([{created_by:"invalid"},{created_by:{toString:{}}},{gen_software:{version:16,capabilities:{toString:{}}}},{gen_software:"invalid"}])("drops invalid optional metadata without refusing the RPC block: %j",async(metadata)=>{

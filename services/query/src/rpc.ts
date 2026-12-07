@@ -29,6 +29,11 @@ interface RpcEnvelope<T> {
   error_info?: RpcErrorInfo;
 }
 
+// A block older than this whose pre-state cannot be loaded is taken to be
+// past the node's state retention. A newer one may only be not ready yet.
+const STATE_RETENTION_SUSPECT_SECONDS = 12 * 3600;
+const CANNOT_LOAD_STATE = /\[Error : 602 : cannot load state\b/;
+
 export class TosRpcError extends Error {
   constructor(message: string, readonly status: number, readonly code?: number, readonly errorInfo?: RpcEnvelope<unknown>["error_info"]) { super(message); this.name = "TosRpcError"; }
 }
@@ -39,6 +44,8 @@ export interface RpcOptions {
   timeoutMs?: number;
   blockReader?: BlockReader;
   requestsPerSecond?: number;
+  /** Unix seconds; injectable for tests. */
+  clock?: () => number;
 }
 
 // Bounds the blocks one walk reads, summed over every shard. A node accepts
@@ -59,6 +66,8 @@ export class TosRpc {
   private nextRequestAt = 0;
 
   constructor(private readonly options: RpcOptions) {}
+
+  private now(): number { return this.options.clock?.() ?? Math.floor(Date.now() / 1000); }
 
   private async reserveSlot(): Promise<void> {
     const rate = this.options.requestsPerSecond ?? 40;
@@ -228,7 +237,17 @@ export class TosRpc {
       let config:{config?:{bytes?:string};validator_set?:import("./types.js").ValidatorSetConfig};
       try {
         previous=await this.blockId(-1,id.shard,id.seqno-1);
+      } catch { return emptyAttribution(); }
+      try {
         config=await this.call("getConfigParam",{param:34,seqno:id.seqno-1});
+      } catch (error) {
+        // Only this read, failing to load the state of an old block, marks
+        // the state as past retention, so the caller retries it rarely. Any
+        // other failure, or a recent block, may be a node not ready yet.
+        const old=id.gen_utime!==undefined && this.now()-id.gen_utime>STATE_RETENTION_SUSPECT_SECONDS;
+        return old && error instanceof TosRpcError && CANNOT_LOAD_STATE.test(error.message) ? {...emptyAttribution(),state_not_retained:true} : emptyAttribution();
+      }
+      try {
         after=await this.blockId(-1,id.shard,id.seqno-1);
         canonical=await this.blockId(id.workchain,id.shard,id.seqno);
       } catch { return emptyAttribution(); }

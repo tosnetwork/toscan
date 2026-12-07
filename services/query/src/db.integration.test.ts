@@ -1,6 +1,6 @@
 import { decodeNodeTokenData, decodeNodeTokenPositions } from "./nodeTokens.js";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { ACTIVITY_INSERT_SQL, BLOCK_HASH_SUGGEST_SQL, ProjectionDb } from "./db.js";
+import { ACTIVITY_INSERT_SQL, BLOCK_HASH_SUGGEST_SQL, ProjectionDb, attributionCandidate } from "./db.js";
 import { Metrics } from "./metrics.js";
 import { buildServer } from "./server.js";
 import type { DnsDomainHistoryItem, MasterchainBundle, ProjectedBlock } from "./types.js";
@@ -48,7 +48,7 @@ suite("PostgreSQL projection", () => {
     db = new ProjectionDb(databaseUrl!);
     await db.migrate();
     await db.migrate();
-    expect(await db.schemaVersion()).toBe(14);
+    expect(await db.schemaVersion()).toBe(15);
     await db.resetChain();
     await db.pool.query("TRUNCATE explorer_address_labels");
   });
@@ -134,7 +134,7 @@ suite("PostgreSQL projection", () => {
       await db.pool.query("TRUNCATE explorer_activity_hourly");
       await db.pool.query("DELETE FROM projection_schema_migrations WHERE version>=14");
       await db.migrate();
-      expect(await db.schemaVersion()).toBe(14);
+      expect(await db.schemaVersion()).toBe(15);
       expect(await kept()).toEqual(await direct());
       expect((await kept()).length).toBe(2);
       await db.resetChain();
@@ -473,7 +473,7 @@ suite("PostgreSQL projection", () => {
 
     await db.migrate();
     await db.migrate();
-    expect(await db.schemaVersion()).toBe(14);
+    expect(await db.schemaVersion()).toBe(15);
     for (const [table] of tables) {
       const kinds = await db.pool.query(`SELECT DISTINCT kind FROM ${table} ORDER BY kind`);
       expect(kinds.rows.map((row) => row.kind), table).not.toContain("jetton");
@@ -674,6 +674,43 @@ suite("PostgreSQL projection", () => {
   expect(groups.find(g=>g.software_version===null)?.count).toBe(1);
   const state={seqno:920,elector:{active_id:1,active_hash:"h",credits:{},election:null,past:[]},records:[]};
   await db.recordValidatorRewardState(state);expect(await db.validatorRewardState()).toEqual(state);
+ });
+ it("claims the newest due block first in each attribution queue",async()=>{
+  await db.resetChain();
+  const now=9000000000;
+  const empty={creator_id:null,production_set_hash:null,software_version:null,software_capabilities:null};
+  const older={...block(1200,"older"),attribution_status:"unavailable" as const},newer={...block(1201,"newer"),attribution_status:"unavailable" as const};
+  await db.applyBundle(bundle(older.seqno,[older]));await db.applyBundle(bundle(newer.seqno,[newer]));
+  const first=await db.claimAttribution("n1",now,false);expect(first?.seqno).toBe(1201);
+  expect(await db.finishAttribution(first!,{...empty,attribution_status:"unavailable"},now+10)).toBe(true);
+  const second=await db.claimAttribution("n2",now,false);expect(second?.seqno).toBe(1200);
+  // The older block becomes due first, yet the newer one is still taken first.
+  expect(await db.finishAttribution(second!,{...empty,attribution_status:"unavailable"},now+5)).toBe(true);
+  expect((await db.claimAttribution("n3",now+10,true))?.seqno).toBe(1201);
+  expect((await db.claimAttribution("n4",now+10,true))?.seqno).toBe(1200);
+  const indexes=await db.pool.query("SELECT indexname FROM pg_indexes WHERE tablename='explorer_blocks' AND indexname LIKE 'explorer_blocks_attribution%' ORDER BY indexname");
+  expect(indexes.rows.map(r=>r.indexname)).toEqual(["explorer_blocks_attribution_due","explorer_blocks_attribution_newest"]);
+ });
+ it("finds the due attribution block without scanning a sleeping backlog",async()=>{
+  await db.resetChain();
+  const now=9000000000;
+  // 20,000 newer blocks sleep (pruned state, retried tomorrow); one older block is due.
+  await db.pool.query(`INSERT INTO explorer_blocks(workchain,shard,seqno,root_hash,file_hash,gen_utime,observed_mc_seqno,indexed_at,attribution_status,attribution_attempts,attribution_retry_at)
+    SELECT -1,-9223372036854775808,s,'scale-r'||s,'scale-f'||s,1,s,1,'unavailable',3,CASE WHEN s=1 THEN $1::bigint-10 ELSE $1::bigint+86400 END FROM generate_series(1,20000) s`,[now]);
+  await db.pool.query("ANALYZE explorer_blocks");
+  const plan=async(time:number)=>(await db.pool.query(`EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) ${attributionCandidate(1,2)}`,[time,true])).rows[0]["QUERY PLAN"][0];
+  const filtered=(node:Record<string,unknown>):number=>Number(node["Rows Removed by Filter"]??0)+((node.Plans as Record<string,unknown>[]|undefined)??[]).reduce((sum,child)=>sum+filtered(child),0);
+  for(const [time,due] of [[now,1],[now-100,0]] as const){
+   const result=await plan(time);
+   expect(result.Plan["Actual Rows"]).toBe(due);
+   // Through the due-time index, not a filter over the 20,000 sleeping rows.
+   expect(filtered(result.Plan)).toBeLessThan(100);
+  }
+  expect((await db.claimAttribution("scale",now,true))?.seqno).toBe(1);
+  // When everything is due, the newest still comes first.
+  await db.pool.query("UPDATE explorer_blocks SET attribution_retry_at=0 WHERE workchain=-1");
+  await db.pool.query("ANALYZE explorer_blocks");
+  expect((await db.claimAttribution("dense",now,true))?.seqno).toBe(20000);
  });
  it("retries attribution durably, preserves same-block results, and fences replaced blocks",async()=>{
   await db.resetChain();
