@@ -22,11 +22,24 @@ def disk(free_gib, total_gib=100):
     return lambda _mount: SimpleNamespace(f_blocks=total_gib * GIB // 4096, f_bavail=free_gib * GIB // 4096, f_frsize=4096)
 
 
+NOW = 1_800_000_000
+
+
 def systemctl(states):
     def run(args, **_kwargs):
-        unit = args[2].removesuffix(".service")
+        if args[0] == "busctl":
+            assert args[3] == "/org/freedesktop/systemd1/unit/toscan_2dbackup_2etimer", args
+            value = states.get(("toscan-backup.timer", "LastTriggerUSec"), (NOW - 3600) * 1_000_000)
+            if value is None:
+                return SimpleNamespace(returncode=1, stdout="")
+            return SimpleNamespace(returncode=0, stdout=f"t {value}\n")
+        unit = args[2]
+        unit = unit.removesuffix(".service")
         prop = args[4]
-        value = states.get((unit, prop), "active" if prop == "ActiveState" else "success")
+        defaults = {"ActiveState": "active", "Result": "success"}
+        if unit == "toscan-backup" and prop == "ActiveState":
+            defaults["ActiveState"] = "inactive"
+        value = states.get((unit, prop), defaults[prop])
         if value is None:
             return SimpleNamespace(returncode=1, stdout="")
         return SimpleNamespace(returncode=0, stdout=f"{value}\n")
@@ -36,7 +49,7 @@ def systemctl(states):
 
 class Collect(unittest.TestCase):
     def collect(self, statvfs=disk(60), states=None):
-        return host_health.collect(["/"], 10, 5, statvfs=statvfs, run=systemctl(states or {}), now=lambda: 1_800_000_000)
+        return host_health.collect(["/"], 10, 5, statvfs=statvfs, run=systemctl(states or {}), now=lambda: NOW)
 
     def test_healthy_host(self):
         report = self.collect()
@@ -46,6 +59,8 @@ class Collect(unittest.TestCase):
         self.assertEqual(report["disks"], [{"mount": "/", "free_percent": 60, "free_gib": 60}])
         self.assertEqual(report["units"]["toscan-query"], "active")
         self.assertEqual(report["units"]["toscan-backup"], "success")
+        self.assertEqual(report["units"]["toscan-backup.timer"], "active")
+        self.assertEqual(report["units"]["toscan-backup.last_run_age_hours"], 1)
 
     def test_low_disk_by_percentage_or_size(self):
         self.assertIn("disk /: 9% / 9 GiB free", self.collect(statvfs=disk(9))["problems"][0])
@@ -76,6 +91,22 @@ class Collect(unittest.TestCase):
         self.assertIn("toscan-source: failed", report["problems"])
         self.assertIn("toscan-backup: last run exit-code", report["problems"])
         self.assertIn("toscan-tunnel: unknown", report["problems"])
+
+    def test_backup_never_run_overdue_unscheduled_and_running(self):
+        for missing in (0, None):
+            never = self.collect(states={("toscan-backup.timer", "LastTriggerUSec"): missing})
+            self.assertIn("toscan-backup: has never run", never["problems"])
+        overdue = self.collect(states={("toscan-backup.timer", "LastTriggerUSec"): (NOW - 27 * 3600) * 1_000_000})
+        self.assertIn("toscan-backup: last run 27 h ago (limit 26 h)", overdue["problems"])
+        self.assertTrue(self.collect(states={("toscan-backup.timer", "LastTriggerUSec"): (NOW - 25 * 3600) * 1_000_000})["ok"])
+        unscheduled = self.collect(states={("toscan-backup.timer", "ActiveState"): "inactive"})
+        self.assertEqual(unscheduled["problems"], ["toscan-backup.timer: inactive, so no backup is scheduled"])
+        # An ordinary run in progress is fine; a failed one is not.
+        running = self.collect(states={("toscan-backup", "ActiveState"): "activating"})
+        self.assertTrue(running["ok"])
+        self.assertEqual(running["units"]["toscan-backup"], "running")
+        failed = self.collect(states={("toscan-backup", "ActiveState"): "failed", ("toscan-backup", "Result"): "timeout"})
+        self.assertIn("toscan-backup: last run timeout", failed["problems"])
 
     def test_summary_carries_no_paths_or_addresses(self):
         text = json.dumps(self.collect(states={("toscan-edge", "ActiveState"): "inactive"}))

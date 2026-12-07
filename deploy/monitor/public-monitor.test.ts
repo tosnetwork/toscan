@@ -1,6 +1,7 @@
 // @vitest-environment node
 import { describe, expect, it, vi } from "vitest";
-import { checkExplorer } from "./public-monitor.mjs";
+import { readFileSync } from "node:fs";
+import { checkExplorer, DEFAULTS } from "./public-monitor.mjs";
 
 const NOW = 1_800_000_000_000;
 const seconds = NOW / 1000;
@@ -164,5 +165,24 @@ describe("public explorer monitor", () => {
     expect(failures[0]).toContain("disk /: 4% / 3 GiB free; toscan-query: failed?");
     const missing = site({ ...healthy(), "/data/host-health.v1.json": [new Response("{}", { status: 404 })] });
     expect((await run(missing.fetch)).failures).toEqual(["host health: HTTP 404"]);
+  });
+
+  it("finishes within the workflow's time limit even when every request hangs", async () => {
+    // A logical clock: each request uses its full timeout, each retry its delay.
+    let elapsedMs = 0;
+    const hang = vi.fn(async () => {
+      elapsedMs += DEFAULTS.timeoutMs;
+      throw Object.assign(new Error("timed out"), { name: "TimeoutError" });
+    });
+    const result = await checkExplorer("https://scan.example/", {
+      fetch: hang,
+      now: () => NOW,
+      sleep: async (ms: number) => { elapsedMs += ms; },
+    });
+    expect(result.failures.length).toBe(4);
+    const workflow = readFileSync(new URL("../../.github/workflows/monitor.yml", import.meta.url), "utf8");
+    const minutes = Number(/timeout-minutes:\s*(\d+)/.exec(workflow)?.[1]);
+    // Two minutes are left for checkout, Node setup and the incident step.
+    expect(elapsedMs / 1000 + 120).toBeLessThanOrEqual(minutes * 60);
   });
 });

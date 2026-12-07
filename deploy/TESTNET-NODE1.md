@@ -469,8 +469,11 @@ group `toscan-source`, 0640) every 30 seconds, and the source opens it read-only
 
 - free space on `/`, as a percentage and in GiB. It is a problem below 10% or
   5 GiB;
-- the state of the node and the explorer services, and the last result of the
-  backup job;
+- the state of the node and the explorer services;
+- the daily backup. Its timer must be active and must have fired within the
+  last 26 hours, and its last run must not have failed; a run in progress is
+  fine. The timer is persistent, so its last firing survives a reboot. A run
+  that failed before a reboot shows only when the next run fails too;
 - the problems found.
 
 It holds no paths other than mount points, no addresses and no configuration.

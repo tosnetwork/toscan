@@ -12,6 +12,7 @@ configuration: only free-space percentages, unit states and short problems.
 import argparse
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -28,8 +29,11 @@ SERVICES = (
     "toscan-tunnel",
     "toscan-archive",
 )
-# One-shot jobs whose last run must have succeeded.
-JOBS = ("toscan-backup",)
+# The daily backup: its timer must be active, must have fired within this
+# window (a day plus slack for a late or long run), and the run must not have
+# failed. The timer is Persistent=, so its last trigger time survives reboots.
+BACKUP = "toscan-backup"
+BACKUP_MAX_AGE_SECONDS = 26 * 3600
 
 
 def disk_status(mount, statvfs=os.statvfs):
@@ -41,9 +45,31 @@ def disk_status(mount, statvfs=os.statvfs):
     return {"mount": mount, "free_percent": int(free * 100 // total), "free_gib": int(free // GIB)}
 
 
-def unit_property(unit, prop, run=subprocess.run):
+def last_trigger_seconds(timer, run=subprocess.run):
+    """When the timer last fired, in Unix seconds, or None if it never has.
+
+    Read over D-Bus, which reports microseconds; `systemctl show --value`
+    prints a local date with a zone abbreviation that cannot be parsed
+    reliably.
+    """
+    escaped = "".join(c if c.isalnum() else f"_{ord(c):02x}" for c in timer)
     result = run(
-        ["systemctl", "show", f"{unit}.service", "-p", prop, "--value"],
+        ["busctl", "get-property", "org.freedesktop.systemd1", f"/org/freedesktop/systemd1/unit/{escaped}",
+         "org.freedesktop.systemd1.Timer", "LastTriggerUSec"],
+        capture_output=True,
+        text=True,
+        timeout=10,
+        check=False,
+    )
+    match = re.fullmatch(r"t (\d+)", result.stdout.strip()) if result.returncode == 0 else None
+    if not match or int(match.group(1)) == 0:
+        return None
+    return int(match.group(1)) // 1_000_000
+
+
+def unit_property(unit, prop, run=subprocess.run, kind="service"):
+    result = run(
+        ["systemctl", "show", f"{unit}.{kind}", "-p", prop, "--value"],
         capture_output=True,
         text=True,
         timeout=10,
@@ -75,11 +101,7 @@ def collect(mounts, min_free_percent, min_free_gib, statvfs=os.statvfs, run=subp
         units[unit] = state
         if state != "active":
             problems.append(f"{unit}: {state}")
-    for unit in JOBS:
-        result = unit_property(unit, "Result", run)
-        units[unit] = result
-        if result != "success":
-            problems.append(f"{unit}: last run {result}")
+    problems.extend(backup_problems(units, run, now))
     return {
         "schema": 1,
         "generated_at": int(now()),
@@ -88,6 +110,29 @@ def collect(mounts, min_free_percent, min_free_gib, statvfs=os.statvfs, run=subp
         "disks": disks,
         "units": units,
     }
+
+
+def backup_problems(units, run, now):
+    timer = unit_property(BACKUP, "ActiveState", run, kind="timer")
+    units[f"{BACKUP}.timer"] = timer
+    if timer != "active":
+        return [f"{BACKUP}.timer: {timer}, so no backup is scheduled"]
+    problems = []
+    triggered = last_trigger_seconds(f"{BACKUP}.timer", run)
+    if triggered is None:
+        problems.append(f"{BACKUP}: has never run")
+    else:
+        age = int(now()) - triggered
+        units[f"{BACKUP}.last_run_age_hours"] = max(age, 0) // 3600
+        if age > BACKUP_MAX_AGE_SECONDS:
+            problems.append(f"{BACKUP}: last run {age // 3600} h ago (limit {BACKUP_MAX_AGE_SECONDS // 3600} h)")
+    # A run in progress has had its result reset; a finished run keeps it.
+    state = unit_property(BACKUP, "ActiveState", run)
+    result = unit_property(BACKUP, "Result", run)
+    units[BACKUP] = "running" if state == "activating" else result
+    if state == "failed" or (state != "activating" and result != "success"):
+        problems.append(f"{BACKUP}: last run {result}")
+    return problems
 
 
 def write_atomic(path, document):

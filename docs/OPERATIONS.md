@@ -91,7 +91,8 @@ the public explorer from outside every 10 minutes with
 - `/tos-rpc/getMasterchainInfo` returns a masterchain seqno;
 - `/data/host-health.v1.json`, which the host writes every two minutes, is at
   most 600 s old and reports no problem: free disk space, the node and
-  explorer services active, and the last backup successful. See
+  explorer services active, and a backup run within the last 26 hours that
+  did not fail. See
   `deploy/TESTNET-NODE1.md`.
 
 Each check is tried three times, 10 s apart, so the tunnel's few-second drops
