@@ -2,8 +2,20 @@ import { route } from '../node1/routes.mjs';
 // Cloudflare Web Analytics injects its beacon script from this one host; the
 // beacon reports to the site's own /cdn-cgi/rum, which 'self' already covers.
 const ANALYTICS_SCRIPT_HOST = 'https://static.cloudflareinsights.com';
+/**
+ * The Content-Security-Policy. An HTML page gets a fresh nonce: Cloudflare's
+ * JavaScript Detections injects an inline script into HTML and copies the
+ * nonce from this header onto it. No other inline script is allowed.
+ */
+export function contentSecurityPolicy(nonce) {
+  const scripts = nonce ? `'self' 'nonce-${nonce}' ${ANALYTICS_SCRIPT_HOST}` : `'self' ${ANALYTICS_SCRIPT_HOST}`;
+  return `default-src 'self'; connect-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src ${scripts}; frame-ancestors 'none'; base-uri 'self'; form-action 'self'`;
+}
+/** 128 random bits, base64: unguessable, and new for every page. */
+function freshNonce() {
+  return btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(16))));
+}
 const security = {
-  'Content-Security-Policy': `default-src 'self'; connect-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self' ${ANALYTICS_SCRIPT_HOST}; frame-ancestors 'none'; base-uri 'self'; form-action 'self'`,
   'X-Content-Type-Options': 'nosniff', 'X-Frame-Options': 'DENY',
   // HTTPS only for a year once seen, so a first plain-HTTP request cannot be
   // used to downgrade later visits. Subdomains are left to their own policy.
@@ -107,6 +119,16 @@ export default {
     } catch { response = new Response('Explorer origin unavailable', { status: 502 }); }
     const result = new Response(response.body, response);
     for (const [key, value] of Object.entries(security)) result.headers.set(key, value);
+    if (/^text\/html\b/i.test(result.headers.get('Content-Type') ?? '')) {
+      result.headers.set('Content-Security-Policy', contentSecurityPolicy(freshNonce()));
+      // A page must never be reused under a later header with another nonce:
+      // its injected script would then be refused. The shell is small.
+      result.headers.set('Cache-Control', 'no-store');
+      result.headers.delete('ETag');
+      result.headers.delete('Last-Modified');
+    } else {
+      result.headers.set('Content-Security-Policy', contentSecurityPolicy(null));
+    }
     return result;
   },
 };
