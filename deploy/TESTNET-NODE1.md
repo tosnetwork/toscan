@@ -110,11 +110,16 @@ Use the release-approved TOS build for the source and optional observation tools
 **never copy a validator configuration or key directory**. Shared-library
 dependencies must resolve on Ubuntu 24.04 (`ldd` check); a missing optional reader
 only removes attribution, not transactions. The required source must work.
+`tosctl` and the archive importer must come from the same TOS commit, at or after
+`afca526d` (archive replay). An older `tosctl` refuses the `indexer_scan.archive_db`
+key in `explorer.json` and the source does not start; upgrade the binary before
+adding the key.
 
 ```bash
 install -m 0755 <APPROVED_TOS_TOOLS_DIR>/tosctl /opt/toscan/tools/tosctl
 install -m 0755 <APPROVED_TOS_TOOLS_DIR>/lite-client /opt/toscan/tools/lite-client
 install -m 0755 <APPROVED_TOS_TOOLS_DIR>/dht-resolve /opt/toscan/tools/dht-resolve
+install -m 0755 <APPROVED_TOS_CHECKOUT>/tosctl/scripts/import-indexer-archive.py /opt/toscan/tools/import-indexer-archive.py
 sha256sum /opt/toscan/tools/*
 /opt/toscan/tools/tosctl explorer --help
 sha256sum /srv/toscan-release.tar.gz
@@ -207,6 +212,7 @@ Create `/var/lib/toscan-source/explorer.json` (toscan-source, 0600):
   "chain_rpc": {"urls": ["http://127.0.0.1:8081/"], "api_key": "<READ_ONLY_NODE_KEY_OR_NULL>"},
   "http": {"bind": "127.0.0.1:18081", "enable_swagger": false},
   "indexer_enabled": true, "indexer_retention_blocks": 345600,
+  "indexer_scan": {"archive_db": "/var/lib/toscan-archive/blocks.sqlite"},
   "tick_interval": 10, "elections": null, "voting": null,
   "master_wallet": null, "log": null
 }
@@ -216,6 +222,16 @@ Replace the API-key placeholder with a JSON string or actual `null`, not the tex
 `"null"`. This profile starts only the read-only indexer, without a vault,
 operator/election task or signing key. SQLite is beside this config, in its own
 writable state directory; no TOS database write access is granted.
+
+`indexer_scan.archive_db` lets the source catch up from the node's own block
+packages instead of reading every old block over RPC (measured on the testnet
+explorer host: 7.3 heights/s, against 0.8–3 over RPC). `toscan-archive.service` maintains that cache; see section 8.
+Without the cache, or for heights it does not hold yet, the source reads over RPC
+as before. Omit the key to turn replay off.
+
+`render.py` assumes the node runs as `tos` with its data in
+`/var/lib/tos/fullnode`; pass `--node-user` and `--node-dir` otherwise. The cache
+service runs as the node account because the packages are readable only by it.
 
 ## 5. Owner: Cloudflare console and tunnel
 
@@ -272,9 +288,10 @@ UDP/replies permitted under existing host policy.
 ```bash
 stat -c '%U %a' /etc/toscan/query.env /etc/toscan/edge.env /etc/toscan/tunnel-token
 systemd-analyze verify /srv/toscan-units/toscan*.service /srv/toscan-units/toscan*.timer /srv/toscan-units/toscan.slice
+systemctl enable --now toscan-archive.service
 systemctl enable --now toscan-source.service toscan-query.service toscan-edge.service toscan-tunnel.service
 systemctl enable --now toscan-backup.timer
-systemctl is-active toscan-source toscan-query toscan-edge toscan-tunnel
+systemctl is-active toscan-archive toscan-source toscan-query toscan-edge toscan-tunnel
 curl --fail http://localhost:18081/explorer/staking
 curl --fail http://localhost:18082/healthz
 curl --fail http://localhost:18082/readyz
@@ -416,6 +433,27 @@ No unmeasured disk-size promise fits a 77 GiB volume. Set a daily alert and insp
 hourly during catch-up. Source retains 345600 blocks; PostgreSQL is not bounded by
 that source setting, so the disk alert is mandatory.
 
+`toscan-archive.service` copies block bodies from the node's
+`archive/packages` into `/var/lib/toscan-archive/blocks.sqlite` (owner `tos`,
+group `toscan-source`, 0640) every 30 seconds, and the source opens it read-only.
+
+- It has no network and cannot see the node's keyring, `/etc/toscan` or the
+  source's state; it writes only its state directory, at idle IO priority.
+- Every start deletes the cache and rebuilds it from the packages the node still
+  retains (about 8 minutes for three days of testnet history), and the unit
+  restarts itself every three days. The cache therefore stays near the size of
+  the node's packages plus three days (measured: about 3 GiB per day). Include it
+  in the disk alert above.
+- During a rebuild the source finds fewer or no cached blocks and reads over RPC
+  until they are imported. Nothing is lost: the cache is derived data and is not
+  backed up.
+- The cache does not extend recovery beyond the node's own archive retention.
+  For that, follow the checkpoint-catalog procedure in the TOS `tosctl`
+  README and keep a copy of the cache outside this rebuild cycle.
+- Replay still asks the node for each touched account. Those calls count against
+  the source's `max_requests_per_second` and the node's per-source budget, which
+  the edge's RPC proxy shares, so do not run a second indexer against the same node.
+
 `toscan-backup.timer` runs `backup.py` daily at 03:30 UTC while the explorer
 keeps serving. Each run writes one set to `/var/backups/toscan` (root, 0700): a
 `toscan-<UTC>.dump` from `pg_dump -Fc`, and a `toscan-source-<UTC>.tar.gz` of the
@@ -512,8 +550,8 @@ Owner switches the Worker to its previous immutable deployment or a maintenance
 response. Coordinator stops **only** explorer services:
 
 ```bash
-systemctl stop toscan-backup.timer toscan-backup.service toscan-tunnel toscan-edge toscan-query toscan-source
-systemctl disable toscan-backup.timer toscan-tunnel toscan-edge toscan-query toscan-source
+systemctl stop toscan-backup.timer toscan-backup.service toscan-tunnel toscan-edge toscan-query toscan-source toscan-archive
+systemctl disable toscan-backup.timer toscan-tunnel toscan-edge toscan-query toscan-source toscan-archive
 ```
 
 Leave PostgreSQL data intact. If necessary stop the dedicated
