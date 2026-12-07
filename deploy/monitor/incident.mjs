@@ -1,13 +1,18 @@
 // Opens and resolves the monitor's incident issue through the GitHub CLI.
 //
-// An issue belongs to the monitor only when it carries the hidden marker for
-// the checked origin, so a person's issue with a similar title is never
-// counted or closed, and a run against another origin (a drill) never touches
-// the incident of the public site.
+// An issue belongs to the monitor only when its title is the monitor's exact
+// title for the checked origin and the first line of its body is the hidden
+// marker for that origin. A person's issue with a similar title, a marker
+// quoted anywhere else in a body, and a run against another origin (a drill)
+// therefore never open, suppress or close the public site's incident.
+//
+// Listing asks only for numbers and titles, so unrelated issue bodies cannot
+// grow the output; bodies are read one candidate at a time.
 
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 
+export const title = (origin) => `Explorer monitor: ${normalizeOrigin(origin)} failing`;
 export const marker = (origin) => `<!-- toscan-monitor origin=${normalizeOrigin(origin)} -->`;
 
 export function normalizeOrigin(origin) {
@@ -29,8 +34,14 @@ export function quoteLog(text, lines = 40) {
 
 /** Open issues owned by the monitor for this origin. */
 function owned(gh, origin) {
-  const issues = JSON.parse(gh(["issue", "list", "--state", "open", "--limit", "1000", "--json", "number,title,body"]));
-  return issues.filter((issue) => typeof issue.body === "string" && issue.body.includes(marker(origin)));
+  const expected = title(origin);
+  const listed = JSON.parse(gh(["issue", "list", "--state", "open", "--limit", "1000", "--json", "number,title"]));
+  return listed
+    .filter((issue) => issue.title === expected)
+    .filter((issue) => {
+      const { body } = JSON.parse(gh(["issue", "view", String(issue.number), "--json", "body"]));
+      return typeof body === "string" && body.split(/\r?\n/, 1)[0].trim() === marker(origin);
+    });
 }
 
 export function openIncident({ gh, origin, runUrl, log, notify = [], now = new Date() }) {
@@ -51,7 +62,7 @@ export function openIncident({ gh, origin, runUrl, log, notify = [], now = new D
     "The monitor closes this issue on the next passing check of the same origin.",
     mentions ? `\nNotifying: ${mentions}` : "",
   ].join("\n");
-  const args = ["issue", "create", "--title", `Explorer monitor: ${site} failing`, "--body", body];
+  const args = ["issue", "create", "--title", title(origin), "--body", body];
   for (const login of notify) args.push("--assignee", login);
   return { action: "opened", url: gh(args).trim() };
 }
@@ -68,7 +79,8 @@ export function resolveIncidents({ gh, origin, runUrl, now = new Date() }) {
 const isMain = import.meta.url === `file://${process.argv[1]}`;
 if (isMain) {
   const [command, logPath] = process.argv.slice(2);
-  const gh = (args) => execFileSync("gh", args, { encoding: "utf8" });
+  // Titles of 1,000 issues, or one issue body, stay far below this.
+  const gh = (args) => execFileSync("gh", args, { encoding: "utf8", maxBuffer: 8 * 1024 * 1024 });
   const origin = process.env.TOSCAN_MONITOR_ORIGIN ?? "";
   const runUrl = process.env.RUN_URL ?? "";
   const notify = (process.env.TOSCAN_MONITOR_NOTIFY ?? "")

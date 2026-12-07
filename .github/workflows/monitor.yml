@@ -6,9 +6,10 @@ name: TOSCAN public monitor
 # A failing run opens one incident issue for the checked origin (unless one
 # is open), mentioning and assigning the logins in the repository variable
 # TOSCAN_MONITOR_NOTIFY, and the next passing run against the same origin
-# closes it. Issues are matched by a hidden per-origin marker, never by
-# title, so a drill against another origin never touches the public site's
-# incident. See docs/OPERATIONS.md for the notification setup and drill.
+# closes it. An issue counts only with the exact title for the origin and the
+# hidden per-origin marker as the first line of its body, so a drill against
+# another origin never touches the public site's incident. See
+# docs/OPERATIONS.md for the notification setup and drill.
 # Scheduled runs can start late or be skipped under GitHub load, so this is a
 # backstop, not a precise uptime measurement.
 

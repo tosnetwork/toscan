@@ -95,9 +95,10 @@ do not alert.
 
 - **Incident.** A failing run opens one issue, "Explorer monitor: <origin>
   failing", unless one is already open for that origin. The next passing run
-  against the same origin closes it with a comment. Issues are recognised by a
-  hidden per-origin marker in their body, never by title, so a person's issue
-  with a similar title is never counted or closed.
+  against the same origin closes it with a comment. An issue counts only when
+  its title is exactly that title and the first line of its body is the
+  monitor's hidden marker for that origin. A person's issue with a similar
+  title, or a marker quoted elsewhere in a body, is never counted or closed.
 - **Who is told.** GitHub only notifies people whose settings allow it:
   - Set the repository variable `TOSCAN_MONITOR_NOTIFY` to the GitHub logins
     on call, separated by spaces or commas. Each incident mentions and
