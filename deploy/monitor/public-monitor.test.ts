@@ -137,4 +137,17 @@ describe("public explorer monitor", () => {
     expect(JSON.stringify(result) + seen.join("\n")).not.toContain(canary);
     expect(seen.join("\n")).toContain("[edge token]");
   });
+
+  it("keeps remote strings out of the figures, so an echoed token cannot be printed", async () => {
+    const canary = "canary-0123456789abcdef";
+    const fake = site({
+      ...healthy(),
+      "/tos-service-api/explorer/status": [Response.json(status({ masterchain_lag: canary }, { masterchain_lag: canary }))],
+    });
+    const result = await run(fake.fetch, { edgeToken: canary });
+    expect(result.failures.length).toBeGreaterThan(0);
+    expect(result.figures.projectionLag).toBeNull();
+    expect(result.figures.contractLag).toBeNull();
+    expect(JSON.stringify(result)).not.toContain(canary);
+  });
 });

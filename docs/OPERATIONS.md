@@ -117,17 +117,21 @@ do not alert.
   1. Generate a long random token, one line of visible ASCII (for example
     `python3 -c "import secrets;print(secrets.token_urlsafe(32))"`), and
     store it as the repository secret `TOSCAN_MONITOR_EDGE_TOKEN`. The
-    monitor refuses a malformed token without showing it, and removes the
-    token from everything it prints.
+    monitor refuses a malformed token without showing it, keeps only numbers
+    from the remote answers in its figures, and removes the token from
+    everything it prints.
   2. In the explorer's Cloudflare zone, open **Security rules**, select
     **Create rule** > **Custom rules**, and add a rule, first in order,
     matching
     `(http.host eq "<EXPLORER_HOST>" and any(http.request.headers["x-toscan-monitor"][*] eq "<TOKEN>"))`.
     Its action is **Skip**, for the components that issued the challenge:
     the remaining custom rules, Super Bot Fight Mode, managed rules,
-    Security Level or Browser Integrity Check. Bot Fight Mode (the simple
-    switch, not Super Bot Fight Mode) cannot be skipped by any rule; if it
-    issues the challenge, the monitor has to run from another network.
+    Security Level or Browser Integrity Check. Custom rules and Page Rules
+    cannot skip Bot Fight Mode (the simple switch, not Super Bot Fight
+    Mode). If it issues the challenge, run the monitor from another
+    network. An IP Access rule would also stop Bot Fight Mode for matching
+    addresses, but allowing a shared cloud range is a much broader
+    exception and needs its own decision.
   3. Leave every other protection, JavaScript detections included, on.
 
   The workflow sends the token in `X-Toscan-Monitor` only to the configured

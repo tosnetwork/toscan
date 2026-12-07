@@ -125,7 +125,11 @@ export async function checkExplorer(origin, overrides = {}) {
     return undefined;
   });
 
-  return { failures: failures.map(redact), figures };
+  // Figures are numbers only: a remote string never reaches the run log.
+  const numeric = Object.fromEntries(
+    Object.entries(figures).map(([key, value]) => [key, Number.isFinite(value) ? value : null]),
+  );
+  return { failures: failures.map(redact), figures: numeric };
 }
 
 /** An HTTP failure, naming a CDN challenge so it is not mistaken for an outage. */
@@ -143,9 +147,11 @@ if (isMain) {
   }
   const edgeToken = process.env.TOSCAN_MONITOR_EDGE_TOKEN || undefined;
   const { failures, figures } = await checkExplorer(origin, { edgeToken, log: (line) => console.log(line) });
-  console.log(`figures: ${JSON.stringify(figures)}`);
+  // Everything printed goes through one last redaction: the log becomes an issue body.
+  const safe = (text) => (edgeToken && validEdgeToken(edgeToken) ? text.replaceAll(edgeToken, "[edge token]") : text);
+  console.log(safe(`figures: ${JSON.stringify(figures)}`));
   if (failures.length) {
-    console.error(`Explorer monitor: FAIL\n- ${failures.join("\n- ")}`);
+    console.error(safe(`Explorer monitor: FAIL\n- ${failures.join("\n- ")}`));
     process.exit(1);
   }
   console.log("Explorer monitor: PASS");
