@@ -18,9 +18,10 @@ it("renders real chain figures with sources, unknown coverage and no fabricated 
  expect(wrapper.findAll(".data-table-wrap").every(w=>w.attributes("tabindex")==="0" && Boolean(w.attributes("aria-label")))).toBe(true);
  expect(wrapper.text()).toContain("Unknown: 100.00%");
  // While the term is being attributed, show progress, never a bare "Unavailable" production figure.
- expect(wrapper.text()).toContain("Attributing term blocks: 0 of 4 (0%)");
- expect(wrapper.text()).toContain("After attribution");
- expect(wrapper.text()).not.toMatch(/not provided|Physical data centre|actual skipped slots|Client release: not broadcast|Unavailable · \d+ attributed/);
+ // Coverage is stated as it is, never promised to complete: refused blocks also count here.
+ expect(wrapper.text()).toContain("Attributed 0 of 4 term blocks (0%); the ratio needs all of them");
+ expect(wrapper.text()).toContain("None among attributed blocks");
+ expect(wrapper.text()).not.toMatch(/not provided|Physical data centre|actual skipped slots|Client release: not broadcast|Unavailable · \d+ attributed|ratio follows|After attribution|Pending attribution|No blocks created/);
  expect(wrapper.text()).toContain("Realized reward means the Elector credited");
  expect(wrapper.text()).toContain("Awaiting sample");
  // No election open is a known state; only a failed Elector read is unavailable.
@@ -68,4 +69,25 @@ it("revalidates cached figures against the current tally before refresh complete
  expect(wrapper.find("table").exists()).toBe(false);
  expect(wrapper.text()).toContain("The explorer data service is unreachable");
  wrapper.unmount();
+});
+it("separates missing version metadata, zero production and incomplete coverage, and blames attribution for the score only when the tally is there",async()=>{
+ vi.useFakeTimers();vi.setSystemTime(new Date(fixture.generated_at*1000));
+ const render=async(members:Record<string,number>,attributed:number,props:{tally:typeof tally|null})=>{
+  const ids=[1,2].map(i=>String(i).repeat(64));
+  const data=statistics({observed_at:fixture.generated_at,observed_mc_seqno:42,signatures:[],validator_set:{utime_since:tally.terms[0]!.since,utime_until:tally.terms[0]!.until,total:2,main:2,total_weight:"30",validators:ids.map((id,i)=>({validator_id:id,public_key:null,adnl_address:id,weight:String((i+1)*10),cumulative_weight:String(i===0?10:30)}))}},null,{total:4,attributed,set_bound:true,members},fixture.generated_at);
+  vi.stubGlobal("fetch",vi.fn().mockResolvedValue({ok:true,json:async()=>({ok:true,result:{...data,network:{global_id:2,zero_state:{...tally.network.zero_state,workchain:-1,seqno:0}},checkpoint:{seqno:42,root_hash:"r",file_hash:"f"},indexed_mc_seqno:42,block_time:fixture.generated_at,economics_error:null,block_protocol_versions:[]},history:[]})}));
+  const wrapper=mount(ValidatorAnalytics,{props});await flushPromises();
+  const rows=wrapper.findAll("tbody tr").map(r=>r.text()).filter(t=>t.includes("of weight reference")||t.includes("attributed blocks")||t.includes("term blocks"));
+  wrapper.unmount();return rows.join("\n");
+ };
+ // Every block attributed, all to validator 2, none carrying the optional version field.
+ const full=await render({["2".repeat(64)]:4},4,{tally});
+ expect(full).toContain("No version reported");
+ expect(full).toContain("No blocks created");
+ // Validator 2 produced, but a block is refused or still queued: no zero-production claim for 1.
+ const partial=await render({["2".repeat(64)]:3},3,{tally:null});
+ expect(partial).toContain("None among attributed blocks");
+ expect(partial).not.toContain("No blocks created");
+ // Without coordinator data, finishing attribution cannot produce a score.
+ expect(partial).not.toContain("Needs full attribution");
 });
