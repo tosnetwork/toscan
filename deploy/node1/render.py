@@ -131,8 +131,8 @@ UMask=0077
     (output / "toscan-health.service").write_text(
         "[Unit]\nDescription=TOSCAN host health summary\n\n"
         f"[Service]\nType=oneshot\nUser=toscan-publish\nGroup=toscan-publish\nTimeoutStartSec=60\n"
-        f"ExecStart=/usr/bin/python3 -I {release}/deploy/node1/host_health.py /var/lib/toscan-public/host-health.v1.json --mount /\n"
-        "Nice=10\nCPUQuota=10%\nMemoryMax=64M\nUMask=0022\n"
+        f"ExecStart=/usr/bin/python3 -I {release}/deploy/node1/host_health.py /var/lib/toscan-public/host-health.v1.json --mount / --state /var/lib/toscan-health/restarts.json\n"
+        "StateDirectory=toscan-health\nStateDirectoryMode=0700\nNice=10\nCPUQuota=10%\nMemoryMax=64M\nUMask=0022\n"
         "NoNewPrivileges=true\nProtectSystem=strict\nReadWritePaths=/var/lib/toscan-public\nProtectHome=true\nPrivateTmp=true\n"
         "PrivateDevices=true\nPrivateNetwork=true\nRestrictAddressFamilies=AF_UNIX\nProtectKernelTunables=true\n"
         "ProtectKernelModules=true\nProtectControlGroups=true\nRestrictSUIDSGID=true\nLockPersonality=true\nCapabilityBoundingSet=\n"
