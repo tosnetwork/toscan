@@ -1006,7 +1006,7 @@ export function buildServer(
     return { ok: true, result: { ...asset(result.rows[0]), holders: holders.rows, offset, limit } };
   });
 
-  app.get<{ Params: { address: string } }>("/explorer/verifications/:address", async (request, reply) => {
+  app.get<{ Params: { address: string } }>("/explorer/verifications/:address", async (request) => {
     const address = request.params.address.toLowerCase();
     if (!ADDRESS.test(address)) throw Object.assign(new Error("invalid TOS address"), { statusCode: 400 });
     const result = await db.pool.query(
@@ -1014,7 +1014,9 @@ export function buildServer(
               build_command,verified_at,observed_mc_seqno,manifest
        FROM explorer_contract_verifications WHERE address=$1`, [address],
     );
-    if (!result.rows[0]) return reply.code(404).send({ ok: false, error: { message: "contract has no matched build attestation" } });
+    // Most addresses have no attestation; that is an answer, not a missing
+    // resource, so it is a 200 with a null result rather than a 404.
+    if (!result.rows[0]) return { ok: true, result: null };
     return { ok: true, result: { ...result.rows[0], verified_at: Number(result.rows[0].verified_at) } };
   });
 
