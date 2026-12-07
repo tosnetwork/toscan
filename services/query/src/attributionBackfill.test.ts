@@ -49,20 +49,12 @@ it("bounds a pass to four jobs and alternates fresh and retry preference",async(
  const worker=new AttributionBackfill(db,new TosRpc({baseUrl:"http://node",blockReader:reader}),()=>100);
  expect(await worker.cycle()).toBe(4);expect(reader).toHaveBeenCalledTimes(4);expect(preferences).toEqual([false,true,false,true]);
 });
-it("fills a pass from the other queue when the preferred one has nothing due, and reports an idle pass",async()=>{
- for(const due of ["retry","fresh"] as const){
-  const preferences:boolean[]=[];
-  const db={claimAttribution:vi.fn(async(token:string,_now:number,retry:boolean)=>{preferences.push(retry);return retry===(due==="retry")?{...fixture.id,gen_utime:fixture.expected.gen_utime,attribution_claim:token,attribution_attempts:1}:null;}),finishAttribution:async()=>true} as unknown as ProjectionDb;
-  const reader=vi.fn(async()=>{throw new Error("offline");});
-  const worker=new AttributionBackfill(db,new TosRpc({baseUrl:"http://node",blockReader:reader}),()=>100);
-  // Only one queue has work, yet the pass still finishes four blocks.
-  expect(await worker.cycle()).toBe(4);expect(reader).toHaveBeenCalledTimes(4);
-  expect(preferences).toEqual(due==="retry"?[false,true,true,false,true,true]:[false,true,false,false,true,false]);
- }
+it("ends a pass with no work when the claim finds nothing in either queue",async()=>{
  const preferences:boolean[]=[];
  const empty={claimAttribution:vi.fn(async(_token:string,_now:number,retry:boolean)=>{preferences.push(retry);return null;}),finishAttribution:vi.fn()} as unknown as ProjectionDb;
  expect(await new AttributionBackfill(empty,new TosRpc({baseUrl:"http://node",blockReader:async()=>Buffer.from("")}),()=>100).cycle()).toBe(0);
- expect(preferences).toEqual([false,true]);
+ // The database claim already tries the other queue; one call per pass.
+ expect(preferences).toEqual([false]);
 });
 it("waits between passes only when a pass found nothing",async()=>{
  const abort=new AbortController();

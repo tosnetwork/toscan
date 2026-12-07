@@ -146,22 +146,43 @@ it("attributes a switching block to the pre-state stable validator id, not its P
  expect(calls.find(c=>c.method==="getConfigParam")).toMatchObject({param:34,seqno:1});
 });
 
-it.each([
- ["getConfigParam failed: [Error : 602 : cannot load state for (-1,8000000000000000,1)]",true],
- ["lookupBlock: [Error : 651 : cannot find block (-1,8000000000000000,1)]",true],
- ["getBlockHeader: lookupBlock: [Error : -503 : timeout]",false],
- ["shard client: [Error : 6020 : something else]",false],
-])("marks a pruned pre-state, and only that, as not retained: %s",async(message,pruned)=>{
- const {bytes,id}=await masterchainBlock();
- vi.stubGlobal("fetch",vi.fn(async(input:string|URL|Request,init?:RequestInit)=>{
-  const method=new URL(String(input)).pathname.slice(1),body=JSON.parse(String(init?.body));
-  if(method==="lookupBlock")return response({...id,seqno:body.seqno});
-  if(method==="getConfigParam")return new Response(JSON.stringify({ok:false,error:message}),{status:200});
-  throw new Error("Unexpected method");
- }));
- const result=await new TosRpc({baseUrl:"http://node",blockReader:async()=>bytes}).attributeBlock(id);
- expect(result).toMatchObject({attribution_status:"unavailable",creator_id:null});
- expect(result.state_not_retained===true).toBe(pruned);
+describe("pre-state retention",()=>{
+ const NOW=1_800_000_000,DAY=86_400;
+ const pruned="getConfigParam failed: [Error : 602 : cannot load state for (-1,8000000000000000,1)]";
+ async function attempt(failures:Record<string,string|undefined>,age:number){
+  const {bytes,id,empty,creator}=await masterchainBlock();
+  const lookups:number[]=[];
+  vi.stubGlobal("fetch",vi.fn(async(input:string|URL|Request,init?:RequestInit)=>{
+   const method=new URL(String(input)).pathname.slice(1),body=JSON.parse(String(init?.body));
+   const key=method==="lookupBlock"?`lookupBlock@${body.seqno===id.seqno?"target":"previous"}#${lookups.push(body.seqno)}`:method;
+   const failure=failures[key]??failures[method];
+   if(failure)return new Response(JSON.stringify({ok:false,error:failure}),{status:200});
+   if(method==="lookupBlock")return response({...id,seqno:body.seqno});
+   if(method==="getConfigParam")return response({config:{bytes:empty.toBoc().toString("base64")},validator_set:{validators:[{validator_id:creator,key_id:"b".repeat(64)}]}});
+   throw new Error("Unexpected method");
+  }));
+  // The block reader returns the block whose own time is 1700000000.
+  return new TosRpc({baseUrl:"http://node",blockReader:async()=>bytes,clock:()=>1700000000+age}).attributeBlock({...id,gen_utime:1700000000});
+ }
+ it("marks a state that cannot be loaded for an old block as not retained",async()=>{
+  expect(await attempt({getConfigParam:pruned},DAY)).toMatchObject({attribution_status:"unavailable",state_not_retained:true});
+ });
+ it.each([
+  ["the same failure for a recent block",{getConfigParam:pruned},3600],
+  ["a block the node cannot find yet",{getConfigParam:"getConfigParam failed: lookupBlock: [Error : 651 : cannot find block (-1,8000000000000000,1)]"},DAY],
+  ["a node timeout",{getConfigParam:"getBlockHeader: lookupBlock: [Error : -503 : timeout]"},DAY],
+  ["another 602 error",{getConfigParam:"getConfigParam failed: [Error : 602 : bad parameter]"},DAY],
+  ["the target block's own lookup",{"lookupBlock@target#3":"lookupBlock: [Error : 602 : cannot load state for (-1,8000000000000000,2)]"},DAY],
+  ["the previous block's lookup",{"lookupBlock@previous#1":"lookupBlock: [Error : 602 : cannot load state for (-1,8000000000000000,1)]"},DAY],
+ ])("keeps the normal retry for %s",async(_name,failures,age)=>{
+  const result=await attempt(failures,age);
+  expect(result).toMatchObject({attribution_status:"unavailable",creator_id:null});
+  expect(result.state_not_retained).toBeUndefined();
+ });
+ it("attributes a block once a node that was not ready catches up",async()=>{
+  expect((await attempt({getConfigParam:"getConfigParam failed: lookupBlock: [Error : 651 : cannot find block (-1,8000000000000000,1)]"},DAY)).state_not_retained).toBeUndefined();
+  expect(await attempt({},DAY)).toMatchObject({attribution_status:"available"});
+ });
 });
 
 it.each([{created_by:"invalid"},{created_by:{toString:{}}},{gen_software:{version:16,capabilities:{toString:{}}}},{gen_software:"invalid"}])("drops invalid optional metadata without refusing the RPC block: %j",async(metadata)=>{

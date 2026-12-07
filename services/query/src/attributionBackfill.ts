@@ -17,13 +17,10 @@ export class AttributionBackfill {
   let done=0;
   try{
    for(let i=0;i<4 && !signal?.aborted;i++){
-    // Alternate fresh and retry work so neither category starves the other.
-    // When the preferred one has nothing due, take the other rather than end
-    // the pass: new blocks arrive about once a second, so the fresh queue is
-    // usually empty and would otherwise stall a backlog of retries.
-    const preferRetry=i%2===1;
-    const job=await this.db.claimAttribution(randomUUID(),this.clock(),preferRetry)
-      ?? (signal?.aborted ? null : await this.db.claimAttribution(randomUUID(),this.clock(),!preferRetry));
+    // Alternate fresh and retry work so neither category starves the other;
+    // a claim falls back to the other category when the preferred one has
+    // nothing due, so null means neither has.
+    const job=await this.db.claimAttribution(randomUUID(),this.clock(),i%2===1);
     if(!job || signal?.aborted)break;
     const result=await this.rpc.attributeBlock(job);
     if(signal?.aborted)return done;
