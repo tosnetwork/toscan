@@ -156,7 +156,12 @@ that emits typed errors.
    later, and outbound UDP 7844 allowed so the tunnel runs over QUIC. A tunnel
    that falls back to HTTP/2 over TCP can show as connected while the Worker's
    origin reads fail with 502. `journalctl -u toscan-tunnel` should report
-   `protocol=quic`.
+   `protocol=quic`. Keep QUIC even when connections drop: on the testnet host
+   all four tunnel connections time out together (`no recent network
+   activity`) a few times a day and re-register within about 2–4 seconds.
+   The Worker sends a read that could not reach the origin again after 0.5,
+   1, 2 and 3 seconds, so visitors normally see a slower answer rather than
+   a 502. An answer from the origin and a 40-second timeout are not retried.
 2. Create a remotely managed tunnel and give it **no public hostname**: its
    only ingress rule is `http_status:404`. Deliver its token to
    `/etc/toscan/tunnel-token` (root:root 0600) without displaying it, for

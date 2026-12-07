@@ -9,6 +9,24 @@ const security = {
   'Permissions-Policy': 'camera=(), microphone=(), geolocation=(), payment=()',
 };
 const STATIC_FILE = /^\/(?:assets\/[^/]+|[^/]+\.(?:svg|png|ico|json|txt|xml|webmanifest|js|css|map|woff2?))$/;
+// The tunnel to the origin drops all its connections at once for a few
+// seconds at a time. Every allowed route is a read, so a request that could
+// not reach the origin at all is sent again after these waits. An answer
+// from the origin, whatever its status, is final, and so is a timeout: it
+// may mean the origin is slow rather than unreachable.
+export const ORIGIN_RETRY_DELAYS_MS = [500, 1000, 2000, 3000];
+const ORIGIN_TIMEOUT_MS = 40000;
+const sleep = (ms) => new Promise(resolve => setTimeout(resolve, ms));
+async function sendWithRetry(send, path, init) {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await send(path, { ...init, signal: AbortSignal.timeout(ORIGIN_TIMEOUT_MS) });
+    } catch (error) {
+      if (error?.name === 'TimeoutError' || attempt >= ORIGIN_RETRY_DELAYS_MS.length) throw error;
+      await sleep(ORIGIN_RETRY_DELAYS_MS[attempt]);
+    }
+  }
+}
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
@@ -34,7 +52,11 @@ export default {
         const headers = { 'Content-Type': 'application/json' };
         const visitor = request.headers.get('CF-Connecting-IP');
         if (visitor) headers['X-Toscan-Client-Ip'] = visitor;
-        const upstream = await send(`${url.pathname}${url.search}`, { method: request.method, body: request.method === 'POST' ? request.body : undefined, headers, redirect: 'manual', signal: AbortSignal.timeout(40000) });
+        // The body is read once (at most 64 KiB, checked above) so a retry
+        // can send it again.
+        const body = request.method === 'POST' ? await request.arrayBuffer() : undefined;
+        if (body && body.byteLength > 65536) return new Response('Too large', { status: 413 });
+        const upstream = await sendWithRetry(send, `${url.pathname}${url.search}`, { method: request.method, body, headers, redirect: 'manual' });
         if (upstream.status >= 300 && upstream.status < 400) throw new Error('origin redirect');
         response = new Response(upstream.body, { status: upstream.status, headers: { 'Content-Type': kind === 'health' ? 'text/plain' : 'application/json', 'Cache-Control': 'no-store' } });
       } else if (url.pathname.startsWith('/tos-service-api/explorer/')) {
