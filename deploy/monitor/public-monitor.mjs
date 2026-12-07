@@ -1,0 +1,124 @@
+// External check of the public explorer, run on a schedule from outside the
+// host. It answers one question: can a visitor use the explorer, and is what
+// it shows current? A failing run is the alert.
+//
+// Each check is retried, because the tunnel to the origin drops for a few
+// seconds at a time and a single miss is not an outage. Freshness compares
+// the explorer's own timestamps with the probe's clock, so a stalled chain
+// or indexer fails the check just like an unreachable site.
+
+export const DEFAULTS = {
+  attempts: 3,
+  retryDelayMs: 10_000,
+  timeoutMs: 20_000,
+  // Query projection: newest indexed block time and masterchain lag.
+  maxIndexAgeSeconds: 300,
+  maxProjectionLag: 300,
+  // Contract index (source): last observation time and masterchain lag.
+  maxContractObservedAgeSeconds: 600,
+  maxContractLag: 3_000,
+};
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** Runs `probe` until it returns no problem, up to `attempts` times. */
+async function withRetries(name, probe, options, log) {
+  let problem;
+  for (let attempt = 1; attempt <= options.attempts; attempt++) {
+    try {
+      problem = await probe();
+    } catch (error) {
+      problem = `request failed: ${error instanceof Error ? error.message : String(error)}`;
+    }
+    if (!problem) return undefined;
+    log(`${name}: attempt ${attempt}/${options.attempts}: ${problem}`);
+    if (attempt < options.attempts) await options.sleep(options.retryDelayMs);
+  }
+  return `${name}: ${problem}`;
+}
+
+/**
+ * Checks the explorer at `origin`. Returns the failures (empty when healthy)
+ * and the figures read, for the run log.
+ */
+export async function checkExplorer(origin, overrides = {}) {
+  const options = { ...DEFAULTS, fetch: globalThis.fetch, sleep, now: () => Date.now(), log: () => {}, ...overrides };
+  const base = origin.replace(/\/$/, "");
+  const get = (path, init = {}) =>
+    options.fetch(`${base}${path}`, { redirect: "manual", signal: AbortSignal.timeout(options.timeoutMs), ...init });
+  const figures = {};
+  const failures = [];
+  const check = async (name, probe) => {
+    const failure = await withRetries(name, probe, options, options.log);
+    if (failure) failures.push(failure);
+  };
+
+  await check("home page", async () => {
+    const response = await get("/");
+    if (response.status !== 200) return `HTTP ${response.status}`;
+    if (!(await response.text()).includes("TOSCAN")) return "does not contain the TOSCAN shell";
+    return undefined;
+  });
+
+  await check("explorer status", async () => {
+    const response = await get("/tos-service-api/explorer/status");
+    if (response.status !== 200) return `HTTP ${response.status}`;
+    const body = await response.json();
+    const status = body?.result;
+    if (!status || typeof status !== "object") return "no result in the answer";
+    const now = Math.floor(options.now() / 1000);
+    const problems = [];
+    const indexedAt = Number(status.latest_indexed_at);
+    figures.indexAgeSeconds = Number.isFinite(indexedAt) ? now - indexedAt : undefined;
+    figures.projectionLag = status.masterchain_lag;
+    if (!Number.isFinite(indexedAt)) problems.push("latest_indexed_at missing");
+    else if (now - indexedAt > options.maxIndexAgeSeconds)
+      problems.push(`newest indexed block is ${now - indexedAt} s old (limit ${options.maxIndexAgeSeconds} s)`);
+    if (!(Number(status.masterchain_lag) <= options.maxProjectionLag))
+      problems.push(`projection lag ${status.masterchain_lag} (limit ${options.maxProjectionLag})`);
+    const contract = status.contract_index;
+    if (!contract || typeof contract !== "object") problems.push("contract index status missing");
+    else {
+      const observedAt = Number(contract.observed_at);
+      figures.contractLag = contract.masterchain_lag;
+      figures.contractObservedAgeSeconds = Number.isFinite(observedAt) ? now - observedAt : undefined;
+      if (!Number.isFinite(observedAt)) problems.push("contract index observed_at missing");
+      else if (now - observedAt > options.maxContractObservedAgeSeconds)
+        problems.push(`contract index last observed ${now - observedAt} s ago (limit ${options.maxContractObservedAgeSeconds} s)`);
+      if (!(Number(contract.masterchain_lag) <= options.maxContractLag))
+        problems.push(`contract index lag ${contract.masterchain_lag} (limit ${options.maxContractLag})`);
+    }
+    return problems.length ? problems.join("; ") : undefined;
+  });
+
+  await check("node RPC", async () => {
+    const response = await get("/tos-rpc/getMasterchainInfo", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: "{}",
+    });
+    if (response.status !== 200) return `HTTP ${response.status}`;
+    const seqno = (await response.json())?.result?.last?.seqno;
+    if (!Number.isInteger(seqno)) return "no masterchain seqno in the answer";
+    figures.chainHead = seqno;
+    return undefined;
+  });
+
+  return { failures, figures };
+}
+
+const isMain = import.meta.url === `file://${process.argv[1]}`;
+if (isMain) {
+  const origin = process.env.TOSCAN_MONITOR_ORIGIN ?? "";
+  if (!/^https:\/\/[^/]+\/?$/.test(origin)) {
+    console.error("TOSCAN_MONITOR_ORIGIN must be an https origin");
+    process.exit(2);
+  }
+  const { failures, figures } = await checkExplorer(origin, { log: (line) => console.log(line) });
+  console.log(`figures: ${JSON.stringify(figures)}`);
+  if (failures.length) {
+    console.error(`Explorer monitor: FAIL\n- ${failures.join("\n- ")}`);
+    process.exit(1);
+  }
+  console.log("Explorer monitor: PASS");
+}

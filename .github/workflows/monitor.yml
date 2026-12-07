@@ -1,0 +1,62 @@
+name: TOSCAN public monitor
+
+# Checks the public explorer from outside its host every few minutes. This is
+# operations, not a code gate: it never runs on pull requests.
+#
+# A failing run opens one incident issue for the checked origin (unless one
+# is open), mentioning and assigning the logins in the repository variable
+# TOSCAN_MONITOR_NOTIFY, and the next passing run against the same origin
+# closes it. An issue counts only with the exact title for the origin and the
+# hidden per-origin marker as the first line of its body, so a drill against
+# another origin never touches the public site's incident. See
+# docs/OPERATIONS.md for the notification setup and drill.
+# Scheduled runs can start late or be skipped under GitHub load, so this is a
+# backstop, not a precise uptime measurement.
+
+on:
+  schedule:
+    - cron: "*/10 * * * *"
+  workflow_dispatch:
+    inputs:
+      origin:
+        description: "Origin to check instead of the configured one (to exercise the alert path)"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: toscan-public-monitor
+  cancel-in-progress: false
+
+env:
+  TOSCAN_MONITOR_ORIGIN: ${{ inputs.origin || vars.TOSCAN_MONITOR_ORIGIN || 'https://testnet-explorer.tos.network' }}
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - name: Check the public explorer
+        id: check
+        run: |
+          set -o pipefail
+          node deploy/monitor/public-monitor.mjs 2>&1 | tee monitor.log
+      - name: Open an incident issue
+        if: failure() && steps.check.outcome == 'failure'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          TOSCAN_MONITOR_NOTIFY: ${{ vars.TOSCAN_MONITOR_NOTIFY }}
+        run: node deploy/monitor/incident.mjs open monitor.log
+      - name: Close the incident issue after recovery
+        if: success()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: node deploy/monitor/incident.mjs resolve

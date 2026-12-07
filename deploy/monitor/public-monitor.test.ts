@@ -1,0 +1,98 @@
+// @vitest-environment node
+import { describe, expect, it, vi } from "vitest";
+import { checkExplorer } from "./public-monitor.mjs";
+
+const NOW = 1_800_000_000_000;
+const seconds = NOW / 1000;
+
+function status(overrides: Record<string, unknown> = {}, contract: Record<string, unknown> | null = {}) {
+  return {
+    result: {
+      latest_indexed_at: seconds - 5,
+      masterchain_head: 1000,
+      masterchain_indexed: 1000,
+      masterchain_lag: 0,
+      contract_index:
+        contract === null
+          ? undefined
+          : { masterchain_indexed: 990, masterchain_head: 1000, masterchain_lag: 10, observed_at: seconds - 20, ...contract },
+      ...overrides,
+    },
+  };
+}
+
+/** A fake site: each path answers from its queue, the last answer repeating. */
+function site(answers: Record<string, Array<Response | Error>>) {
+  const calls: string[] = [];
+  const fetch = vi.fn(async (url: string) => {
+    const path = new URL(url).pathname;
+    calls.push(path);
+    const queue = answers[path];
+    if (!queue) return new Response("not found", { status: 404 });
+    const next = queue.length > 1 ? queue.shift()! : queue[0]!;
+    if (next instanceof Error) throw next;
+    return next.clone();
+  });
+  return { fetch, calls };
+}
+
+const healthy = () => ({
+  "/": [new Response("<title>TOSCAN</title>")],
+  "/tos-service-api/explorer/status": [Response.json(status())],
+  "/tos-rpc/getMasterchainInfo": [Response.json({ result: { last: { seqno: 1000 } } })],
+});
+
+const run = (fetch: unknown, extra: Record<string, unknown> = {}) =>
+  checkExplorer("https://scan.example/", { fetch, sleep: async () => {}, now: () => NOW, ...extra });
+
+describe("public explorer monitor", () => {
+  it("passes a healthy explorer and reports its figures", async () => {
+    const { fetch, calls } = site(healthy());
+    const { failures, figures } = await run(fetch);
+    expect(failures).toEqual([]);
+    expect(figures).toEqual({ indexAgeSeconds: 5, projectionLag: 0, contractLag: 10, contractObservedAgeSeconds: 20, chainHead: 1000 });
+    expect(calls).toEqual(["/", "/tos-service-api/explorer/status", "/tos-rpc/getMasterchainInfo"]);
+  });
+
+  it("rides out a short outage but reports one that lasts", async () => {
+    const blip = site({ ...healthy(), "/": [new TypeError("fetch failed"), new Response("", { status: 502 }), new Response("TOSCAN")] });
+    expect((await run(blip.fetch)).failures).toEqual([]);
+
+    const down = site({ ...healthy(), "/": [new Response("Explorer origin unavailable", { status: 502 })] });
+    const log = vi.fn();
+    const { failures } = await run(down.fetch, { log });
+    expect(failures).toEqual(["home page: HTTP 502"]);
+    expect(down.calls.filter((path) => path === "/")).toHaveLength(3);
+    expect(log).toHaveBeenCalledWith("home page: attempt 1/3: HTTP 502");
+  });
+
+  it("fails when the data stops moving, even though every page answers", async () => {
+    const stale = site({
+      ...healthy(),
+      "/tos-service-api/explorer/status": [Response.json(status({ latest_indexed_at: seconds - 900, masterchain_lag: 400 }, { observed_at: seconds - 3600, masterchain_lag: 72_804 }))],
+    });
+    const [failure] = (await run(stale.fetch)).failures;
+    expect(failure).toContain("newest indexed block is 900 s old (limit 300 s)");
+    expect(failure).toContain("projection lag 400 (limit 300)");
+    expect(failure).toContain("contract index last observed 3600 s ago (limit 600 s)");
+    expect(failure).toContain("contract index lag 72804 (limit 3000)");
+  });
+
+  it("treats missing fields as failures rather than as healthy", async () => {
+    const missing = site({
+      ...healthy(),
+      "/tos-service-api/explorer/status": [Response.json(status({ latest_indexed_at: undefined, masterchain_lag: undefined }, null))],
+      "/tos-rpc/getMasterchainInfo": [Response.json({ error: { code: -32000 } })],
+    });
+    const { failures } = await run(missing.fetch);
+    expect(failures).toEqual([
+      "explorer status: latest_indexed_at missing; projection lag undefined (limit 300); contract index status missing",
+      "node RPC: no masterchain seqno in the answer",
+    ]);
+  });
+
+  it("fails a page that answers without the explorer shell", async () => {
+    const wrong = site({ ...healthy(), "/": [new Response("<title>Parked domain</title>")] });
+    expect((await run(wrong.fetch)).failures).toEqual(["home page: does not contain the TOSCAN shell"]);
+  });
+});
