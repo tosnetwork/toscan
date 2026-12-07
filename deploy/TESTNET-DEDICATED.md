@@ -162,8 +162,12 @@ that emits typed errors.
    that falls back to HTTP/2 over TCP can show as connected while the Worker's
    origin reads fail with 502. `journalctl -u toscan-tunnel` should report
    `protocol=quic`. Keep QUIC even when connections drop: on the testnet host
-   all four tunnel connections time out together (`no recent network
-   activity`) a few times a day and re-register within about 2–4 seconds.
+   all four tunnel connections timed out together (`no recent network
+   activity`) a few times a day and re-registered within about 2–4 seconds.
+   Nearly all of those were IPv6 connections (57 of 60 failures over four
+   days), so the rendered unit runs `cloudflared tunnel --edge-ip-version 4`.
+   After a deploy, check that the `Registered tunnel connection` lines show
+   only IPv4 edge addresses (`ip=198.41.…`).
    The Worker sends a read that could not reach the origin again after about
    0.5, 1, 2 and 3 seconds (each with up to 20% random jitter), so visitors
    normally see a slower answer rather than a 502. An answer from the origin
