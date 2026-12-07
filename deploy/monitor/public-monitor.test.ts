@@ -97,7 +97,7 @@ describe("public explorer monitor", () => {
   });
 
   it("sends the edge token on every request only when one is configured", async () => {
-    for (const edgeToken of ["t0ken", undefined]) {
+    for (const edgeToken of ["t0ken-abcdefghijklmnop", undefined]) {
       const fake = site(healthy());
       const result = await run(fake.fetch, { edgeToken });
       expect(result.failures).toEqual([]);
@@ -118,5 +118,23 @@ describe("public explorer monitor", () => {
     const result = await run(fake.fetch);
     expect(result.failures).toHaveLength(3);
     for (const failure of result.failures) expect(failure).toContain("CDN challenge");
+  });
+
+  it("never shows the edge token, even when it is malformed or echoed back", async () => {
+    const canary = "canary-0123456789abcdef";
+    // Malformed: refused before any request, without the value.
+    const fake = site(healthy());
+    const lines: string[] = [];
+    const bad = await run(fake.fetch, { edgeToken: `${canary}\nwrapped`, log: (line: string) => lines.push(line) });
+    expect(fake.fetch).not.toHaveBeenCalled();
+    expect(bad.failures).toHaveLength(1);
+    expect(JSON.stringify(bad) + lines.join("\n")).not.toContain(canary);
+    // Well formed, but an error message repeats it: redacted from log and failures.
+    const echo = vi.fn(async () => { throw new Error(`refused header ${canary}`); });
+    const seen: string[] = [];
+    const result = await run(echo, { edgeToken: canary, log: (line: string) => seen.push(line) });
+    expect(result.failures.length).toBe(3);
+    expect(JSON.stringify(result) + seen.join("\n")).not.toContain(canary);
+    expect(seen.join("\n")).toContain("[edge token]");
   });
 });

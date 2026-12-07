@@ -43,8 +43,19 @@ async function withRetries(name, probe, options, log) {
  */
 export const EDGE_TOKEN_HEADER = "X-Toscan-Monitor";
 
+/** A token that is safe to send as a header value: one line of visible ASCII. */
+export function validEdgeToken(token) {
+  return typeof token === "string" && /^[\x21-\x7e]{16,512}$/.test(token);
+}
+
 export async function checkExplorer(origin, overrides = {}) {
   const options = { ...DEFAULTS, fetch: globalThis.fetch, sleep, now: () => Date.now(), log: () => {}, ...overrides };
+  // Never let the token reach a diagnostic: the run log becomes an issue body.
+  if (options.edgeToken !== undefined && !validEdgeToken(options.edgeToken))
+    return { failures: ["edge token: not a single line of 16-512 visible ASCII characters (value not shown)"], figures: {} };
+  const redact = (text) => (options.edgeToken ? String(text).replaceAll(options.edgeToken, "[edge token]") : String(text));
+  const log = options.log;
+  options.log = (line) => log(redact(line));
   const base = origin.replace(/\/$/, "");
   // The edge token lets these requests past the CDN's bot challenge, which
   // otherwise meets every request from a cloud runner's address range.
@@ -114,7 +125,7 @@ export async function checkExplorer(origin, overrides = {}) {
     return undefined;
   });
 
-  return { failures, figures };
+  return { failures: failures.map(redact), figures };
 }
 
 /** An HTTP failure, naming a CDN challenge so it is not mistaken for an outage. */

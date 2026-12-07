@@ -114,13 +114,20 @@ do not alert.
   (Microsoft's address range) with a bot challenge, HTTP 403 with
   `cf-mitigated: challenge`. The monitor reports that as a CDN challenge, not
   as an outage. To let it through:
-  1. Generate a long random token and store it as the repository secret
-    `TOSCAN_MONITOR_EDGE_TOKEN`.
-  2. In the explorer's Cloudflare zone, add a WAF custom rule, first in
-    order, matching
+  1. Generate a long random token, one line of visible ASCII (for example
+    `python3 -c "import secrets;print(secrets.token_urlsafe(32))"`), and
+    store it as the repository secret `TOSCAN_MONITOR_EDGE_TOKEN`. The
+    monitor refuses a malformed token without showing it, and removes the
+    token from everything it prints.
+  2. In the explorer's Cloudflare zone, open **Security rules**, select
+    **Create rule** > **Custom rules**, and add a rule, first in order,
+    matching
     `(http.host eq "<EXPLORER_HOST>" and any(http.request.headers["x-toscan-monitor"][*] eq "<TOKEN>"))`.
-    Its action is **Skip**, for the components that issued the challenge.
-    Bot Fight Mode on the Free plan cannot be skipped by a rule.
+    Its action is **Skip**, for the components that issued the challenge:
+    the remaining custom rules, Super Bot Fight Mode, managed rules,
+    Security Level or Browser Integrity Check. Bot Fight Mode (the simple
+    switch, not Super Bot Fight Mode) cannot be skipped by any rule; if it
+    issues the challenge, the monitor has to run from another network.
   3. Leave every other protection, JavaScript detections included, on.
 
   The workflow sends the token in `X-Toscan-Monitor` only to the configured
