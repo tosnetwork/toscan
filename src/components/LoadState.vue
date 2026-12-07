@@ -29,7 +29,8 @@ const title = computed(() => kind.value === "not_found" ? "Not found" : kind.val
     <button class="button button--secondary" type="button" @click="$emit('retry')"><AppIcon name="refresh" :size="17" />{{ t('Try again') }}</button>
   </div>
   <div v-else-if="empty" class="load-state">
-    <strong>{{ t(emptyTitle ?? 'Nothing here yet') }}</strong><span>{{ t('No indexed records match this view.') }}</span>
+    <!-- A page's own empty title already says what is missing; the generic line is only for pages without one. -->
+    <strong>{{ t(emptyTitle ?? 'Nothing here yet') }}</strong><span v-if="!emptyTitle">{{ t('No indexed records match this view.') }}</span>
   </div>
   <slot v-else />
 </template>

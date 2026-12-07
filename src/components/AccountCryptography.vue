@@ -49,7 +49,7 @@ const fields = computed(() => {
     <h2>Account cryptography</h2>
     <LoadState :loading="loading" :error="error" @retry="refresh">
       <template v-if="data">
-        <p>{{ data.code_family ? FAMILY_NAMES[data.code_family] : data.recognition === 'no_active_code' ? 'No active code' : 'Unknown code' }} · {{ data.recognition === 'recognized' ? 'Code hash matched' : 'No recognized authority' }}</p>
+        <p>{{ data.code_family ? FAMILY_NAMES[data.code_family] : data.recognition === 'no_active_code' ? 'No active code' : 'Not a registered wallet code' }} · {{ data.recognition === 'recognized' ? 'Code hash matched' : 'no signing scheme identified' }}</p>
         <p class="panel-copy">Account state verified by the node at masterchain #{{ data.observed_masterchain_block.seqno }}. Public metadata does not prove key possession, safe signer state or signing/admission capability.</p>
         <p v-if="data.release_status === 'review_candidate'" class="panel-copy">Review candidate code; release approval is not asserted.</p>
         <dl class="detail-list"><div><dt>Code hash (base64)</dt><dd class="mono crypto-value">{{ data.code_hash ?? 'None' }}</dd></div><div><dt>Registry revision</dt><dd class="mono crypto-value">{{ data.registry_revision }}</dd></div>
