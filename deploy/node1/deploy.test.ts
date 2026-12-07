@@ -225,7 +225,10 @@ describe('native deployment boundaries', () => {
     expect(moved).toContain('--watch /srv/tos/node/archive/packages');
     expect(moved).toContain('TemporaryFileSystem=/media:ro /mnt:ro /opt:ro /srv:ro /srv/tos:ro /var/lib:ro\n');
     expect(moved).toContain('BindReadOnlyPaths=/srv/tos/node/archive/packages ');
-    expect(await readFile(join(out, 'toscan-tunnel.service'), 'utf8')).toContain('--metrics 127.0.0.1:18085');
+    const tunnel = await readFile(join(out, 'toscan-tunnel.service'), 'utf8');
+    expect(tunnel).toContain('--metrics 127.0.0.1:18085');
+    // The flag belongs to the tunnel command, before its run subcommand.
+    expect(tunnel).toMatch(/cloudflared --no-autoupdate tunnel --edge-ip-version 4 --metrics 127\.0\.0\.1:18085 run --token-file /);
     const edge = await readFile('deploy/node1/edge.mjs', 'utf8');
     expect(edge).toContain("server.listen(18083, '127.0.0.1')");
     expect(edge).toContain('http://127.0.0.1:18082');
