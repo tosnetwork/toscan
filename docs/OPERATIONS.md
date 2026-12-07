@@ -38,7 +38,8 @@ Capacity controls:
 - `QUERY_ASSET_SCAN_BATCH` (default `16`): changed accounts scanned for Token/NFT positions per cycle;
 - `QUERY_READY_MAX_LAG` (default `2`): maximum masterchain lag accepted by readiness;
 - `QUERY_READY_MAX_STALE_SECONDS` (default `30`): maximum age of the last healthy cycle;
-- `TOS_RPC_TIMEOUT_MS` (default `15000`): individual node request timeout.
+- `TOS_RPC_TIMEOUT_MS` (default `15000`): individual node request timeout;
+- `QUERY_ATTRIBUTION_RPC_REQUESTS_PER_SECOND` (default `15`): separate request budget for the block-attribution backfill, which needs four node requests per masterchain block. It is added to `QUERY_RPC_REQUESTS_PER_SECOND`, and both share the node's per-IP limit with the source service (see `deploy/TESTNET-DEDICATED.md`).
 
 Tune projection concurrency against a replica/archive node rather than the validator's consensus-critical RPC capacity.
 

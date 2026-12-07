@@ -40,7 +40,35 @@ it("bounds a pass to four jobs and alternates fresh and retry preference",async(
  const db={claimAttribution:vi.fn(async(token:string,_now:number,retry:boolean)=>{preferences.push(retry);return {...fixture.id,gen_utime:fixture.expected.gen_utime,attribution_claim:token,attribution_attempts:1};}),finishAttribution:async()=>true} as unknown as ProjectionDb;
  const reader=vi.fn(async()=>{throw new Error("offline");});
  const worker=new AttributionBackfill(db,new TosRpc({baseUrl:"http://node",blockReader:reader}),()=>100);
- await worker.cycle();expect(reader).toHaveBeenCalledTimes(4);expect(preferences).toEqual([false,true,false,true]);
+ expect(await worker.cycle()).toBe(4);expect(reader).toHaveBeenCalledTimes(4);expect(preferences).toEqual([false,true,false,true]);
+});
+it("fills a pass from the other queue when the preferred one has nothing due, and reports an idle pass",async()=>{
+ for(const due of ["retry","fresh"] as const){
+  const preferences:boolean[]=[];
+  const db={claimAttribution:vi.fn(async(token:string,_now:number,retry:boolean)=>{preferences.push(retry);return retry===(due==="retry")?{...fixture.id,gen_utime:fixture.expected.gen_utime,attribution_claim:token,attribution_attempts:1}:null;}),finishAttribution:async()=>true} as unknown as ProjectionDb;
+  const reader=vi.fn(async()=>{throw new Error("offline");});
+  const worker=new AttributionBackfill(db,new TosRpc({baseUrl:"http://node",blockReader:reader}),()=>100);
+  // Only one queue has work, yet the pass still finishes four blocks.
+  expect(await worker.cycle()).toBe(4);expect(reader).toHaveBeenCalledTimes(4);
+  expect(preferences).toEqual(due==="retry"?[false,true,true,false,true,true]:[false,true,false,false,true,false]);
+ }
+ const preferences:boolean[]=[];
+ const empty={claimAttribution:vi.fn(async(_token:string,_now:number,retry:boolean)=>{preferences.push(retry);return null;}),finishAttribution:vi.fn()} as unknown as ProjectionDb;
+ expect(await new AttributionBackfill(empty,new TosRpc({baseUrl:"http://node",blockReader:async()=>Buffer.from("")}),()=>100).cycle()).toBe(0);
+ expect(preferences).toEqual([false,true]);
+});
+it("waits between passes only when a pass found nothing",async()=>{
+ const abort=new AbortController();
+ const worker=new AttributionBackfill({} as ProjectionDb,new TosRpc({baseUrl:"http://node",blockReader:async()=>Buffer.from("")}),()=>100);
+ const passes=[4,4,0,4];let calls=0;
+ vi.spyOn(worker,"cycle").mockImplementation(async()=>{const done=passes[calls++]??0;if(calls>=passes.length)abort.abort();return done;});
+ const started=performance.now();
+ await worker.run(abort.signal);
+ const elapsed=performance.now()-started;
+ // One 250 ms wait after the idle pass; waiting after every pass would take 750 ms.
+ expect(calls).toBe(4);
+ expect(elapsed).toBeGreaterThanOrEqual(240);
+ expect(elapsed).toBeLessThan(600);
 });
 it("starts no backfill when disabled and prevents concurrent passes",async()=>{
  const s=store();await new AttributionBackfill(s.db,new TosRpc({baseUrl:"http://node"})).cycle();expect(s.db.claimAttribution).not.toHaveBeenCalled();

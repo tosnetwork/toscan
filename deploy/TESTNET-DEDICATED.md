@@ -93,6 +93,11 @@ file holds the database password):
 | `QUERY_RPC_REQUESTS_PER_SECOND` | 5 | 100 (the code's maximum) | 25 |
 | `QUERY_PROJECT_BATCH` | 2 | 64 | 16 |
 | `QUERY_POLL_MS` | 2000 | 250 | 1000 |
+| `QUERY_ATTRIBUTION_RPC_REQUESTS_PER_SECOND` | 15 | 15 | 15 |
+
+Block attribution has its own budget on top of `QUERY_RPC_REQUESTS_PER_SECOND`;
+at 15 requests per second it attributes about 3.7 blocks per second. Keep the
+two together, plus the source service, under the node's per-IP limit below.
 
 The catch-up values gave about 8.8 blocks per second. The limit is then the
 node's per-IP JSON-RPC rate limit, 600 requests per 10 seconds by default. Query,
