@@ -77,6 +77,40 @@ docker run --rm -v "$PWD/monitoring/prometheus:/etc/prometheus:ro" \
   --entrypoint promtool prom/prometheus:v3.5.0 check config /etc/prometheus/prometheus.yml
 ```
 
+### External public monitor
+
+The native testnet hosts run no Prometheus. `.github/workflows/monitor.yml` checks
+the public explorer from outside every 10 minutes with
+`deploy/monitor/public-monitor.mjs`. The run fails when any of these fails:
+
+- the home page answers 200 with the TOSCAN shell;
+- `/tos-service-api/explorer/status` answers 200 and the data is current. The
+  newest indexed block must be at most 300 s old and the projection lag at
+  most 300. The contract index must have been observed within 600 s and lag
+  at most 3,000 heights;
+- `/tos-rpc/getMasterchainInfo` returns a masterchain seqno.
+
+Each check is tried three times, 10 s apart, so the tunnel's few-second drops
+do not alert.
+
+- **Alert.** A failing run is the alert. GitHub notifies the account that last
+  changed the schedule. The run also opens one issue, "Explorer monitor:
+  public site failing", and the first passing run closes it with a comment.
+- **Origin.** Set the repository variable `TOSCAN_MONITOR_ORIGIN` to check
+  another origin; it defaults to the public testnet explorer.
+- **Testing the alert path.** Dispatch the workflow by hand with an `origin`
+  input that fails, then dispatch it again without one.
+- **Limits.** GitHub can start scheduled runs late or skip them, so this is a
+  backstop rather than an uptime measurement. Host-only signals still need a
+  check on the host itself: disk space, service restarts and the archive
+  cache size.
+
+Run the same check locally:
+
+```bash
+TOSCAN_MONITOR_ORIGIN=https://explorer.example node deploy/monitor/public-monitor.mjs
+```
+
 ## Recovery
 
 PostgreSQL is a rebuildable read projection. Back it up for fast recovery, but never treat it as ledger truth. If it is lost or corrupted:
