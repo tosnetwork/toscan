@@ -1,0 +1,174 @@
+#!/usr/bin/env python3
+"""Publish a small public summary of the explorer host's health.
+
+The external monitor cannot see the host: disk space, a stopped service or a
+failed backup only show once visitors notice. This writes
+`host-health.v1.json` into the public directory, which the edge serves at
+`/data/host-health.v1.json`, and the monitor alerts when the file is stale or
+reports a problem. It holds no paths beyond mount points, no addresses and no
+configuration: only free-space percentages, unit states and short problems.
+"""
+
+import argparse
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+GIB = 1024**3
+# Long-running services that must be active.
+SERVICES = (
+    "tos-testnet-fullnode",
+    "toscan-query",
+    "toscan-source",
+    "toscan-edge",
+    "toscan-tunnel",
+    "toscan-archive",
+)
+# The daily backup: its timer must be active, must have fired within this
+# window (a day plus slack for a late or long run), and the run must not have
+# failed. The timer is Persistent=, so its last trigger time survives reboots.
+BACKUP = "toscan-backup"
+BACKUP_MAX_AGE_SECONDS = 26 * 3600
+
+
+def disk_status(mount, statvfs=os.statvfs):
+    stats = statvfs(mount)
+    total = stats.f_blocks * stats.f_frsize
+    free = stats.f_bavail * stats.f_frsize
+    if total <= 0:
+        raise ValueError(f"no size reported for {mount}")
+    return {"mount": mount, "free_percent": int(free * 100 // total), "free_gib": int(free // GIB)}
+
+
+def last_trigger_seconds(timer, run=subprocess.run):
+    """When the timer last fired, in Unix seconds, or None if it never has.
+
+    Read over D-Bus, which reports microseconds; `systemctl show --value`
+    prints a local date with a zone abbreviation that cannot be parsed
+    reliably.
+    """
+    escaped = "".join(c if c.isalnum() else f"_{ord(c):02x}" for c in timer)
+    result = run(
+        ["busctl", "get-property", "org.freedesktop.systemd1", f"/org/freedesktop/systemd1/unit/{escaped}",
+         "org.freedesktop.systemd1.Timer", "LastTriggerUSec"],
+        capture_output=True,
+        text=True,
+        timeout=10,
+        check=False,
+    )
+    match = re.fullmatch(r"t (\d+)", result.stdout.strip()) if result.returncode == 0 else None
+    if not match or int(match.group(1)) == 0:
+        return None
+    return int(match.group(1)) // 1_000_000
+
+
+def unit_property(unit, prop, run=subprocess.run, kind="service"):
+    result = run(
+        ["systemctl", "show", f"{unit}.{kind}", "-p", prop, "--value"],
+        capture_output=True,
+        text=True,
+        timeout=10,
+        check=False,
+    )
+    if result.returncode != 0:
+        return "unknown"
+    return result.stdout.strip() or "unknown"
+
+
+def collect(mounts, min_free_percent, min_free_gib, statvfs=os.statvfs, run=subprocess.run, now=time.time):
+    problems = []
+    disks = []
+    for mount in mounts:
+        try:
+            disk = disk_status(mount, statvfs)
+        except (OSError, ValueError):
+            problems.append(f"disk {mount}: unreadable")
+            continue
+        disks.append(disk)
+        if disk["free_percent"] < min_free_percent or disk["free_gib"] < min_free_gib:
+            problems.append(
+                f"disk {mount}: {disk['free_percent']}% / {disk['free_gib']} GiB free "
+                f"(limit {min_free_percent}% and {min_free_gib} GiB)"
+            )
+    units = {}
+    for unit in SERVICES:
+        state = unit_property(unit, "ActiveState", run)
+        units[unit] = state
+        if state != "active":
+            problems.append(f"{unit}: {state}")
+    problems.extend(backup_problems(units, run, now))
+    return {
+        "schema": 1,
+        "generated_at": int(now()),
+        "ok": not problems,
+        "problems": problems,
+        "disks": disks,
+        "units": units,
+    }
+
+
+def backup_problems(units, run, now):
+    timer = unit_property(BACKUP, "ActiveState", run, kind="timer")
+    units[f"{BACKUP}.timer"] = timer
+    if timer != "active":
+        return [f"{BACKUP}.timer: {timer}, so no backup is scheduled"]
+    problems = []
+    triggered = last_trigger_seconds(f"{BACKUP}.timer", run)
+    if triggered is None:
+        problems.append(f"{BACKUP}: has never run")
+    else:
+        age = int(now()) - triggered
+        units[f"{BACKUP}.last_run_age_hours"] = max(age, 0) // 3600
+        if age > BACKUP_MAX_AGE_SECONDS:
+            problems.append(f"{BACKUP}: last run {age // 3600} h ago (limit {BACKUP_MAX_AGE_SECONDS // 3600} h)")
+    # A run in progress has had its result reset; a finished run keeps it.
+    state = unit_property(BACKUP, "ActiveState", run)
+    result = unit_property(BACKUP, "Result", run)
+    units[BACKUP] = "running" if state == "activating" else result
+    if state == "failed" or (state != "activating" and result != "success"):
+        problems.append(f"{BACKUP}: last run {result}")
+    return problems
+
+
+def write_atomic(path, document):
+    path = Path(path)
+    handle, temporary = tempfile.mkstemp(dir=path.parent, prefix=".host-health.")
+    try:
+        with os.fdopen(handle, "w") as stream:
+            json.dump(document, stream, separators=(",", ":"))
+            stream.write("\n")
+        os.chmod(temporary, 0o644)
+        os.replace(temporary, path)
+    except BaseException:
+        with_suppressed_unlink(temporary)
+        raise
+
+
+def with_suppressed_unlink(path):
+    try:
+        os.unlink(path)
+    except FileNotFoundError:
+        pass
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("output", type=Path)
+    parser.add_argument("--mount", action="append", default=None, help="mount point to check; repeatable")
+    parser.add_argument("--min-free-percent", type=int, default=10)
+    parser.add_argument("--min-free-gib", type=int, default=5)
+    args = parser.parse_args(argv)
+    if not 0 <= args.min_free_percent <= 100 or args.min_free_gib < 0:
+        parser.error("limits must be a percentage and a non-negative size")
+    document = collect(args.mount or ["/"], args.min_free_percent, args.min_free_gib)
+    write_atomic(args.output, document)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

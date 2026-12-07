@@ -17,6 +17,8 @@ export const DEFAULTS = {
   // Contract index (source): last observation time and masterchain lag.
   maxContractObservedAgeSeconds: 600,
   maxContractLag: 3_000,
+  // The host writes its health summary every two minutes.
+  maxHostHealthAgeSeconds: 600,
 };
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -110,6 +112,24 @@ export async function checkExplorer(origin, overrides = {}) {
         problems.push(`contract index lag ${contract.masterchain_lag} (limit ${options.maxContractLag})`);
     }
     return problems.length ? problems.join("; ") : undefined;
+  });
+
+  await check("host health", async () => {
+    const response = await get("/data/host-health.v1.json");
+    if (response.status !== 200) return describeStatus(response);
+    const health = await response.json();
+    const generatedAt = Number(health?.generated_at);
+    const now = Math.floor(options.now() / 1000);
+    figures.hostHealthAgeSeconds = Number.isFinite(generatedAt) ? now - generatedAt : undefined;
+    if (!Number.isFinite(generatedAt)) return "generated_at missing";
+    if (now - generatedAt > options.maxHostHealthAgeSeconds)
+      return `summary is ${now - generatedAt} s old (limit ${options.maxHostHealthAgeSeconds} s): the host timer is not running`;
+    if (health.ok === true) return undefined;
+    // Problems are short host-written strings; keep a bounded, plain list.
+    const problems = Array.isArray(health.problems)
+      ? health.problems.slice(0, 10).map((problem) => String(problem).replace(/[^\x20-\x7e]/g, "?").slice(0, 160))
+      : [];
+    return problems.length ? problems.join("; ") : "reported not ok";
   });
 
   await check("node RPC", async () => {
