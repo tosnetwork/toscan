@@ -429,6 +429,7 @@ suite("PostgreSQL projection", () => {
       { validator_id: "expired", location: loc("c", 1000) },
       { validator_id: "none", location: null },
       { validator_id: "broken", location: { adnl_id: "d", expires_at: 2000 } },
+      null,
     ]));
     expect([...(await db.publishedValidatorLocations(1000)).keys()]).toEqual(["live"]);
   });
