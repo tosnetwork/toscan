@@ -147,7 +147,7 @@ it("attributes a switching block to the pre-state stable validator id, not its P
 });
 
 describe("pre-state retention",()=>{
- const NOW=1_800_000_000,DAY=86_400;
+ const DAY=86_400;
  const pruned="getConfigParam failed: [Error : 602 : cannot load state for (-1,8000000000000000,1)]";
  async function attempt(failures:Record<string,string|undefined>,age:number){
   const {bytes,id,empty,creator}=await masterchainBlock();
