@@ -2,8 +2,20 @@ import { route } from '../node1/routes.mjs';
 // Cloudflare Web Analytics injects its beacon script from this one host; the
 // beacon reports to the site's own /cdn-cgi/rum, which 'self' already covers.
 const ANALYTICS_SCRIPT_HOST = 'https://static.cloudflareinsights.com';
+/**
+ * The Content-Security-Policy. An HTML page gets a fresh nonce: Cloudflare's
+ * JavaScript Detections injects an inline script into HTML and copies the
+ * nonce from this header onto it. No other inline script is allowed.
+ */
+export function contentSecurityPolicy(nonce) {
+  const scripts = nonce ? `'self' 'nonce-${nonce}' ${ANALYTICS_SCRIPT_HOST}` : `'self' ${ANALYTICS_SCRIPT_HOST}`;
+  return `default-src 'self'; connect-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src ${scripts}; frame-ancestors 'none'; base-uri 'self'; form-action 'self'`;
+}
+/** 128 random bits, base64: unguessable, and new for every page. */
+function freshNonce() {
+  return btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(16))));
+}
 const security = {
-  'Content-Security-Policy': `default-src 'self'; connect-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self' ${ANALYTICS_SCRIPT_HOST}; frame-ancestors 'none'; base-uri 'self'; form-action 'self'`,
   'X-Content-Type-Options': 'nosniff', 'X-Frame-Options': 'DENY',
   // HTTPS only for a year once seen, so a first plain-HTTP request cannot be
   // used to downgrade later visits. Subdomains are left to their own policy.
@@ -61,6 +73,14 @@ async function sendWithRetry(send, path, init) {
     }
   }
 }
+class TooLarge extends Error {}
+const CONDITIONAL_HEADERS = ['If-None-Match', 'If-Modified-Since', 'If-Match', 'If-Unmodified-Since', 'If-Range', 'Range'];
+/** The app shell request, without anything that could make the answer partial or a 304. */
+function shellRequest(url, request) {
+  const headers = new Headers(request.headers);
+  for (const name of CONDITIONAL_HEADERS) headers.delete(name);
+  return new Request(new URL('/', url), { method: request.method, headers });
+}
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
@@ -80,7 +100,7 @@ export default {
           if (origin.protocol !== 'https:' || origin.pathname !== '/' || origin.username || origin.password || origin.search || origin.hash) throw new Error('invalid origin');
           send = (path, init) => fetch(`${origin.origin}${path}`, { ...init, headers: { ...init.headers, 'CF-Access-Client-Id': env.ACCESS_CLIENT_ID, 'CF-Access-Client-Secret': env.ACCESS_CLIENT_SECRET } });
         }
-        if (Number(request.headers.get('content-length') ?? 0) > MAX_BODY_BYTES) return new Response('Too large', { status: 413 });
+        if (Number(request.headers.get('content-length') ?? 0) > MAX_BODY_BYTES) throw new TooLarge();
         // Do not forward client credentials, cookies, host or redirects. The
         // visitor address comes only from Cloudflare, never from the request.
         const headers = { 'Content-Type': 'application/json' };
@@ -89,7 +109,7 @@ export default {
         // The body is read once, bounded as it arrives, so a retry can send
         // it again.
         const body = request.method === 'POST' ? await readBounded(request.body) : undefined;
-        if (body === null) return new Response('Too large', { status: 413 });
+        if (body === null) throw new TooLarge();
         const upstream = await sendWithRetry(send, `${url.pathname}${url.search}`, { method: request.method, body, headers, redirect: 'manual' });
         if (upstream.status >= 300 && upstream.status < 400) throw new Error('origin redirect');
         response = new Response(upstream.body, { status: upstream.status, headers: { 'Content-Type': kind === 'health' ? 'text/plain' : 'application/json', 'Cache-Control': 'no-store' } });
@@ -103,10 +123,24 @@ export default {
       // route and gets the app shell as it stands: the asset server would
       // otherwise canonicalize the path with a redirect, decoding %2F into a
       // separator and breaking routes whose hashes contain '/'.
-      else response = await env.ASSETS.fetch(STATIC_FILE.test(url.pathname) ? request : new Request(new URL('/', url), request));
-    } catch { response = new Response('Explorer origin unavailable', { status: 502 }); }
+      // The shell is always fetched whole: a 304 would leave the browser on a
+      // page it already holds, whose injected script carries an older nonce.
+      else response = await env.ASSETS.fetch(STATIC_FILE.test(url.pathname) ? request : shellRequest(url, request));
+    } catch (error) {
+      response = error instanceof TooLarge ? new Response('Too large', { status: 413 }) : new Response('Explorer origin unavailable', { status: 502 });
+    }
     const result = new Response(response.body, response);
     for (const [key, value] of Object.entries(security)) result.headers.set(key, value);
+    if (/^text\/html\b/i.test(result.headers.get('Content-Type') ?? '')) {
+      result.headers.set('Content-Security-Policy', contentSecurityPolicy(freshNonce()));
+      // A page must never be reused under a later header with another nonce:
+      // its injected script would then be refused. The shell is small.
+      result.headers.set('Cache-Control', 'no-store');
+      result.headers.delete('ETag');
+      result.headers.delete('Last-Modified');
+    } else {
+      result.headers.set('Content-Security-Policy', contentSecurityPolicy(null));
+    }
     return result;
   },
 };

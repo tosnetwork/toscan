@@ -158,7 +158,13 @@ describe('native deployment boundaries', () => {
       });
       const big = await run(new Request('https://scan.example/tos-rpc/getMasterchainInfo', { method: 'POST', body: endless, duplex: 'half' } as RequestInit));
       expect(big.status).toBe(413);
+      expect(big.headers.get('content-security-policy')).toContain("default-src 'self'");
+      expect(big.headers.get('strict-transport-security')).toBe('max-age=31536000');
       expect(cancelled).toBe(true);
+      // A declared oversized length is refused before reading, with the same headers.
+      const declared = await run(new Request('https://scan.example/tos-rpc/getMasterchainInfo', { method: 'POST', body: 'x', headers: { 'Content-Length': '70000' } }));
+      expect(declared.status).toBe(413);
+      expect(declared.headers.get('x-frame-options')).toBe('DENY');
       expect(pulled).toBeLessThanOrEqual(65536 + 3 * 16384);
       expect(vpc.fetch).not.toHaveBeenCalled();
       // A body of exactly the limit is still sent.
@@ -397,6 +403,43 @@ describe('Worker security headers', () => {
       expect(response.headers.get('x-frame-options')).toBe('DENY');
       expect(response.headers.get('x-content-type-options')).toBe('nosniff');
     }
+  });
+
+  it('gives each HTML page its own script nonce and never lets the page be reused', async () => {
+    const shell = () => new Response('<!doctype html>', { headers: { 'Content-Type': 'text/html; charset=utf-8', ETag: '"abc"', 'Last-Modified': 'Mon, 07 Dec 2026 00:00:00 GMT', 'Cache-Control': 'public, max-age=0, must-revalidate' } });
+    const env = { ORIGIN_VPC: { fetch: vi.fn() }, ASSETS: { fetch: vi.fn(async () => shell()) } };
+    const nonces = new Set<string>();
+    for (const path of ['/', '/blocks', '/']) {
+      const response = await worker.fetch(new Request(`https://scan.example${path}`), env);
+      const csp = response.headers.get('content-security-policy') ?? '';
+      const nonce = /script-src 'self' 'nonce-([A-Za-z0-9+/]{22}==)' https:\/\/static\.cloudflareinsights\.com;/.exec(csp)?.[1];
+      expect(nonce, csp).toBeDefined();
+      nonces.add(nonce!);
+      expect(csp).not.toContain('unsafe-inline\' https');
+      expect(csp).not.toMatch(/script-src[^;]*unsafe-inline/);
+      expect(response.headers.get('cache-control')).toBe('no-store');
+      expect(response.headers.get('etag')).toBeNull();
+      expect(response.headers.get('last-modified')).toBeNull();
+    }
+    expect(nonces.size).toBe(3);
+    // A browser holding the old shell revalidates; the asset server would answer 304.
+    const revalidating = vi.fn(async (request: Request) => request.headers.get('if-none-match') === '"abc"' || request.headers.has('if-modified-since')
+      ? new Response(null, { status: 304, headers: { ETag: '"abc"', 'Cache-Control': 'public, max-age=0, must-revalidate' } })
+      : shell());
+    const conditional = await worker.fetch(new Request('https://scan.example/validators', { headers: { 'If-None-Match': '"abc"', 'If-Modified-Since': 'Mon, 07 Dec 2026 00:00:00 GMT', Range: 'bytes=0-3', Accept: 'text/html' } }), { ...env, ASSETS: { fetch: revalidating } });
+    expect(conditional.status).toBe(200);
+    expect(await conditional.text()).toBe('<!doctype html>');
+    expect(conditional.headers.get('content-security-policy')).toMatch(/'nonce-[A-Za-z0-9+/]{22}=='/);
+    expect(conditional.headers.get('cache-control')).toBe('no-store');
+    expect(conditional.headers.get('etag')).toBeNull();
+    const forwarded = revalidating.mock.lastCall![0];
+    expect(['if-none-match', 'if-modified-since', 'range'].filter(h => forwarded.headers.has(h))).toEqual([]);
+    expect(forwarded.headers.get('accept')).toBe('text/html');
+    // A built script keeps the policy without a nonce and its own caching.
+    env.ASSETS.fetch = vi.fn(async () => new Response('x', { headers: { 'Content-Type': 'text/javascript', 'Cache-Control': 'public, max-age=31536000, immutable' } }));
+    const asset = await worker.fetch(new Request('https://scan.example/assets/index-abc.js'), env);
+    expect(asset.headers.get('content-security-policy')).not.toContain('nonce-');
+    expect(asset.headers.get('cache-control')).toBe('public, max-age=31536000, immutable');
   });
 });
 
