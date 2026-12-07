@@ -271,6 +271,46 @@ it("bounds DHT work per refresh and rotates through only current validator ADNL 
  await sync(11);await projector.runOptionalOnce();expect(observed.slice(4)).toEqual(current.validators.slice(4,8).map(v=>v.adnl_address));
 });
 
+it("starts from the last published locations after a restart, keeping only current, matching ones",async()=>{
+ vi.useFakeTimers();vi.setSystemTime(new Date(1700000000000));
+ try {
+  const now=1700000000;
+  const current=validatorSet("key",100);
+  current.total=6;current.main=6;current.total_weight="600";
+  current.validators=Array.from({length:6},(_,i)=>({...current.validators[0]!,validator_id:(i+1).toString(16).padStart(64,"0"),adnl_address:(i+20).toString(16).padStart(64,"0")}));
+  const id=(i:number)=>(i+1).toString(16).padStart(64,"0"), adnl=(i:number)=>(i+20).toString(16).padStart(64,"0");
+  const geo=(i:number,adnl_id:string,expires_at=now+600)=>({adnl_id,public_address:`10.0.0.${i}`,public_port:null,country:"FI",city:null,asn:null,provider:null,data_center:null,observed_at:now-60,expires_at,database:"db",license:"l"});
+  // 4 and 5 are outside the rotation's first four. 5's cached address belongs to another ADNL id.
+  const published=new Map([[id(4),geo(4,adnl(4))],[id(5),geo(5,"f".repeat(64))],["9".repeat(64),geo(9,"9".repeat(64))]]);
+  const rpc={masterchainInfo:async()=>({last:nativeFixture.signature.id}),blockId:async()=>nativeFixture.signature.id,call:async(method:string,params:{param?:number})=>method==="getConfigParam"?{validator_set:params.param===34?current:null}:{signatures:[]}} as unknown as TosRpc;
+  const saved:Record<string,unknown>[]=[];let loads=0;
+  const db={productionCounts:async()=>[],recordValidatorSet:async()=>{},recordValidatorStatistics:async(v:Record<string,unknown>)=>saved.push(v),
+   publishedValidatorLocations:async()=>{loads++;return published;}} as unknown as ProjectionDb;
+  const projector=new Projector(db,rpc,new Metrics(),{sourceUrl:"http://source",batchSize:1,pollMs:1,contractSyncMs:1,networkObserver:async()=>null});
+  const sync=(projector as unknown as {syncValidators(seqno:number):Promise<void>}).syncValidators.bind(projector);
+  await sync(10);await projector.runOptionalOnce();
+  const rows=saved[0]!.validators as {validator_id:string;location:{public_address:string}|null}[];
+  expect(rows.find(r=>r.validator_id===id(4))?.location?.public_address).toBe("10.0.0.4");
+  expect(rows.find(r=>r.validator_id===id(5))?.location).toBeNull();
+  expect(rows.some(r=>r.validator_id==="9".repeat(64))).toBe(false);
+  await sync(11);await projector.runOptionalOnce();
+  expect(loads).toBe(1);
+ }finally{vi.useRealTimers();}
+});
+
+it("projects validator statistics when the published locations cannot be read",async()=>{
+ const current=validatorSet("key",100);
+ const rpc={masterchainInfo:async()=>({last:nativeFixture.signature.id}),blockId:async()=>nativeFixture.signature.id,call:async(method:string,params:{param?:number})=>method==="getConfigParam"?{validator_set:params.param===34?current:null}:{signatures:[]}} as unknown as TosRpc;
+ const saved:unknown[]=[];
+ const db={productionCounts:async()=>[],recordValidatorSet:async()=>{},recordValidatorStatistics:async(v:unknown)=>saved.push(v),publishedValidatorLocations:async()=>{throw new Error("db down");}} as unknown as ProjectionDb;
+ const warn=vi.spyOn(console,"warn").mockImplementation(()=>{});
+ const projector=new Projector(db,rpc,new Metrics(),{sourceUrl:"http://source",batchSize:1,pollMs:1,contractSyncMs:1,networkObserver:async()=>null});
+ await (projector as unknown as {syncValidators(seqno:number):Promise<void>}).syncValidators(10);await projector.runOptionalOnce();
+ expect(saved).toHaveLength(1);
+ expect(warn).toHaveBeenCalledWith("published validator locations not loaded","db down");
+ warn.mockRestore();
+});
+
 it("keeps valid DHT locations when serialized lookups start after the chain snapshot",async()=>{
  vi.useFakeTimers();vi.setSystemTime(new Date(1700000000000));
  try {

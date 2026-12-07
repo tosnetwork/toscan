@@ -77,6 +77,7 @@ export class Projector {
   private genesisSetHash?: string;
   private networkCursor = 0;
   private networkLocations = new Map<string,import("./validatorGeo.js").GeoRecord>();
+  private networkLocationsSeeded = false;
 
   constructor(
     private readonly db: ProjectionDb,
@@ -351,6 +352,14 @@ export class Projector {
       const selected=new Set(Array.from({length:Math.min(4,currentMembers.length)},(_,i)=>memberId(currentMembers[(this.networkCursor+i)%currentMembers.length]!)));
       this.networkCursor=currentMembers.length ? (this.networkCursor+selected.size)%currentMembers.length : 0;
       const currentIds=new Set(currentMembers.map(memberId));
+      // After a restart, start from the last published locations rather than an
+      // empty cache that refills only a few validators per cycle. Entries are
+      // still dropped below if expired, out of the set or for another ADNL id.
+      if(!this.networkLocationsSeeded){
+        this.networkLocationsSeeded=true;
+        try{for(const [id,location] of await this.db.publishedValidatorLocations())if(!this.networkLocations.has(id))this.networkLocations.set(id,location);}
+        catch(error){console.warn("published validator locations not loaded",error instanceof Error?error.message:error);}
+      }
       for(const [id,location] of this.networkLocations)if(!currentIds.has(id)||location.expires_at<=Math.floor(Date.now()/1000))this.networkLocations.delete(id);
       const located = await Promise.all(data.validators.map(async (row) => {
         const member = snapshot.validator_set!.validators.find((m) => memberId(m) === row.validator_id);
