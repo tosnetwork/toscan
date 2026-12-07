@@ -110,6 +110,23 @@ do not alert.
   - The account that last changed the schedule also gets failed-run
     notifications, if Actions notifications are enabled for it.
   - A failed run that nobody receives is not an alert. Check with a drill.
+- **Getting past the CDN.** Cloudflare meets requests from GitHub's runners
+  (Microsoft's address range) with a bot challenge, HTTP 403 with
+  `cf-mitigated: challenge`. The monitor reports that as a CDN challenge, not
+  as an outage. To let it through:
+  1. Generate a long random token and store it as the repository secret
+    `TOSCAN_MONITOR_EDGE_TOKEN`.
+  2. In the explorer's Cloudflare zone, add a WAF custom rule, first in
+    order, matching
+    `(http.host eq "<EXPLORER_HOST>" and any(http.request.headers["x-toscan-monitor"][*] eq "<TOKEN>"))`.
+    Its action is **Skip**, for the components that issued the challenge.
+    Bot Fight Mode on the Free plan cannot be skipped by a rule.
+  3. Leave every other protection, JavaScript detections included, on.
+
+  The workflow sends the token in `X-Toscan-Monitor` only to the configured
+  origin, never to an `origin` typed in for a drill. The Worker does not
+  forward the header to the origin. To rotate the token, change the secret
+  and the rule together.
 - **Origin.** Set the repository variable `TOSCAN_MONITOR_ORIGIN` to check
   another origin; it defaults to the public testnet explorer.
 - **Drill.** Dispatch the workflow by hand with an `origin` input that fails

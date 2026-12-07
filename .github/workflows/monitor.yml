@@ -44,6 +44,10 @@ jobs:
         with: { node-version: 22 }
       - name: Check the public explorer
         id: check
+        env:
+          # Sent only to the configured origin: a hand-entered drill origin
+          # must never receive it.
+          TOSCAN_MONITOR_EDGE_TOKEN: ${{ !inputs.origin && secrets.TOSCAN_MONITOR_EDGE_TOKEN || '' }}
         run: |
           set -o pipefail
           node deploy/monitor/public-monitor.mjs 2>&1 | tee monitor.log
