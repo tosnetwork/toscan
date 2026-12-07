@@ -556,7 +556,10 @@ suite("PostgreSQL projection", () => {
     expect(suggestion.json().result).toEqual(expect.arrayContaining([
       expect.objectContaining({ kind: "verification", route: `/contracts/verified/${address}` }),
     ]));
-    expect((await app.inject(`/explorer/verifications/${encodeURIComponent(`0:${"ee".repeat(32)}`)}`)).statusCode).toBe(404);
+    const absent = await app.inject(`/explorer/verifications/${encodeURIComponent(`0:${"ee".repeat(32)}`)}`);
+    expect(absent.statusCode).toBe(200);
+    expect(absent.json()).toEqual({ ok: true, result: null });
+    expect((await app.inject("/explorer/verifications/not-an-address")).statusCode).toBe(400);
     await app.close();
   });
 
