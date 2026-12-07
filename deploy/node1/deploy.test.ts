@@ -234,6 +234,7 @@ describe('native deployment boundaries', () => {
     expect(edge).toContain('http://127.0.0.1:18082');
     expect(edge).toContain('http://127.0.0.1:8081');
     expect(await readFile(join(out,'postgresql.conf'),'utf8')).toContain('port = 18080');
+    expect(await readFile(join(out,'postgresql.conf'),'utf8')).toMatch(/^jit = off$/m);
     expect(query).toContain('ProtectSystem=strict');
     expect(query).toContain('User=toscan');
     expect(query).not.toContain('tos-testnet-validator');
