@@ -115,6 +115,35 @@ describe('native deployment boundaries', () => {
     expect(backup).toContain('ProtectSystem=strict');
     expect(backup).toContain('MemoryMax=1G');
     expect(await readFile(join(out, 'toscan-backup.timer'), 'utf8')).toContain('OnCalendar=*-*-* 03:30:00 UTC');
+    const archive = await readFile(join(out, 'toscan-archive.service'), 'utf8');
+    expect(archive).toContain('User=tos\nGroup=toscan-source\n');
+    expect(archive).toContain('ExecStart=/usr/bin/python3 -I /opt/toscan/tools/import-indexer-archive.py /var/lib/toscan-archive/blocks.sqlite --watch /var/lib/tos/fullnode/archive/packages');
+    expect(archive).toContain('ExecStartPre=/bin/rm -f /var/lib/toscan-archive/blocks.sqlite /var/lib/toscan-archive/blocks.sqlite-journal');
+    expect(archive).toContain('UMask=0027');
+    expect(archive).toContain('RuntimeMaxSec=3d');
+    expect(archive).toContain('PrivateNetwork=true');
+    expect(archive).toContain('ProtectSystem=strict');
+    // The node account owns every node key, so the unit sees an allow-list:
+    // where node state can live is replaced by empty mounts, including the
+    // node directory's parent with any sibling validator database.
+    expect(archive).toContain('TemporaryFileSystem=/media:ro /mnt:ro /opt:ro /srv:ro /var/lib:ro /var/lib/tos:ro\n');
+    expect(archive).toContain('BindReadOnlyPaths=/var/lib/tos/fullnode/archive/packages /opt/toscan/tools/import-indexer-archive.py\n');
+    expect(archive).toContain('BindPaths=/var/lib/toscan-archive\n');
+    expect(archive).toContain('InaccessiblePaths=-/etc/tos -/etc/toscan -/var/backups\n');
+    expect(archive).not.toContain('ReadWritePaths');
+    expect(archive).not.toMatch(/Bind(ReadOnly)?Paths=.*(keys|keyring|config\.json|validator)/);
+    expect(() => execFileSync('python3', ['deploy/node1/render.py', out, '--node-user', 'tos;rm'], { stdio: 'pipe' })).toThrow();
+    expect(() => execFileSync('python3', ['deploy/node1/render.py', out, '--node-dir', 'relative'], { stdio: 'pipe' })).toThrow();
+    for (const shared of ['/tosdb', '/var/tosdb', '/etc/tosdb', '/var/lib/tos/../fullnode']) {
+      expect(() => execFileSync('python3', ['deploy/node1/render.py', out, '--node-dir', shared], { stdio: 'pipe' })).toThrow();
+    }
+    const other = await mkdtemp(join(tmpdir(), 'toscan-units-'));
+    execFileSync('python3', ['deploy/node1/render.py', other, '--node-dir', '/srv/tos/node', '--node-user', 'tosnode']);
+    const moved = await readFile(join(other, 'toscan-archive.service'), 'utf8');
+    expect(moved).toContain('User=tosnode\n');
+    expect(moved).toContain('--watch /srv/tos/node/archive/packages');
+    expect(moved).toContain('TemporaryFileSystem=/media:ro /mnt:ro /opt:ro /srv:ro /srv/tos:ro /var/lib:ro\n');
+    expect(moved).toContain('BindReadOnlyPaths=/srv/tos/node/archive/packages ');
     expect(await readFile(join(out, 'toscan-tunnel.service'), 'utf8')).toContain('--metrics 127.0.0.1:18085');
     const edge = await readFile('deploy/node1/edge.mjs', 'utf8');
     expect(edge).toContain("server.listen(18083, '127.0.0.1')");
