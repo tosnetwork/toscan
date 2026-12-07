@@ -17,10 +17,12 @@ it("renders real chain figures with sources, unknown coverage and no fabricated 
  expect(wrapper.text()).toContain("History truncated: showing 254 newest non-serving identities; 46 older identities omitted");
  expect(wrapper.findAll(".data-table-wrap").every(w=>w.attributes("tabindex")==="0" && Boolean(w.attributes("aria-label")))).toBe(true);
  expect(wrapper.text()).toContain("Unknown: 100.00%");
- expect(wrapper.text()).toContain("Weight reference");
- expect(wrapper.text()).toContain("Unavailable · 0 attributed");
+ // While the term is being attributed, show progress, never a bare "Unavailable" production figure.
+ expect(wrapper.text()).toContain("Attributing term blocks: 0 of 4 (0%)");
+ expect(wrapper.text()).toContain("After attribution");
+ expect(wrapper.text()).not.toMatch(/not provided|Physical data centre|actual skipped slots|Client release: not broadcast|Unavailable · \d+ attributed/);
  expect(wrapper.text()).toContain("Realized reward means the Elector credited");
- expect(wrapper.text()).toContain("0 known / 2 unknown");
+ expect(wrapper.text()).toContain("Awaiting sample");
  // No election open is a known state; only a failed Elector read is unavailable.
  expect(wrapper.text()).toContain("Open election none open now");
  wrapper.unmount();
