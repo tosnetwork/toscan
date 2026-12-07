@@ -38,8 +38,12 @@ export async function locate(adnlId: string, observer: NetworkObserver | undefin
     provider: label(asn?.autonomous_system_organization), data_center: null, observed_at: observation.observed_at, expires_at: observation.expires_at,
     database: db ? "DB-IP Lite City + ASN" : "not installed", license: db ? "CC BY 4.0" : "not applicable" };
 }
+// The publisher may append the format it is compatible with, as in
+// "DBIP-ASN-Lite (compat=GeoLite2-ASN)". That names the record layout, not
+// the product, so it is accepted; any other product name is refused.
+const LITE_TYPE = (kind: string) => new RegExp(`^DBIP[-_]${kind}[-_]LITE(?: \\(compat=[A-Za-z0-9-]{1,64}\\))?$`, "i");
 export function requireLiteMetadata(cityType: string, asnType: string): void {
-  if (!/^DBIP[-_]CITY[-_]LITE$/i.test(cityType) || !/^DBIP[-_]ASN[-_]LITE$/i.test(asnType)) throw new Error("Only DB-IP Lite City/ASN databases have the declared licence");
+  if (!LITE_TYPE("CITY").test(cityType) || !LITE_TYPE("ASN").test(asnType)) throw new Error("Only DB-IP Lite City/ASN databases have the declared licence");
 }
 export async function openGeo(cityPath?: string, asnPath?: string): Promise<GeoLookup | undefined> {
   if (!cityPath && !asnPath) return undefined;

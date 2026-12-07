@@ -26,6 +26,11 @@ it("requires both offline databases and has no online lookup fallback",async()=>
 it("does not label an unrelated database with the Lite licence",()=>{
  expect(()=>requireLiteMetadata("DBIP-City-Lite","DBIP-ASN-Lite")).not.toThrow();
  expect(()=>requireLiteMetadata("Other-City","Other-ASN")).toThrow(/licence/);
+ // The December 2026 Lite ASN file names its compatible record layout.
+ expect(()=>requireLiteMetadata("DBIP-City-Lite","DBIP-ASN-Lite (compat=GeoLite2-ASN)")).not.toThrow();
+ expect(()=>requireLiteMetadata("DBIP-City-Lite (compat=GeoLite2-City)","DBIP-ASN-Lite")).not.toThrow();
+ for(const asn of ["DBIP-ASN (compat=GeoLite2-ASN)","DBIP-ASN-Lite (compat=GeoLite2-ASN) extra","DBIP-ASN-Lite(compat=GeoLite2-ASN)","DBIP-ASN-Lite (paid=yes)","GeoLite2-ASN","DBIP-ASN-Lite (compat=)"])
+  expect(()=>requireLiteMetadata("DBIP-City-Lite",asn)).toThrow(/licence/);
 });
 
 it("samples the clock after lookup and preserves expiry and bounded future-skew refusals",async()=>{
