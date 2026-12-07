@@ -16,12 +16,18 @@ await db.migrate();
 const metrics = new Metrics();
 const checkpoint = await db.checkpoint();
 metrics.indexed = checkpoint.seqno;
-const rpc = new TosRpc({
-  blockReader: process.env.QUERY_GLOBAL_CONFIG ? nativeBlockReader(process.env.QUERY_LITE_CLIENT ?? "lite-client", process.env.QUERY_GLOBAL_CONFIG) : undefined,
+const rpcOptions = {
   baseUrl: process.env.TOS_RPC_UPSTREAM ?? "http://127.0.0.1:8011",
   apiKey: process.env.TOS_RPC_API_KEY,
   timeoutMs: Number(process.env.TOS_RPC_TIMEOUT_MS ?? 15_000),
-  requestsPerSecond: Number(process.env.QUERY_RPC_REQUESTS_PER_SECOND ?? 40),
+};
+const rpc = new TosRpc({ ...rpcOptions, requestsPerSecond: Number(process.env.QUERY_RPC_REQUESTS_PER_SECOND ?? 40) });
+// Block attribution has its own request budget, so its backlog neither waits
+// behind the projection's polling nor slows it down.
+const attributionRpc = new TosRpc({
+  ...rpcOptions,
+  blockReader: process.env.QUERY_GLOBAL_CONFIG ? nativeBlockReader(process.env.QUERY_LITE_CLIENT ?? "lite-client", process.env.QUERY_GLOBAL_CONFIG) : undefined,
+  requestsPerSecond: Number(process.env.QUERY_ATTRIBUTION_RPC_REQUESTS_PER_SECOND ?? 15),
 });
 let networkObserver;
 try { networkObserver=process.env.QUERY_GLOBAL_CONFIG ? dhtObserver(process.env.QUERY_DHT_RESOLVE ?? "dht-resolve",process.env.QUERY_GLOBAL_CONFIG,Number(process.env.QUERY_DHT_PORT ?? 2380)) : undefined; }
@@ -43,7 +49,7 @@ const abort = new AbortController();
 const workers = [
   projector.run(abort.signal),
   projector.runOptional(abort.signal),
-  new AttributionBackfill(db, rpc).run(abort.signal),
+  new AttributionBackfill(db, attributionRpc).run(abort.signal),
 ];
 // The service manager allows 60 s to stop and is the hard limit; waiting
 // at most half of it for the loops leaves time to close the pool.
