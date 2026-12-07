@@ -29,6 +29,12 @@ SERVICES = (
     "toscan-tunnel",
     "toscan-archive",
 )
+# Services restarted automatically (a crash or a watchdog) within this window
+# are reported. The archive cache restarts by design every few days and falls
+# back to RPC when absent, so it is not counted.
+RESTART_WINDOW_SECONDS = 30 * 60
+RESTART_EXEMPT = ("toscan-archive",)
+
 # The daily backup: its timer must be active, must have fired within this
 # window (a day plus slack for a late or long run), and the run must not have
 # failed. The timer is Persistent=, so its last trigger time survives reboots.
@@ -80,7 +86,42 @@ def unit_property(unit, prop, run=subprocess.run, kind="service"):
     return result.stdout.strip() or "unknown"
 
 
-def collect(mounts, min_free_percent, min_free_gib, statvfs=os.statvfs, run=subprocess.run, now=time.time):
+def restart_problems(run, now, state_path):
+    """Report services whose automatic-restart count rose recently.
+
+    systemd's NRestarts counts only automatic restarts, so a deliberate
+    restart does not raise it. It only grows while the unit stays loaded, so
+    the last counts seen are kept in a private state file, and a rise is
+    reported for RESTART_WINDOW_SECONDS after it was first seen.
+    """
+    try:
+        previous = json.loads(Path(state_path).read_text()) if state_path else {}
+        if not isinstance(previous, dict):
+            previous = {}
+    except (OSError, ValueError):
+        previous = {}
+    current = {}
+    problems = []
+    for unit in SERVICES:
+        if unit in RESTART_EXEMPT:
+            continue
+        raw = unit_property(unit, "NRestarts", run)
+        if not raw.isdigit():
+            continue
+        count = int(raw)
+        seen = previous.get(unit) if isinstance(previous.get(unit), dict) else {}
+        rose_at = seen.get("rose_at")
+        if isinstance(seen.get("count"), int) and count > seen["count"]:
+            rose_at = int(now())
+        current[unit] = {"count": count, "rose_at": rose_at}
+        if isinstance(rose_at, int) and int(now()) - rose_at < RESTART_WINDOW_SECONDS:
+            problems.append(f"{unit}: restarted automatically within the last {RESTART_WINDOW_SECONDS // 60} min")
+    if state_path:
+        write_atomic(state_path, current, mode=0o600)
+    return problems
+
+
+def collect(mounts, min_free_percent, min_free_gib, statvfs=os.statvfs, run=subprocess.run, now=time.time, state_path=None):
     problems = []
     disks = []
     for mount in mounts:
@@ -101,6 +142,7 @@ def collect(mounts, min_free_percent, min_free_gib, statvfs=os.statvfs, run=subp
         units[unit] = state
         if state != "active":
             problems.append(f"{unit}: {state}")
+    problems.extend(restart_problems(run, now, state_path))
     problems.extend(backup_problems(units, run, now))
     return {
         "schema": 1,
@@ -135,14 +177,14 @@ def backup_problems(units, run, now):
     return problems
 
 
-def write_atomic(path, document):
+def write_atomic(path, document, mode=0o644):
     path = Path(path)
     handle, temporary = tempfile.mkstemp(dir=path.parent, prefix=".host-health.")
     try:
         with os.fdopen(handle, "w") as stream:
             json.dump(document, stream, separators=(",", ":"))
             stream.write("\n")
-        os.chmod(temporary, 0o644)
+        os.chmod(temporary, mode)
         os.replace(temporary, path)
     except BaseException:
         with_suppressed_unlink(temporary)
@@ -162,10 +204,11 @@ def main(argv=None):
     parser.add_argument("--mount", action="append", default=None, help="mount point to check; repeatable")
     parser.add_argument("--min-free-percent", type=int, default=10)
     parser.add_argument("--min-free-gib", type=int, default=5)
+    parser.add_argument("--state", type=Path, help="private file remembering restart counts")
     args = parser.parse_args(argv)
     if not 0 <= args.min_free_percent <= 100 or args.min_free_gib < 0:
         parser.error("limits must be a percentage and a non-negative size")
-    document = collect(args.mount or ["/"], args.min_free_percent, args.min_free_gib)
+    document = collect(args.mount or ["/"], args.min_free_percent, args.min_free_gib, state_path=args.state)
     write_atomic(args.output, document)
     return 0
 

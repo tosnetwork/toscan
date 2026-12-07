@@ -469,7 +469,10 @@ group `toscan-source`, 0640) every 30 seconds, and the source opens it read-only
 
 - free space on `/`, as a percentage and in GiB. It is a problem below 10% or
   5 GiB;
-- the state of the node and the explorer services;
+- the state of the node and the explorer services, and any of them that
+  systemd restarted automatically (a crash, not a deliberate restart) in the
+  last 30 minutes. The archive cache is not counted, since it restarts by
+  design. The last counts seen are kept in `/var/lib/toscan-health` (0700);
 - the daily backup. Its timer must be active and must have fired within the
   last 26 hours, and its last run must not have failed; a run in progress is
   fine. The timer is persistent, so its last firing survives a reboot. A run

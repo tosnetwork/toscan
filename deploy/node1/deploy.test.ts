@@ -185,7 +185,8 @@ describe('native deployment boundaries', () => {
     expect(await readFile(join(out, 'toscan-backup.timer'), 'utf8')).toContain('OnCalendar=*-*-* 03:30:00 UTC');
     const health = await readFile(join(out, 'toscan-health.service'), 'utf8');
     expect(health).toContain('User=toscan-publish\nGroup=toscan-publish\n');
-    expect(health).toContain('ExecStart=/usr/bin/python3 -I /opt/toscan/releases/60cd8be8c6f40201e70c3a457e3ebb035810dfbf/deploy/node1/host_health.py /var/lib/toscan-public/host-health.v1.json --mount /');
+    expect(health).toContain('ExecStart=/usr/bin/python3 -I /opt/toscan/releases/60cd8be8c6f40201e70c3a457e3ebb035810dfbf/deploy/node1/host_health.py /var/lib/toscan-public/host-health.v1.json --mount / --state /var/lib/toscan-health/restarts.json');
+    expect(health).toContain('StateDirectory=toscan-health\nStateDirectoryMode=0700\n');
     for (const line of ['ProtectSystem=strict', 'ReadWritePaths=/var/lib/toscan-public', 'PrivateNetwork=true', 'RestrictAddressFamilies=AF_UNIX', 'NoNewPrivileges=true', 'CapabilityBoundingSet=\n'])
       expect(health).toContain(line);
     expect(await readFile(join(out, 'toscan-health.timer'), 'utf8')).toContain('OnUnitActiveSec=2min');

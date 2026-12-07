@@ -91,8 +91,8 @@ the public explorer from outside every 10 minutes with
 - `/tos-rpc/getMasterchainInfo` returns a masterchain seqno;
 - `/data/host-health.v1.json`, which the host writes every two minutes, is at
   most 600 s old and reports no problem: free disk space, the node and
-  explorer services active, and a backup run within the last 26 hours that
-  did not fail. See
+  explorer services active and not restarted automatically in the last 30
+  minutes, and a backup run within the last 26 hours that did not fail. See
   `deploy/TESTNET-NODE1.md`.
 
 Each check is tried three times, 10 s apart, so the tunnel's few-second drops
@@ -151,9 +151,7 @@ do not alert.
   incident is keyed to its own origin: it never opens, suppresses or closes
   the public site's incident.
 - **Limits.** GitHub can start scheduled runs late or skip them, so this is a
-  backstop rather than an uptime measurement. The host summary reports
-  service state, not restart counts, so a service that keeps restarting
-  between two summaries can still look healthy.
+  backstop rather than an uptime measurement.
 
 Run the same check locally:
 

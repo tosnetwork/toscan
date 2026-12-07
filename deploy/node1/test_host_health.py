@@ -36,7 +36,7 @@ def systemctl(states):
         unit = args[2]
         unit = unit.removesuffix(".service")
         prop = args[4]
-        defaults = {"ActiveState": "active", "Result": "success"}
+        defaults = {"ActiveState": "active", "Result": "success", "NRestarts": "0"}
         if unit == "toscan-backup" and prop == "ActiveState":
             defaults["ActiveState"] = "inactive"
         value = states.get((unit, prop), defaults[prop])
@@ -107,6 +107,38 @@ class Collect(unittest.TestCase):
         self.assertEqual(running["units"]["toscan-backup"], "running")
         failed = self.collect(states={("toscan-backup", "ActiveState"): "failed", ("toscan-backup", "Result"): "timeout"})
         self.assertIn("toscan-backup: last run timeout", failed["problems"])
+
+    def test_automatic_restarts_are_reported_for_half_an_hour(self):
+        with tempfile.TemporaryDirectory() as directory:
+            state = Path(directory) / "restarts.json"
+
+            def at(seconds, counts):
+                states = {(unit, "NRestarts"): str(n) for unit, n in counts.items()}
+                return host_health.collect(["/"], 10, 5, statvfs=disk(60), run=systemctl(states), now=lambda: NOW + seconds, state_path=state)
+
+            # First sight only records the counts, even if they are not zero.
+            self.assertTrue(at(0, {"toscan-query": 2})["ok"])
+            self.assertEqual(stat.S_IMODE(os.stat(state).st_mode), 0o600)
+            self.assertTrue(at(120, {"toscan-query": 2})["ok"])
+            # The count rises: reported now and for the next 30 minutes.
+            rose = at(240, {"toscan-query": 3})
+            self.assertEqual(rose["problems"], ["toscan-query: restarted automatically within the last 30 min"])
+            self.assertFalse(at(240 + 29 * 60, {"toscan-query": 3})["ok"])
+            self.assertTrue(at(240 + 30 * 60, {"toscan-query": 3})["ok"])
+            # The archive cache restarts by design and is not counted.
+            at(4000, {"toscan-archive": 0})
+            self.assertTrue(at(4100, {"toscan-archive": 5})["ok"])
+            # A deliberate restart resets nothing upward: the count may fall.
+            self.assertTrue(at(4200, {"toscan-query": 0})["ok"])
+            self.assertTrue(at(4300, {"toscan-query": 0})["ok"])
+
+    def test_unreadable_restart_state_starts_over(self):
+        with tempfile.TemporaryDirectory() as directory:
+            state = Path(directory) / "restarts.json"
+            state.write_text("not json")
+            report = host_health.collect(["/"], 10, 5, statvfs=disk(60), run=systemctl({}), now=lambda: NOW, state_path=state)
+            self.assertTrue(report["ok"])
+            self.assertEqual(json.loads(state.read_text())["toscan-query"], {"count": 0, "rose_at": None})
 
     def test_summary_carries_no_paths_or_addresses(self):
         text = json.dumps(self.collect(states={("toscan-edge", "ActiveState"): "inactive"}))
