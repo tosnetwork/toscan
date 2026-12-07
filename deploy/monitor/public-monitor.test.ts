@@ -95,4 +95,59 @@ describe("public explorer monitor", () => {
     const wrong = site({ ...healthy(), "/": [new Response("<title>Parked domain</title>")] });
     expect((await run(wrong.fetch)).failures).toEqual(["home page: does not contain the TOSCAN shell"]);
   });
+
+  it("sends the edge token on every request only when one is configured", async () => {
+    for (const edgeToken of ["t0ken-abcdefghijklmnop", undefined]) {
+      const fake = site(healthy());
+      const result = await run(fake.fetch, { edgeToken });
+      expect(result.failures).toEqual([]);
+      expect(fake.fetch).toHaveBeenCalledTimes(3);
+      for (const [, init] of fake.fetch.mock.calls as unknown as Array<[string, RequestInit]>) {
+        const headers = init.headers as Record<string, string>;
+        expect(headers["X-Toscan-Monitor"]).toBe(edgeToken);
+      }
+      // The RPC read keeps its own content type.
+      const rpcInit = (fake.fetch.mock.calls as unknown as Array<[string, RequestInit]>)[2]![1];
+      expect((rpcInit.headers as Record<string, string>)["Content-Type"]).toBe("application/json");
+    }
+  });
+
+  it("names a CDN challenge instead of reporting a plain outage", async () => {
+    const challenged = () => [new Response("Just a moment...", { status: 403, headers: { "cf-mitigated": "challenge" } })];
+    const fake = site({ "/": challenged(), "/tos-service-api/explorer/status": challenged(), "/tos-rpc/getMasterchainInfo": challenged() });
+    const result = await run(fake.fetch);
+    expect(result.failures).toHaveLength(3);
+    for (const failure of result.failures) expect(failure).toContain("CDN challenge");
+  });
+
+  it("never shows the edge token, even when it is malformed or echoed back", async () => {
+    const canary = "canary-0123456789abcdef";
+    // Malformed: refused before any request, without the value.
+    const fake = site(healthy());
+    const lines: string[] = [];
+    const bad = await run(fake.fetch, { edgeToken: `${canary}\nwrapped`, log: (line: string) => lines.push(line) });
+    expect(fake.fetch).not.toHaveBeenCalled();
+    expect(bad.failures).toHaveLength(1);
+    expect(JSON.stringify(bad) + lines.join("\n")).not.toContain(canary);
+    // Well formed, but an error message repeats it: redacted from log and failures.
+    const echo = vi.fn(async () => { throw new Error(`refused header ${canary}`); });
+    const seen: string[] = [];
+    const result = await run(echo, { edgeToken: canary, log: (line: string) => seen.push(line) });
+    expect(result.failures.length).toBe(3);
+    expect(JSON.stringify(result) + seen.join("\n")).not.toContain(canary);
+    expect(seen.join("\n")).toContain("[edge token]");
+  });
+
+  it("keeps remote strings out of the figures, so an echoed token cannot be printed", async () => {
+    const canary = "canary-0123456789abcdef";
+    const fake = site({
+      ...healthy(),
+      "/tos-service-api/explorer/status": [Response.json(status({ masterchain_lag: canary }, { masterchain_lag: canary }))],
+    });
+    const result = await run(fake.fetch, { edgeToken: canary });
+    expect(result.failures.length).toBeGreaterThan(0);
+    expect(result.figures.projectionLag).toBeNull();
+    expect(result.figures.contractLag).toBeNull();
+    expect(JSON.stringify(result)).not.toContain(canary);
+  });
 });

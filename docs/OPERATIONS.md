@@ -110,6 +110,34 @@ do not alert.
   - The account that last changed the schedule also gets failed-run
     notifications, if Actions notifications are enabled for it.
   - A failed run that nobody receives is not an alert. Check with a drill.
+- **Getting past the CDN.** Cloudflare meets requests from GitHub's runners
+  (Microsoft's address range) with a bot challenge, HTTP 403 with
+  `cf-mitigated: challenge`. The monitor reports that as a CDN challenge, not
+  as an outage. To let it through:
+  1. Generate a long random token, one line of visible ASCII (for example
+    `python3 -c "import secrets;print(secrets.token_urlsafe(32))"`), and
+    store it as the repository secret `TOSCAN_MONITOR_EDGE_TOKEN`. The
+    monitor refuses a malformed token without showing it, keeps only numbers
+    from the remote answers in its figures, and removes the token from
+    everything it prints.
+  2. In the explorer's Cloudflare zone, open **Security rules**, select
+    **Create rule** > **Custom rules**, and add a rule, first in order,
+    matching
+    `(http.host eq "<EXPLORER_HOST>" and any(http.request.headers["x-toscan-monitor"][*] eq "<TOKEN>"))`.
+    Its action is **Skip**, for the components that issued the challenge:
+    the remaining custom rules, Super Bot Fight Mode, managed rules,
+    Security Level or Browser Integrity Check. Custom rules and Page Rules
+    cannot skip Bot Fight Mode (the simple switch, not Super Bot Fight
+    Mode). If it issues the challenge, run the monitor from another
+    network. An IP Access rule would also stop Bot Fight Mode for matching
+    addresses, but allowing a shared cloud range is a much broader
+    exception and needs its own decision.
+  3. Leave every other protection, JavaScript detections included, on.
+
+  The workflow sends the token in `X-Toscan-Monitor` only to the configured
+  origin, never to an `origin` typed in for a drill. The Worker does not
+  forward the header to the origin. To rotate the token, change the secret
+  and the rule together.
 - **Origin.** Set the repository variable `TOSCAN_MONITOR_ORIGIN` to check
   another origin; it defaults to the public testnet explorer.
 - **Drill.** Dispatch the workflow by hand with an `origin` input that fails

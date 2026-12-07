@@ -41,11 +41,32 @@ async function withRetries(name, probe, options, log) {
  * Checks the explorer at `origin`. Returns the failures (empty when healthy)
  * and the figures read, for the run log.
  */
+export const EDGE_TOKEN_HEADER = "X-Toscan-Monitor";
+
+/** A token that is safe to send as a header value: one line of visible ASCII. */
+export function validEdgeToken(token) {
+  return typeof token === "string" && /^[\x21-\x7e]{16,512}$/.test(token);
+}
+
 export async function checkExplorer(origin, overrides = {}) {
   const options = { ...DEFAULTS, fetch: globalThis.fetch, sleep, now: () => Date.now(), log: () => {}, ...overrides };
+  // Never let the token reach a diagnostic: the run log becomes an issue body.
+  if (options.edgeToken !== undefined && !validEdgeToken(options.edgeToken))
+    return { failures: ["edge token: not a single line of 16-512 visible ASCII characters (value not shown)"], figures: {} };
+  const redact = (text) => (options.edgeToken ? String(text).replaceAll(options.edgeToken, "[edge token]") : String(text));
+  const log = options.log;
+  options.log = (line) => log(redact(line));
   const base = origin.replace(/\/$/, "");
+  // The edge token lets these requests past the CDN's bot challenge, which
+  // otherwise meets every request from a cloud runner's address range.
+  const extra = options.edgeToken ? { [EDGE_TOKEN_HEADER]: options.edgeToken } : {};
   const get = (path, init = {}) =>
-    options.fetch(`${base}${path}`, { redirect: "manual", signal: AbortSignal.timeout(options.timeoutMs), ...init });
+    options.fetch(`${base}${path}`, {
+      redirect: "manual",
+      signal: AbortSignal.timeout(options.timeoutMs),
+      ...init,
+      headers: { ...init.headers, ...extra },
+    });
   const figures = {};
   const failures = [];
   const check = async (name, probe) => {
@@ -55,14 +76,14 @@ export async function checkExplorer(origin, overrides = {}) {
 
   await check("home page", async () => {
     const response = await get("/");
-    if (response.status !== 200) return `HTTP ${response.status}`;
+    if (response.status !== 200) return describeStatus(response);
     if (!(await response.text()).includes("TOSCAN")) return "does not contain the TOSCAN shell";
     return undefined;
   });
 
   await check("explorer status", async () => {
     const response = await get("/tos-service-api/explorer/status");
-    if (response.status !== 200) return `HTTP ${response.status}`;
+    if (response.status !== 200) return describeStatus(response);
     const body = await response.json();
     const status = body?.result;
     if (!status || typeof status !== "object") return "no result in the answer";
@@ -97,14 +118,24 @@ export async function checkExplorer(origin, overrides = {}) {
       headers: { "Content-Type": "application/json" },
       body: "{}",
     });
-    if (response.status !== 200) return `HTTP ${response.status}`;
+    if (response.status !== 200) return describeStatus(response);
     const seqno = (await response.json())?.result?.last?.seqno;
     if (!Number.isInteger(seqno)) return "no masterchain seqno in the answer";
     figures.chainHead = seqno;
     return undefined;
   });
 
-  return { failures, figures };
+  // Figures are numbers only: a remote string never reaches the run log.
+  const numeric = Object.fromEntries(
+    Object.entries(figures).map(([key, value]) => [key, Number.isFinite(value) ? value : null]),
+  );
+  return { failures: failures.map(redact), figures: numeric };
+}
+
+/** An HTTP failure, naming a CDN challenge so it is not mistaken for an outage. */
+function describeStatus(response) {
+  const mitigated = response.headers?.get?.("cf-mitigated");
+  return mitigated ? `HTTP ${response.status} (CDN ${mitigated}: the monitor's requests were stopped at the edge, not by the site)` : `HTTP ${response.status}`;
 }
 
 const isMain = import.meta.url === `file://${process.argv[1]}`;
@@ -114,10 +145,13 @@ if (isMain) {
     console.error("TOSCAN_MONITOR_ORIGIN must be an https origin");
     process.exit(2);
   }
-  const { failures, figures } = await checkExplorer(origin, { log: (line) => console.log(line) });
-  console.log(`figures: ${JSON.stringify(figures)}`);
+  const edgeToken = process.env.TOSCAN_MONITOR_EDGE_TOKEN || undefined;
+  const { failures, figures } = await checkExplorer(origin, { edgeToken, log: (line) => console.log(line) });
+  // Everything printed goes through one last redaction: the log becomes an issue body.
+  const safe = (text) => (edgeToken && validEdgeToken(edgeToken) ? text.replaceAll(edgeToken, "[edge token]") : text);
+  console.log(safe(`figures: ${JSON.stringify(figures)}`));
   if (failures.length) {
-    console.error(`Explorer monitor: FAIL\n- ${failures.join("\n- ")}`);
+    console.error(safe(`Explorer monitor: FAIL\n- ${failures.join("\n- ")}`));
     process.exit(1);
   }
   console.log("Explorer monitor: PASS");
