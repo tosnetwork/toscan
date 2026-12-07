@@ -149,8 +149,12 @@ UMask=0077
     (output / "postgresql-16-main.conf").write_text(
         f"[Service]\nExecStartPre=/usr/bin/python3 {release}/deploy/node1/check_ports.py database\nRestart=on-failure\nRestartSec=10\nSlice=toscan.slice\nMemoryHigh=1280M\nMemoryMax=1536M\nCPUQuota=60%\nCPUWeight=10\nIOWeight=10\nNice=15\n"
     )
+    # JIT off: the queries here are short and run often. On the hourly
+    # activity refresh, run every projection cycle, compiling 24 functions
+    # took 1.1-1.3 s of a query that runs in 0.09-0.2 s without JIT. The
+    # cluster serves only the explorer database.
     (output / "postgresql.conf").write_text(
-        "listen_addresses = '127.0.0.1'\nport = 18080\npassword_encryption = 'scram-sha-256'\nshared_buffers = 256MB\neffective_cache_size = 1GB\nwork_mem = 4MB\nmaintenance_work_mem = 64MB\nmax_connections = 30\n"
+        "listen_addresses = '127.0.0.1'\nport = 18080\npassword_encryption = 'scram-sha-256'\nshared_buffers = 256MB\neffective_cache_size = 1GB\nwork_mem = 4MB\nmaintenance_work_mem = 64MB\nmax_connections = 30\njit = off\n"
     )
     (output / "pg_hba.conf").write_text(
         "local all postgres peer\nlocal all all peer\nhost toscan toscan 127.0.0.1/32 scram-sha-256\n"
