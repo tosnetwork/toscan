@@ -9,7 +9,7 @@ import PaginationBar from "@/components/PaginationBar.vue";
 import StatusBadge from "@/components/StatusBadge.vue";
 import { getProjectedValidators } from "@/api/explorer";
 import { useAsyncData } from "@/composables/useAsyncData";
-import { compact, formatDate, formatInteger, formatTos, ratioPercent } from "@/utils/format";
+import { compact, formatAnnualRate, formatDate, formatInteger, formatTos, ratioPercent } from "@/utils/format";
 import {
   filterAndSortValidators,
   formatRemaining,
@@ -46,10 +46,7 @@ const stakeValue = computed(() => staking.value?.current_election_available
   ? staking.value.current_election_stake
   : latestCycle.value?.total_stake);
 const stakeLabel = computed(() => staking.value?.current_election_available ? "Current election stake" : "Latest realized stake");
-const realizedApy = computed(() => {
-  const value = latestCycle.value?.compounded_apy;
-  return value === null || value === undefined || !Number.isFinite(value) ? "—" : `${(value * 100).toFixed(2)}%`;
-});
+const realizedApr = computed(() => formatAnnualRate(latestCycle.value?.annualized_apr));
 
 watch([setKind, query, sort, pageSize], () => { offset.value = 0; });
 watch(rows, (value) => {
@@ -80,7 +77,7 @@ async function moveSetFocus(kind: "current" | "next"): Promise<void> {
         <section class="metric-strip validator-metrics" aria-label="Validator network summary">
           <div><small>Active validators</small><strong>{{ formatInteger(currentCount) }}</strong><span>{{ data.validator_set?.main ?? 0 }} masterchain validators</span></div>
           <div><small>{{ stakeLabel }}</small><strong>{{ formatTos(stakeValue) }}</strong><span>{{ staking?.current_election_available ? `${formatInteger(staking.current_participants)} election participants` : latestCycle ? `Election ${latestCycle.election_id}` : 'Elector evidence unavailable' }}</span></div>
-          <div><small>Latest realized network APY</small><strong>{{ realizedApy }}</strong><span>{{ latestCycle ? `Completed election ${latestCycle.election_id}` : 'Awaiting a completed reward cycle' }}</span></div>
+          <div><small>Latest realized network APR</small><strong>{{ realizedApr }}</strong><span>{{ latestCycle ? `Completed election ${latestCycle.election_id}` : 'Awaiting a completed reward cycle' }}</span></div>
           <div><small>Observed proof signatures</small><strong>{{ data.signatures_available === false ? "—" : formatInteger(data.signature_count ?? data.signatures.length) }}</strong><span>Masterchain block {{ formatInteger(data.observed_mc_seqno) }}</span></div>
         </section>
 

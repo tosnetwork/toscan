@@ -24,6 +24,22 @@ export function formatInteger(value: number | string | undefined): string {
   return Number.isFinite(number) ? number.toLocaleString() : String(value);
 }
 
+/** Largest annual rate written out; larger ones are shown as a bound. */
+export const ANNUAL_RATE_DISPLAY_LIMIT = 10_000;
+
+/**
+ * Writes an annual rate given as a ratio (0.25 = 25%). Compounding a short
+ * holding period's reward over a year gives astronomically large figures that
+ * carry no information, so anything at or above the limit is written as a
+ * bound instead of a twelve-digit or exponent-notation percentage.
+ */
+export function formatAnnualRate(ratio: number | null | undefined): string {
+  if (ratio === null || ratio === undefined || !Number.isFinite(ratio)) return "—";
+  const percent = ratio * 100;
+  if (percent >= ANNUAL_RATE_DISPLAY_LIMIT) return `> ${ANNUAL_RATE_DISPLAY_LIMIT.toLocaleString("en-US")}%`;
+  return `${percent.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}%`;
+}
+
 export function ratioPercent(value: string | number, total: string | number): number {
   try {
     const numerator = BigInt(value);
