@@ -9,7 +9,7 @@ import ExportButton from "@/components/ExportButton.vue";
 import TrendChart from "@/components/TrendChart.vue";
 import { getStakingData } from "@/api/explorer";
 import { useAsyncData } from "@/composables/useAsyncData";
-import { compact, formatDate, formatInteger, formatTos } from "@/utils/format";
+import { ANNUAL_RATE_DISPLAY_LIMIT, compact, formatAnnualRate, formatDate, formatInteger, formatTos } from "@/utils/format";
 
 const { data, loading, error, refresh } = useAsyncData(getStakingData, [], { refreshInterval: 15_000 });
 const latestCycle = computed(() => data.value?.cycles[0] ?? null);
@@ -31,7 +31,7 @@ function percent(value: number | null | undefined): string {
       <template v-if="data">
         <section class="metric-strip" aria-label="Staking summary">
           <div><small>Current election stake</small><strong>{{ data.current_election_available ? formatTos(data.current_election_stake) : '—' }}</strong><span>{{ data.current_election_available ? `${formatInteger(data.current_participants)} participants` : 'No active election published' }}</span></div>
-          <div><small>Latest realized network APY</small><strong>{{ percent(latestCycle?.compounded_apy) }}</strong><span>{{ latestCycle ? `Election ${latestCycle.election_id}` : 'Awaiting a completed cycle' }}</span></div>
+          <div><small>Latest realized network APR</small><strong>{{ formatAnnualRate(latestCycle?.annualized_apr) }}</strong><span>{{ latestCycle ? `Election ${latestCycle.election_id}` : 'Awaiting a completed cycle' }}</span></div>
           <div><small>Nominator Pool stake</small><strong>{{ formatTos(data.total_pool_stake) }}</strong><span>{{ formatInteger(data.active_pools) }} active of {{ formatInteger(data.pools) }} pools</span></div>
           <div><small>Nominators</small><strong>{{ formatInteger(data.nominators) }}</strong><span>Minimum {{ formatTos(data.minimum_stake) }}</span></div>
         </section>
@@ -42,7 +42,7 @@ function percent(value: number | null | undefined): string {
         </section>
 
         <section class="surface page-surface staking-cycle-card">
-          <header class="section-heading"><div><h2>Completed reward cycles</h2><p>Realized Elector bonuses divided by stake, annualized over each recorded holding period</p></div><div class="heading-actions"><ExportButton filename="toscan-staking-cycles" :headers="['Election','Total stake','Rewards','Reward rate','APR','APY','Validators','Unfreeze at']" :rows="data.cycles.map((cycle) => [cycle.election_id,cycle.total_stake,cycle.rewards,cycle.reward_rate,cycle.annualized_apr,cycle.compounded_apy,cycle.validator_count,cycle.unfreeze_at])" /><RouterLink to="/validators">Validators <AppIcon name="chevron" :size="15" /></RouterLink></div></header>
+          <header class="section-heading"><div><h2>Completed reward cycles</h2><p>Realized Elector bonuses divided by stake, annualized over each recorded holding period. APR scales one period to a year; APY also reinvests every period, so short periods give very large figures, shown from {{ ANNUAL_RATE_DISPLAY_LIMIT.toLocaleString("en-US") }}% as a bound.</p></div><div class="heading-actions"><ExportButton filename="toscan-staking-cycles" :headers="['Election','Total stake','Rewards','Reward rate','APR','APY','Validators','Unfreeze at']" :rows="data.cycles.map((cycle) => [cycle.election_id,cycle.total_stake,cycle.rewards,cycle.reward_rate,cycle.annualized_apr,cycle.compounded_apy,cycle.validator_count,cycle.unfreeze_at])" /><RouterLink to="/validators">Validators <AppIcon name="chevron" :size="15" /></RouterLink></div></header>
           <TrendChart :values="cycleChart.map((cycle) => cycle.reward_rate * 100)" :labels="cycleChart.map((cycle) => `Election ${cycle.election_id}`)" title="Realized reward-rate history" value-label="Percent per completed holding period" :format="(value) => `${value.toFixed(2)}%`" />
           <div class="data-table-wrap">
             <table class="data-table staking-table">
@@ -53,8 +53,8 @@ function percent(value: number | null | undefined): string {
                   <td>{{ formatTos(cycle.total_stake) }}</td>
                   <td class="positive-value">+{{ formatTos(cycle.rewards) }}</td>
                   <td>{{ percent(cycle.reward_rate) }}</td>
-                  <td>{{ percent(cycle.annualized_apr) }}</td>
-                  <td>{{ percent(cycle.compounded_apy) }}</td>
+                  <td>{{ formatAnnualRate(cycle.annualized_apr) }}</td>
+                  <td>{{ formatAnnualRate(cycle.compounded_apy) }}</td>
                   <td>{{ formatInteger(cycle.validator_count) }}</td>
                   <td>{{ formatDate(cycle.unfreeze_at) }}</td>
                 </tr>

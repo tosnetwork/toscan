@@ -21,7 +21,15 @@ it("renders real chain figures with sources, unknown coverage and no fabricated 
  expect(wrapper.text()).toContain("Unavailable · 0 attributed");
  expect(wrapper.text()).toContain("Realized reward means the Elector credited");
  expect(wrapper.text()).toContain("0 known / 2 unknown");
+ // No election open is a known state; only a failed Elector read is unavailable.
+ expect(wrapper.text()).toContain("Open election none open now");
  wrapper.unmount();
+ const failed=await fetch("").then(r=>r.json());
+ vi.stubGlobal("fetch",vi.fn().mockResolvedValue({ok:true,json:async()=>({...failed,result:{...failed.result,economics_error:"RPC unavailable at the named checkpoint"}})}));
+ const unreadable=mount(ValidatorAnalytics,{props:{tally}});await flushPromises();
+ expect(unreadable.text()).toContain("Open election Unavailable");
+ expect(unreadable.text()).not.toContain("none open now");
+ unreadable.unmount();
 });
 it("keeps standby probes out of the network signing series",()=>{
  const wrapper=mount(ValidatorTermHistory,{props:{tally}});
