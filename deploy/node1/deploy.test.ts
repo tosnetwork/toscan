@@ -138,12 +138,25 @@ describe('native deployment boundaries', () => {
       expect((await run(new Request('https://scan.example/tos-service-api/explorer/status'))).status).toBe(502);
       expect(vpc.fetch).toHaveBeenCalledTimes(1);
 
-      // A body over the limit is refused even without a declared length.
+      // A body over the limit is refused even without a declared length, as
+      // soon as it goes over: the stream never ends, and it is cancelled.
       vpc.fetch.mockReset();
-      const stream = new ReadableStream({ start(c) { c.enqueue(new Uint8Array(65537)); c.close(); } });
-      const big = await run(new Request('https://scan.example/tos-rpc/getMasterchainInfo', { method: 'POST', body: stream, duplex: 'half' } as RequestInit));
+      let cancelled = false;
+      let pulled = 0;
+      const endless = new ReadableStream({
+        pull(c) { pulled += 16384; c.enqueue(new Uint8Array(16384)); },
+        cancel() { cancelled = true; },
+      });
+      const big = await run(new Request('https://scan.example/tos-rpc/getMasterchainInfo', { method: 'POST', body: endless, duplex: 'half' } as RequestInit));
       expect(big.status).toBe(413);
+      expect(cancelled).toBe(true);
+      expect(pulled).toBeLessThanOrEqual(65536 + 3 * 16384);
       expect(vpc.fetch).not.toHaveBeenCalled();
+      // A body of exactly the limit is still sent.
+      vpc.fetch.mockReset().mockResolvedValue(new Response('{}'));
+      const exact = await run(new Request('https://scan.example/tos-rpc/getMasterchainInfo', { method: 'POST', body: new Uint8Array(65536) }));
+      expect(exact.status).toBe(200);
+      expect((await new Response(vpc.fetch.mock.calls[0]![1].body).arrayBuffer()).byteLength).toBe(65536);
     } finally { vi.useRealTimers(); }
   });
   it('renders capped, hardened units and loopback database settings without privileges', async () => {

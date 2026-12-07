@@ -159,9 +159,13 @@ that emits typed errors.
    `protocol=quic`. Keep QUIC even when connections drop: on the testnet host
    all four tunnel connections time out together (`no recent network
    activity`) a few times a day and re-register within about 2–4 seconds.
-   The Worker sends a read that could not reach the origin again after 0.5,
-   1, 2 and 3 seconds, so visitors normally see a slower answer rather than
-   a 502. An answer from the origin and a 40-second timeout are not retried.
+   The Worker sends a read that could not reach the origin again after about
+   0.5, 1, 2 and 3 seconds (each with up to 20% random jitter), so visitors
+   normally see a slower answer rather than a 502. An answer from the origin
+   and a timeout are not retried. The 40-second timeout applies to each
+   attempt, so the retries add at most about 8 seconds of waiting, not a
+   40-second budget overall. The origin's read queue still bounds the load
+   when many retried reads arrive together after an outage.
 2. Create a remotely managed tunnel and give it **no public hostname**: its
    only ingress rule is `http_status:404`. Deliver its token to
    `/etc/toscan/tunnel-token` (root:root 0600) without displaying it, for
