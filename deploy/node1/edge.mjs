@@ -64,7 +64,8 @@ export function edgeHandler(env = process.env) {
       if (kind === 'method') { await respond(405, '{}'); return; }
       if (kind === 'health') { await respond(200, 'ok\n'); return; }
       if (kind === 'tally') {
-        const data = await readFile(`${env.PUBLIC_DIRECTORY}/validators-uptime.v1.json`);
+        // The route allows only fixed file names, so the name is safe to use.
+        const data = await readFile(`${env.PUBLIC_DIRECTORY}/${url.pathname.slice('/data/'.length)}`);
         if (data.length > 8 * 1024 * 1024) throw new Error('oversize');
         await respond(200, data); return;
       }

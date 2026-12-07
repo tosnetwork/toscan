@@ -40,6 +40,7 @@ const healthy = () => ({
   "/": [new Response("<title>TOSCAN</title>")],
   "/tos-service-api/explorer/status": [Response.json(status())],
   "/tos-rpc/getMasterchainInfo": [Response.json({ result: { last: { seqno: 1000 } } })],
+  "/data/host-health.v1.json": [Response.json({ schema: 1, generated_at: seconds - 60, ok: true, problems: [] })],
 });
 
 const run = (fetch: unknown, extra: Record<string, unknown> = {}) =>
@@ -50,8 +51,8 @@ describe("public explorer monitor", () => {
     const { fetch, calls } = site(healthy());
     const { failures, figures } = await run(fetch);
     expect(failures).toEqual([]);
-    expect(figures).toEqual({ indexAgeSeconds: 5, projectionLag: 0, contractLag: 10, contractObservedAgeSeconds: 20, chainHead: 1000 });
-    expect(calls).toEqual(["/", "/tos-service-api/explorer/status", "/tos-rpc/getMasterchainInfo"]);
+    expect(figures).toEqual({ indexAgeSeconds: 5, projectionLag: 0, contractLag: 10, contractObservedAgeSeconds: 20, hostHealthAgeSeconds: 60, chainHead: 1000 });
+    expect(calls).toEqual(["/", "/tos-service-api/explorer/status", "/data/host-health.v1.json", "/tos-rpc/getMasterchainInfo"]);
   });
 
   it("rides out a short outage but reports one that lasts", async () => {
@@ -101,22 +102,22 @@ describe("public explorer monitor", () => {
       const fake = site(healthy());
       const result = await run(fake.fetch, { edgeToken });
       expect(result.failures).toEqual([]);
-      expect(fake.fetch).toHaveBeenCalledTimes(3);
+      expect(fake.fetch).toHaveBeenCalledTimes(4);
       for (const [, init] of fake.fetch.mock.calls as unknown as Array<[string, RequestInit]>) {
         const headers = init.headers as Record<string, string>;
         expect(headers["X-Toscan-Monitor"]).toBe(edgeToken);
       }
       // The RPC read keeps its own content type.
-      const rpcInit = (fake.fetch.mock.calls as unknown as Array<[string, RequestInit]>)[2]![1];
+      const rpcInit = (fake.fetch.mock.calls as unknown as Array<[string, RequestInit]>).find(([url]) => url.includes("/tos-rpc/"))![1];
       expect((rpcInit.headers as Record<string, string>)["Content-Type"]).toBe("application/json");
     }
   });
 
   it("names a CDN challenge instead of reporting a plain outage", async () => {
     const challenged = () => [new Response("Just a moment...", { status: 403, headers: { "cf-mitigated": "challenge" } })];
-    const fake = site({ "/": challenged(), "/tos-service-api/explorer/status": challenged(), "/tos-rpc/getMasterchainInfo": challenged() });
+    const fake = site({ "/": challenged(), "/tos-service-api/explorer/status": challenged(), "/tos-rpc/getMasterchainInfo": challenged(), "/data/host-health.v1.json": challenged() });
     const result = await run(fake.fetch);
-    expect(result.failures).toHaveLength(3);
+    expect(result.failures).toHaveLength(4);
     for (const failure of result.failures) expect(failure).toContain("CDN challenge");
   });
 
@@ -133,7 +134,7 @@ describe("public explorer monitor", () => {
     const echo = vi.fn(async () => { throw new Error(`refused header ${canary}`); });
     const seen: string[] = [];
     const result = await run(echo, { edgeToken: canary, log: (line: string) => seen.push(line) });
-    expect(result.failures.length).toBe(3);
+    expect(result.failures.length).toBe(4);
     expect(JSON.stringify(result) + seen.join("\n")).not.toContain(canary);
     expect(seen.join("\n")).toContain("[edge token]");
   });
@@ -149,5 +150,19 @@ describe("public explorer monitor", () => {
     expect(result.figures.projectionLag).toBeNull();
     expect(result.figures.contractLag).toBeNull();
     expect(JSON.stringify(result)).not.toContain(canary);
+  });
+
+  it("alerts on a stale or unhealthy host summary", async () => {
+    const stale = site({ ...healthy(), "/data/host-health.v1.json": [Response.json({ generated_at: seconds - 900, ok: true })] });
+    expect((await run(stale.fetch)).failures).toEqual([expect.stringContaining("host health: summary is 900 s old")]);
+    const sick = site({
+      ...healthy(),
+      "/data/host-health.v1.json": [Response.json({ generated_at: seconds - 30, ok: false, problems: ["disk /: 4% / 3 GiB free", "toscan-query: failed\u0007"] })],
+    });
+    const failures = (await run(sick.fetch)).failures;
+    expect(failures).toHaveLength(1);
+    expect(failures[0]).toContain("disk /: 4% / 3 GiB free; toscan-query: failed?");
+    const missing = site({ ...healthy(), "/data/host-health.v1.json": [new Response("{}", { status: 404 })] });
+    expect((await run(missing.fetch)).failures).toEqual(["host health: HTTP 404"]);
   });
 });

@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { describe, it, expect, vi } from 'vitest';
-import { readFile, mkdtemp, readdir } from 'node:fs/promises';
+import { readFile, mkdtemp, readdir, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
@@ -27,6 +27,9 @@ describe('native deployment boundaries', () => {
     expect(route('/tos-rpc/getConfigParam', 'GET')).toBe('method');
     expect(route('/tos-service-api/tasks', 'GET')).toBeNull();
     expect(route('/data/private.json', 'GET')).toBeNull();
+    expect(route('/data/host-health.v1.json', 'GET')).toBe('tally');
+    expect(route('/data/host-health.v1.json', 'POST')).toBe('method');
+    expect(route('/data/../host-health.v1.json', 'GET')).toBeNull();
     expect(route('/tos-service-api/explorer/staking/pools/0%3Aabcd', 'GET')).toBe('query');
     expect(route('/tos-service-api/explorer/status', 'POST')).toBe('method');
   });
@@ -52,6 +55,12 @@ describe('native deployment boundaries', () => {
       await receive(Readable.from([sample]),dir,schema);
       expect(await (await fetch(origin+'/data/validators-uptime.v1.json')).text()).toBe(sample.toString());
       expect((await fetch(origin+'/tos-rpc/sendMessage',{method:'POST'})).status).toBe(404);
+      // The host summary is served from the same directory, by its fixed name only.
+      expect((await fetch(origin+'/data/host-health.v1.json')).status).toBe(404);
+      await writeFile(join(dir,'host-health.v1.json'),'{"ok":true}\n');
+      await writeFile(join(dir,'secret.json'),'{}');
+      expect(await (await fetch(origin+'/data/host-health.v1.json')).text()).toBe('{"ok":true}\n');
+      expect((await fetch(origin+'/data/secret.json')).status).toBe(404);
     } finally { server.closeAllConnections(); await new Promise<void>(resolve=>server.close(()=>resolve())); }
   });
   it('Worker strips incoming credentials, authenticates only to the pinned origin, never redirects or exposes data fallback', async () => {
@@ -174,6 +183,12 @@ describe('native deployment boundaries', () => {
     expect(backup).toContain('ProtectSystem=strict');
     expect(backup).toContain('MemoryMax=1G');
     expect(await readFile(join(out, 'toscan-backup.timer'), 'utf8')).toContain('OnCalendar=*-*-* 03:30:00 UTC');
+    const health = await readFile(join(out, 'toscan-health.service'), 'utf8');
+    expect(health).toContain('User=toscan-publish\nGroup=toscan-publish\n');
+    expect(health).toContain('ExecStart=/usr/bin/python3 -I /opt/toscan/releases/60cd8be8c6f40201e70c3a457e3ebb035810dfbf/deploy/node1/host_health.py /var/lib/toscan-public/host-health.v1.json --mount /');
+    for (const line of ['ProtectSystem=strict', 'ReadWritePaths=/var/lib/toscan-public', 'PrivateNetwork=true', 'RestrictAddressFamilies=AF_UNIX', 'NoNewPrivileges=true', 'CapabilityBoundingSet=\n'])
+      expect(health).toContain(line);
+    expect(await readFile(join(out, 'toscan-health.timer'), 'utf8')).toContain('OnUnitActiveSec=2min');
     const archive = await readFile(join(out, 'toscan-archive.service'), 'utf8');
     expect(archive).toContain('User=tos\nGroup=toscan-source\n');
     expect(archive).toContain('ExecStart=/usr/bin/python3 -I /opt/toscan/tools/import-indexer-archive.py /var/lib/toscan-archive/blocks.sqlite --watch /var/lib/tos/fullnode/archive/packages');

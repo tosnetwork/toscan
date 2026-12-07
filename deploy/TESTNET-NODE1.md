@@ -290,7 +290,7 @@ stat -c '%U %a' /etc/toscan/query.env /etc/toscan/edge.env /etc/toscan/tunnel-to
 systemd-analyze verify /srv/toscan-units/toscan*.service /srv/toscan-units/toscan*.timer /srv/toscan-units/toscan.slice
 systemctl enable --now toscan-archive.service
 systemctl enable --now toscan-source.service toscan-query.service toscan-edge.service toscan-tunnel.service
-systemctl enable --now toscan-backup.timer
+systemctl enable --now toscan-backup.timer toscan-health.timer
 systemctl is-active toscan-archive toscan-source toscan-query toscan-edge toscan-tunnel
 curl --fail http://localhost:18081/explorer/staking
 curl --fail http://localhost:18082/healthz
@@ -462,6 +462,22 @@ group `toscan-source`, 0640) every 30 seconds, and the source opens it read-only
   the source's `max_requests_per_second` and the node's per-source budget, which
   the edge's RPC proxy shares, so do not run a second indexer against the same node.
 
+`toscan-health.timer` runs `host_health.py` every two minutes as
+`toscan-publish`, without network access. It writes
+`/var/lib/toscan-public/host-health.v1.json`, which the edge serves at
+`/data/host-health.v1.json` for the external monitor. The file holds:
+
+- free space on `/`, as a percentage and in GiB. It is a problem below 10% or
+  5 GiB;
+- the state of the node and the explorer services, and the last result of the
+  backup job;
+- the problems found.
+
+It holds no paths other than mount points, no addresses and no configuration.
+The external monitor fails when the file is older than 10 minutes or reports a
+problem. Its state does not depend on the archive cache's size, but the disk
+check covers the cache's growth.
+
 `toscan-backup.timer` runs `backup.py` daily at 03:30 UTC while the explorer
 keeps serving. Each run writes one set to `/var/backups/toscan` (root, 0700): a
 `toscan-<UTC>.dump` from `pg_dump -Fc`, and a `toscan-source-<UTC>.tar.gz` of the
@@ -558,8 +574,8 @@ Owner switches the Worker to its previous immutable deployment or a maintenance
 response. Coordinator stops **only** explorer services:
 
 ```bash
-systemctl stop toscan-backup.timer toscan-backup.service toscan-tunnel toscan-edge toscan-query toscan-source toscan-archive
-systemctl disable toscan-backup.timer toscan-tunnel toscan-edge toscan-query toscan-source toscan-archive
+systemctl stop toscan-health.timer toscan-backup.timer toscan-backup.service toscan-tunnel toscan-edge toscan-query toscan-source toscan-archive
+systemctl disable toscan-health.timer toscan-backup.timer toscan-tunnel toscan-edge toscan-query toscan-source toscan-archive
 ```
 
 Leave PostgreSQL data intact. If necessary stop the dedicated

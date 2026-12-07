@@ -88,7 +88,11 @@ the public explorer from outside every 10 minutes with
   newest indexed block must be at most 300 s old and the projection lag at
   most 300. The contract index must have been observed within 600 s and lag
   at most 3,000 heights;
-- `/tos-rpc/getMasterchainInfo` returns a masterchain seqno.
+- `/tos-rpc/getMasterchainInfo` returns a masterchain seqno;
+- `/data/host-health.v1.json`, which the host writes every two minutes, is at
+  most 600 s old and reports no problem: free disk space, the node and
+  explorer services active, and the last backup successful. See
+  `deploy/TESTNET-NODE1.md`.
 
 Each check is tried three times, 10 s apart, so the tunnel's few-second drops
 do not alert.
@@ -146,9 +150,9 @@ do not alert.
   incident is keyed to its own origin: it never opens, suppresses or closes
   the public site's incident.
 - **Limits.** GitHub can start scheduled runs late or skip them, so this is a
-  backstop rather than an uptime measurement. Host-only signals still need a
-  check on the host itself: disk space, service restarts and the archive
-  cache size.
+  backstop rather than an uptime measurement. The host summary reports
+  service state, not restart counts, so a service that keeps restarting
+  between two summaries can still look healthy.
 
 Run the same check locally:
 

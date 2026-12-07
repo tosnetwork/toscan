@@ -124,6 +124,23 @@ UMask=0077
     (output / "toscan-backup.timer").write_text(
         "[Unit]\nDescription=Daily TOSCAN backup\n\n[Timer]\nOnCalendar=*-*-* 03:30:00 UTC\nPersistent=true\n\n[Install]\nWantedBy=timers.target\n"
     )
+    # Public health summary for the external monitor: free disk space, service
+    # states and the last backup result, written where the edge serves
+    # /data/. It runs as the account that owns that directory, with no
+    # network and nothing writable but that directory.
+    (output / "toscan-health.service").write_text(
+        "[Unit]\nDescription=TOSCAN host health summary\n\n"
+        f"[Service]\nType=oneshot\nUser=toscan-publish\nGroup=toscan-publish\nTimeoutStartSec=60\n"
+        f"ExecStart=/usr/bin/python3 -I {release}/deploy/node1/host_health.py /var/lib/toscan-public/host-health.v1.json --mount /\n"
+        "Nice=10\nCPUQuota=10%\nMemoryMax=64M\nUMask=0022\n"
+        "NoNewPrivileges=true\nProtectSystem=strict\nReadWritePaths=/var/lib/toscan-public\nProtectHome=true\nPrivateTmp=true\n"
+        "PrivateDevices=true\nPrivateNetwork=true\nRestrictAddressFamilies=AF_UNIX\nProtectKernelTunables=true\n"
+        "ProtectKernelModules=true\nProtectControlGroups=true\nRestrictSUIDSGID=true\nLockPersonality=true\nCapabilityBoundingSet=\n"
+    )
+    (output / "toscan-health.timer").write_text(
+        "[Unit]\nDescription=TOSCAN host health summary every two minutes\n\n"
+        "[Timer]\nOnBootSec=1min\nOnUnitActiveSec=2min\nAccuracySec=10s\n\n[Install]\nWantedBy=timers.target\n"
+    )
     (output / "postgresql-16-main.conf").write_text(
         f"[Service]\nExecStartPre=/usr/bin/python3 {release}/deploy/node1/check_ports.py database\nRestart=on-failure\nRestartSec=10\nSlice=toscan.slice\nMemoryHigh=1280M\nMemoryMax=1536M\nCPUQuota=60%\nCPUWeight=10\nIOWeight=10\nNice=15\n"
     )
