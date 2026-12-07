@@ -73,6 +73,14 @@ async function sendWithRetry(send, path, init) {
     }
   }
 }
+class TooLarge extends Error {}
+const CONDITIONAL_HEADERS = ['If-None-Match', 'If-Modified-Since', 'If-Match', 'If-Unmodified-Since', 'If-Range', 'Range'];
+/** The app shell request, without anything that could make the answer partial or a 304. */
+function shellRequest(url, request) {
+  const headers = new Headers(request.headers);
+  for (const name of CONDITIONAL_HEADERS) headers.delete(name);
+  return new Request(new URL('/', url), { method: request.method, headers });
+}
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
@@ -92,7 +100,7 @@ export default {
           if (origin.protocol !== 'https:' || origin.pathname !== '/' || origin.username || origin.password || origin.search || origin.hash) throw new Error('invalid origin');
           send = (path, init) => fetch(`${origin.origin}${path}`, { ...init, headers: { ...init.headers, 'CF-Access-Client-Id': env.ACCESS_CLIENT_ID, 'CF-Access-Client-Secret': env.ACCESS_CLIENT_SECRET } });
         }
-        if (Number(request.headers.get('content-length') ?? 0) > MAX_BODY_BYTES) return new Response('Too large', { status: 413 });
+        if (Number(request.headers.get('content-length') ?? 0) > MAX_BODY_BYTES) throw new TooLarge();
         // Do not forward client credentials, cookies, host or redirects. The
         // visitor address comes only from Cloudflare, never from the request.
         const headers = { 'Content-Type': 'application/json' };
@@ -101,7 +109,7 @@ export default {
         // The body is read once, bounded as it arrives, so a retry can send
         // it again.
         const body = request.method === 'POST' ? await readBounded(request.body) : undefined;
-        if (body === null) return new Response('Too large', { status: 413 });
+        if (body === null) throw new TooLarge();
         const upstream = await sendWithRetry(send, `${url.pathname}${url.search}`, { method: request.method, body, headers, redirect: 'manual' });
         if (upstream.status >= 300 && upstream.status < 400) throw new Error('origin redirect');
         response = new Response(upstream.body, { status: upstream.status, headers: { 'Content-Type': kind === 'health' ? 'text/plain' : 'application/json', 'Cache-Control': 'no-store' } });
@@ -115,8 +123,12 @@ export default {
       // route and gets the app shell as it stands: the asset server would
       // otherwise canonicalize the path with a redirect, decoding %2F into a
       // separator and breaking routes whose hashes contain '/'.
-      else response = await env.ASSETS.fetch(STATIC_FILE.test(url.pathname) ? request : new Request(new URL('/', url), request));
-    } catch { response = new Response('Explorer origin unavailable', { status: 502 }); }
+      // The shell is always fetched whole: a 304 would leave the browser on a
+      // page it already holds, whose injected script carries an older nonce.
+      else response = await env.ASSETS.fetch(STATIC_FILE.test(url.pathname) ? request : shellRequest(url, request));
+    } catch (error) {
+      response = error instanceof TooLarge ? new Response('Too large', { status: 413 }) : new Response('Explorer origin unavailable', { status: 502 });
+    }
     const result = new Response(response.body, response);
     for (const [key, value] of Object.entries(security)) result.headers.set(key, value);
     if (/^text\/html\b/i.test(result.headers.get('Content-Type') ?? '')) {
