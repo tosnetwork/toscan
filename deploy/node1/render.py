@@ -75,9 +75,14 @@ UMask=0077
             f"{tools}/node {release}/deploy/node1/edge.mjs",
             "MemoryHigh=320M\nMemoryMax=384M\nCPUQuota=25%\nEnvironmentFile=/etc/toscan/edge.env\n",
         ),
+        # IPv4 only: on this host the IPv6 path to Cloudflare's edge goes
+        # silent, and all IPv6 connections time out together ("no recent
+        # network activity"). Over four days 57 of 60 connection failures were
+        # IPv6, which carried about 60% of connections, while IPv4 connections
+        # stayed up.
         "tunnel": (
             "toscan-tunnel",
-            f"{tools}/cloudflared --no-autoupdate tunnel --metrics 127.0.0.1:18085 run --token-file /run/credentials/toscan-tunnel.service/tunnel-token",
+            f"{tools}/cloudflared --no-autoupdate tunnel --edge-ip-version 4 --metrics 127.0.0.1:18085 run --token-file /run/credentials/toscan-tunnel.service/tunnel-token",
             "MemoryHigh=96M\nMemoryMax=128M\nCPUQuota=10%\nLoadCredential=tunnel-token:/etc/toscan/tunnel-token\n",
         ),
     }
