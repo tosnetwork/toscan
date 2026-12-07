@@ -34,6 +34,9 @@ def render(
         c not in "-_0123456789abcdefghijklmnopqrstuvwxyz" for c in node_user
     ):
         raise ValueError("node user must be a simple account name")
+    node_parent = str(Path(node_dir).parent)
+    if node_parent in ("/", "/var", "/usr", "/etc") or ".." in Path(node_dir).parts:
+        raise ValueError("node directory must sit in a dedicated parent directory")
     output.mkdir(parents=True, exist_ok=True)
     common = """Restart=on-failure
 RestartSec=10
@@ -87,9 +90,14 @@ UMask=0077
     # Block cache for the source's archive replay. Validator packages are 0600
     # and owned by the node account, so only that account can read them; the
     # cache is written group-readable for the source, which opens it read-only.
-    # No network, no view of the node's keys or the explorer's secrets, and no
-    # write access outside the cache. Each start rebuilds the cache, and
-    # RuntimeMaxSec restarts it periodically, so its size stays bounded.
+    # Running as the node account would let it read every key that account
+    # owns, so the view is an allow-list: the directories where node state can
+    # live (including the node directory's parent, which holds sibling node
+    # databases) are replaced by empty read-only mounts, and only the packages,
+    # the importer and the cache are bound back. No network either. Each start
+    # rebuilds the cache, and RuntimeMaxSec restarts it periodically, so its
+    # size stays bounded.
+    hidden = sorted({"/var/lib", "/srv", "/opt", "/mnt", "/media", node_parent})
     (output / "toscan-archive.service").write_text(
         "[Unit]\nDescription=TOSCAN archive block cache\nAfter=local-fs.target\nStartLimitIntervalSec=300\nStartLimitBurst=10\n\n"
         f"[Service]\nUser={node_user}\nGroup=toscan-source\n"
@@ -101,7 +109,10 @@ UMask=0077
         "NoNewPrivileges=true\nProtectSystem=strict\nProtectHome=true\nPrivateTmp=true\nPrivateDevices=true\nPrivateNetwork=true\n"
         "RestrictAddressFamilies=AF_UNIX\nProtectKernelTunables=true\nProtectKernelModules=true\nProtectControlGroups=true\n"
         "RestrictSUIDSGID=true\nLockPersonality=true\nCapabilityBoundingSet=\n"
-        f"InaccessiblePaths=-{node_dir}/keyring -/etc/toscan -/var/lib/toscan-source -/var/lib/toscan-publish\n"
+        f"TemporaryFileSystem={' '.join(f'{path}:ro' for path in hidden)}\n"
+        f"BindReadOnlyPaths={node_dir}/archive/packages {tools}/import-indexer-archive.py\n"
+        "BindPaths=/var/lib/toscan-archive\n"
+        "InaccessiblePaths=-/etc/tos -/etc/toscan -/var/backups\n"
         "\n[Install]\nWantedBy=multi-user.target\n"
     )
     (output / "toscan-backup.service").write_text(

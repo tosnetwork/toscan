@@ -437,8 +437,16 @@ that source setting, so the disk alert is mandatory.
 `archive/packages` into `/var/lib/toscan-archive/blocks.sqlite` (owner `tos`,
 group `toscan-source`, 0640) every 30 seconds, and the source opens it read-only.
 
-- It has no network and cannot see the node's keyring, `/etc/toscan` or the
-  source's state; it writes only its state directory, at idle IO priority.
+- It runs as the node account, which owns the node's keys, so its filesystem
+  view is an allow-list. `/var/lib`, `/srv`, `/opt`, `/mnt`, `/media` and the
+  node directory's parent (where sibling node databases live) are replaced by
+  empty read-only mounts. Only the packages and the importer are bound back,
+  read-only, plus the cache directory. `/etc/tos`, `/etc/toscan` and
+  `/var/backups` are inaccessible, and it has no network. It writes only the
+  cache, at idle IO priority. A probe of the rendered unit on the explorer host
+  found synthetic seeds in sibling and selected node directories unreadable.
+  The node directory must sit in a dedicated parent, not directly under `/`,
+  `/var`, `/usr` or `/etc`; `render.py` refuses otherwise.
 - Every start deletes the cache and rebuilds it from the packages the node still
   retains (about 8 minutes for three days of testnet history), and the unit
   restarts itself every three days. The cache therefore stays near the size of
