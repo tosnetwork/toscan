@@ -87,34 +87,53 @@ def unit_property(unit, prop, run=subprocess.run, kind="service"):
 
 
 def restart_problems(run, now, state_path):
-    """Report services whose automatic-restart count rose recently.
+    """Report services that systemd restarted automatically in the recent past.
 
-    systemd's NRestarts counts only automatic restarts, so a deliberate
-    restart does not raise it. It only grows while the unit stays loaded, so
-    the last counts seen are kept in a private state file, and a rise is
-    reported for RESTART_WINDOW_SECONDS after it was first seen.
+    NRestarts counts automatic restarts only, but a deliberate restart,
+    `reset-failed` or a reboot sets it back to zero, so its value alone does
+    not show a new restart. Each restart, of either kind, starts a new
+    invocation, so a sample that sees a new invocation (or a changed count)
+    with a count above zero has seen an automatic restart since the previous
+    sample. A deliberate restart leaves the count at zero and is not
+    reported. Restarts are reported for RESTART_WINDOW_SECONDS after they are
+    first seen; the last observations are kept in a private state file.
     """
-    try:
-        previous = json.loads(Path(state_path).read_text()) if state_path else {}
-        if not isinstance(previous, dict):
+    moment = int(now())
+    previous, lost = {}, False
+    if state_path:
+        try:
+            previous = json.loads(Path(state_path).read_text())
+            if not isinstance(previous, dict):
+                raise ValueError("not an object")
+        except FileNotFoundError:
             previous = {}
-    except (OSError, ValueError):
-        previous = {}
-    current = {}
+        except (OSError, ValueError):
+            previous, lost = {}, True
+    history_lost_at = previous.get("_history_lost_at")
+    if lost:
+        history_lost_at = moment
+    current = {"_history_lost_at": history_lost_at} if isinstance(history_lost_at, int) else {}
     problems = []
+    if isinstance(history_lost_at, int) and moment - history_lost_at < RESTART_WINDOW_SECONDS:
+        problems.append("restart history was unreadable and started over: earlier restarts are unknown")
     for unit in SERVICES:
         if unit in RESTART_EXEMPT:
             continue
-        raw = unit_property(unit, "NRestarts", run)
-        if not raw.isdigit():
-            continue
-        count = int(raw)
         seen = previous.get(unit) if isinstance(previous.get(unit), dict) else {}
-        rose_at = seen.get("rose_at")
-        if isinstance(seen.get("count"), int) and count > seen["count"]:
-            rose_at = int(now())
-        current[unit] = {"count": count, "rose_at": rose_at}
-        if isinstance(rose_at, int) and int(now()) - rose_at < RESTART_WINDOW_SECONDS:
+        rose_at = seen.get("rose_at") if isinstance(seen.get("rose_at"), int) else None
+        raw = unit_property(unit, "NRestarts", run)
+        invocation = unit_property(unit, "InvocationID", run)
+        if not raw.isdigit():
+            # Keep what was known, including an alert still in its window.
+            if seen:
+                current[unit] = seen
+            problems.append(f"{unit}: restart count unreadable")
+        else:
+            count = int(raw)
+            if "count" in seen and count > 0 and (invocation != seen.get("invocation") or count != seen.get("count")):
+                rose_at = moment
+            current[unit] = {"count": count, "invocation": invocation, "rose_at": rose_at}
+        if isinstance(rose_at, int) and moment - rose_at < RESTART_WINDOW_SECONDS:
             problems.append(f"{unit}: restarted automatically within the last {RESTART_WINDOW_SECONDS // 60} min")
     if state_path:
         write_atomic(state_path, current, mode=0o600)
