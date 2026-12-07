@@ -9,6 +9,55 @@ const security = {
   'Permissions-Policy': 'camera=(), microphone=(), geolocation=(), payment=()',
 };
 const STATIC_FILE = /^\/(?:assets\/[^/]+|[^/]+\.(?:svg|png|ico|json|txt|xml|webmanifest|js|css|map|woff2?))$/;
+// The tunnel to the origin drops all its connections at once for a few
+// seconds at a time. Every allowed route is a read, so a request that could
+// not reach the origin at all is sent again after these waits. An answer
+// from the origin, whatever its status, is final, and so is a timeout: it
+// may mean the origin is slow rather than unreachable. The 40-second limit
+// applies to each attempt, not to the request as a whole.
+export const ORIGIN_RETRY_DELAYS_MS = [500, 1000, 2000, 3000];
+const ORIGIN_TIMEOUT_MS = 40000;
+const MAX_BODY_BYTES = 65536;
+const sleep = (ms) => new Promise(resolve => setTimeout(resolve, ms));
+// Up to 20% either way, so visitors that failed together do not all come
+// back to the origin at the same instant.
+const jittered = (ms) => Math.round(ms * (0.8 + Math.random() * 0.4));
+
+/**
+ * Reads a request body into one buffer, keeping no more than the limit: the
+ * stream is cancelled as soon as it goes over, without waiting for its end.
+ * Returns null for an oversized body.
+ */
+async function readBounded(stream) {
+  if (!stream) return new ArrayBuffer(0);
+  const reader = stream.getReader();
+  const chunks = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > MAX_BODY_BYTES) {
+      await reader.cancel().catch(() => {});
+      return null;
+    }
+    chunks.push(value);
+  }
+  const body = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) { body.set(chunk, offset); offset += chunk.byteLength; }
+  return body.buffer;
+}
+async function sendWithRetry(send, path, init) {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await send(path, { ...init, signal: AbortSignal.timeout(ORIGIN_TIMEOUT_MS) });
+    } catch (error) {
+      if (error?.name === 'TimeoutError' || attempt >= ORIGIN_RETRY_DELAYS_MS.length) throw error;
+      await sleep(jittered(ORIGIN_RETRY_DELAYS_MS[attempt]));
+    }
+  }
+}
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
@@ -28,13 +77,17 @@ export default {
           if (origin.protocol !== 'https:' || origin.pathname !== '/' || origin.username || origin.password || origin.search || origin.hash) throw new Error('invalid origin');
           send = (path, init) => fetch(`${origin.origin}${path}`, { ...init, headers: { ...init.headers, 'CF-Access-Client-Id': env.ACCESS_CLIENT_ID, 'CF-Access-Client-Secret': env.ACCESS_CLIENT_SECRET } });
         }
-        if (Number(request.headers.get('content-length') ?? 0) > 65536) return new Response('Too large', { status: 413 });
+        if (Number(request.headers.get('content-length') ?? 0) > MAX_BODY_BYTES) return new Response('Too large', { status: 413 });
         // Do not forward client credentials, cookies, host or redirects. The
         // visitor address comes only from Cloudflare, never from the request.
         const headers = { 'Content-Type': 'application/json' };
         const visitor = request.headers.get('CF-Connecting-IP');
         if (visitor) headers['X-Toscan-Client-Ip'] = visitor;
-        const upstream = await send(`${url.pathname}${url.search}`, { method: request.method, body: request.method === 'POST' ? request.body : undefined, headers, redirect: 'manual', signal: AbortSignal.timeout(40000) });
+        // The body is read once, bounded as it arrives, so a retry can send
+        // it again.
+        const body = request.method === 'POST' ? await readBounded(request.body) : undefined;
+        if (body === null) return new Response('Too large', { status: 413 });
+        const upstream = await sendWithRetry(send, `${url.pathname}${url.search}`, { method: request.method, body, headers, redirect: 'manual' });
         if (upstream.status >= 300 && upstream.status < 400) throw new Error('origin redirect');
         response = new Response(upstream.body, { status: upstream.status, headers: { 'Content-Type': kind === 'health' ? 'text/plain' : 'application/json', 'Cache-Control': 'no-store' } });
       } else if (url.pathname.startsWith('/tos-service-api/explorer/')) {

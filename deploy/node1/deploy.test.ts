@@ -100,6 +100,65 @@ describe('native deployment boundaries', () => {
       expect((await worker.fetch(new Request('https://scan.example/healthz'),env)).status).toBe(502);
     } finally { vi.unstubAllGlobals(); }
   });
+  it('Worker rides out a brief origin outage by sending the same read again', async () => {
+    vi.useFakeTimers();
+    const unreachable = () => Promise.reject(new TypeError('Network connection lost'));
+    const vpc = { fetch: vi.fn() };
+    const env = { ORIGIN_VPC: vpc, ASSETS: { fetch: vi.fn() } };
+    const run = async (request: Request) => {
+      const pending = worker.fetch(request, env);
+      await vi.runAllTimersAsync();
+      return pending;
+    };
+    try {
+      // Two failed attempts, then the origin is back: the visitor sees the answer,
+      // and every attempt carried the same body.
+      vpc.fetch.mockImplementationOnce(unreachable).mockImplementationOnce(unreachable).mockResolvedValueOnce(new Response('{"ok":true}'));
+      const recovered = await run(new Request('https://scan.example/tos-rpc/getMasterchainInfo', { method: 'POST', body: '{"seqno":7}' }));
+      expect(recovered.status).toBe(200);
+      expect(await recovered.text()).toBe('{"ok":true}');
+      expect(vpc.fetch).toHaveBeenCalledTimes(3);
+      for (const [, init] of vpc.fetch.mock.calls) expect(await new Response(init.body).text()).toBe('{"seqno":7}');
+      expect(recovered.headers.get('strict-transport-security')).toBe('max-age=31536000');
+
+      // A lasting outage ends after the bounded retries with the usual 502.
+      vpc.fetch.mockReset().mockImplementation(unreachable);
+      const down = await run(new Request('https://scan.example/tos-service-api/explorer/status'));
+      expect(down.status).toBe(502);
+      expect(vpc.fetch).toHaveBeenCalledTimes(5);
+
+      // An answer from the origin is final, whatever its status.
+      vpc.fetch.mockReset().mockResolvedValue(new Response('{"ok":false}', { status: 503 }));
+      expect((await run(new Request('https://scan.example/tos-service-api/explorer/status'))).status).toBe(503);
+      expect(vpc.fetch).toHaveBeenCalledTimes(1);
+
+      // A timeout may mean a slow origin, not an unreachable one: no second wait.
+      const timeout = Object.assign(new Error('timed out'), { name: 'TimeoutError' });
+      vpc.fetch.mockReset().mockRejectedValue(timeout);
+      expect((await run(new Request('https://scan.example/tos-service-api/explorer/status'))).status).toBe(502);
+      expect(vpc.fetch).toHaveBeenCalledTimes(1);
+
+      // A body over the limit is refused even without a declared length, as
+      // soon as it goes over: the stream never ends, and it is cancelled.
+      vpc.fetch.mockReset();
+      let cancelled = false;
+      let pulled = 0;
+      const endless = new ReadableStream({
+        pull(c) { pulled += 16384; c.enqueue(new Uint8Array(16384)); },
+        cancel() { cancelled = true; },
+      });
+      const big = await run(new Request('https://scan.example/tos-rpc/getMasterchainInfo', { method: 'POST', body: endless, duplex: 'half' } as RequestInit));
+      expect(big.status).toBe(413);
+      expect(cancelled).toBe(true);
+      expect(pulled).toBeLessThanOrEqual(65536 + 3 * 16384);
+      expect(vpc.fetch).not.toHaveBeenCalled();
+      // A body of exactly the limit is still sent.
+      vpc.fetch.mockReset().mockResolvedValue(new Response('{}'));
+      const exact = await run(new Request('https://scan.example/tos-rpc/getMasterchainInfo', { method: 'POST', body: new Uint8Array(65536) }));
+      expect(exact.status).toBe(200);
+      expect((await new Response(vpc.fetch.mock.calls[0]![1].body).arrayBuffer()).byteLength).toBe(65536);
+    } finally { vi.useRealTimers(); }
+  });
   it('renders capped, hardened units and loopback database settings without privileges', async () => {
     const out=await mkdtemp(join(tmpdir(),'toscan-units-'));
     execFileSync('python3',['deploy/node1/render.py',out]);
