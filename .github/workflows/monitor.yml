@@ -3,11 +3,14 @@ name: TOSCAN public monitor
 # Checks the public explorer from outside its host every few minutes. This is
 # operations, not a code gate: it never runs on pull requests.
 #
-# A failing run is the alert. GitHub notifies the account that last changed
-# this schedule, and the run opens one issue titled "Explorer monitor: public
-# site failing" (if none is open), which it closes again on the first passing
-# run. Scheduled runs can start late or be skipped under GitHub load, so this
-# is a backstop, not a precise uptime measurement.
+# A failing run opens one incident issue for the checked origin (unless one
+# is open), mentioning and assigning the logins in the repository variable
+# TOSCAN_MONITOR_NOTIFY, and the next passing run against the same origin
+# closes it. Issues are matched by a hidden per-origin marker, never by
+# title, so a drill against another origin never touches the public site's
+# incident. See docs/OPERATIONS.md for the notification setup and drill.
+# Scheduled runs can start late or be skipped under GitHub load, so this is a
+# backstop, not a precise uptime measurement.
 
 on:
   schedule:
@@ -29,7 +32,6 @@ concurrency:
 
 env:
   TOSCAN_MONITOR_ORIGIN: ${{ inputs.origin || vars.TOSCAN_MONITOR_ORIGIN || 'https://testnet-explorer.tos.network' }}
-  ISSUE_TITLE: "Explorer monitor: public site failing"
 
 jobs:
   check:
@@ -49,30 +51,11 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-        run: |
-          open=$(gh issue list --state open --search "\"$ISSUE_TITLE\" in:title" --json number --jq '.[0].number // empty')
-          if [ -n "$open" ]; then
-            echo "Issue #$open is already open"
-            exit 0
-          fi
-          {
-            echo "The scheduled check of $TOSCAN_MONITOR_ORIGIN failed at $(date -u +%FT%TZ)."
-            echo
-            echo "Run: $RUN_URL"
-            echo
-            echo '```'
-            tail -n 40 monitor.log
-            echo '```'
-            echo
-            echo "This issue closes itself on the next passing run."
-          } > issue.md
-          gh issue create --title "$ISSUE_TITLE" --body-file issue.md
+          TOSCAN_MONITOR_NOTIFY: ${{ vars.TOSCAN_MONITOR_NOTIFY }}
+        run: node deploy/monitor/incident.mjs open monitor.log
       - name: Close the incident issue after recovery
         if: success()
         env:
           GH_TOKEN: ${{ github.token }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-        run: |
-          for number in $(gh issue list --state open --search "\"$ISSUE_TITLE\" in:title" --json number --jq '.[].number'); do
-            gh issue close "$number" --comment "Recovered: the check passed at $(date -u +%FT%TZ). Run: $RUN_URL"
-          done
+        run: node deploy/monitor/incident.mjs resolve

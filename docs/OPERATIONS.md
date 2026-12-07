@@ -93,13 +93,29 @@ the public explorer from outside every 10 minutes with
 Each check is tried three times, 10 s apart, so the tunnel's few-second drops
 do not alert.
 
-- **Alert.** A failing run is the alert. GitHub notifies the account that last
-  changed the schedule. The run also opens one issue, "Explorer monitor:
-  public site failing", and the first passing run closes it with a comment.
+- **Incident.** A failing run opens one issue, "Explorer monitor: <origin>
+  failing", unless one is already open for that origin. The next passing run
+  against the same origin closes it with a comment. Issues are recognised by a
+  hidden per-origin marker in their body, never by title, so a person's issue
+  with a similar title is never counted or closed.
+- **Who is told.** GitHub only notifies people whose settings allow it:
+  - Set the repository variable `TOSCAN_MONITOR_NOTIFY` to the GitHub logins
+    on call, separated by spaces or commas. Each incident mentions and
+    assigns them. They must be able to be assigned in this repository
+    (collaborators); otherwise opening the incident fails, and only the red
+    run is left.
+  - They must keep issue notifications for mentions and assignments, by
+    email or on mobile, switched on.
+  - The account that last changed the schedule also gets failed-run
+    notifications, if Actions notifications are enabled for it.
+  - A failed run that nobody receives is not an alert. Check with a drill.
 - **Origin.** Set the repository variable `TOSCAN_MONITOR_ORIGIN` to check
   another origin; it defaults to the public testnet explorer.
-- **Testing the alert path.** Dispatch the workflow by hand with an `origin`
-  input that fails, then dispatch it again without one.
+- **Drill.** Dispatch the workflow by hand with an `origin` input that fails
+  (for example `https://example.com`). Confirm that the on-call logins
+  actually receive the incident, then close that drill issue by hand. A drill
+  incident is keyed to its own origin: it never opens, suppresses or closes
+  the public site's incident.
 - **Limits.** GitHub can start scheduled runs late or skip them, so this is a
   backstop rather than an uptime measurement. Host-only signals still need a
   check on the host itself: disk space, service restarts and the archive
