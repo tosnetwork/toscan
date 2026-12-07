@@ -418,6 +418,27 @@ suite("PostgreSQL projection", () => {
     await app.close();
   });
 
+  it("keeps chain-named system contract labels current without touching other labels", async () => {
+    const config = `-1:${"55".repeat(32)}`, elector = `-1:${"33".repeat(32)}`, moved = `-1:${"44".repeat(32)}`, treasury = `0:${"82".repeat(32)}`;
+    await db.pool.query("TRUNCATE explorer_address_labels");
+    await db.pool.query(`INSERT INTO explorer_address_labels(address,label,category,source,source_url,verified,updated_at)
+      VALUES($1,'Genesis Treasury','system','genesis manifest',NULL,true,1),($2,'Hand-named elector','system','operator registry',NULL,true,1)`, [treasury, moved]);
+    const entry = (address: string, label: string, param: number) => ({ address, label, category: "system" as const, source: `chain: config param ${param} at masterchain 7` });
+    await db.replaceSystemLabels([entry(config, "Config contract", 0), entry(elector, "Elector contract", 1)], 100);
+    const rows = async () => (await db.pool.query("SELECT address,label,source FROM explorer_address_labels ORDER BY address")).rows;
+    expect((await rows()).map((r) => r.label)).toEqual(["Elector contract", "Hand-named elector", "Config contract", "Genesis Treasury"]);
+    // The elector moves to an address another source already names: that label stays,
+    // and the old chain label is removed.
+    await db.replaceSystemLabels([entry(config, "Config contract", 0), entry(moved, "Elector contract", 1)], 200);
+    expect((await rows()).map((r) => `${r.address.slice(0, 4)} ${r.label}`)).toEqual(["-1:4 Hand-named elector", "-1:5 Config contract", "0:82 Genesis Treasury"]);
+    await expect(db.replaceSystemLabels([{ ...entry(config, "Config contract", 0), source: "operator registry" }])).rejects.toThrow(/chain configuration/);
+    await expect(db.replaceSystemLabels([])).rejects.toThrow(/No system labels/);
+    const app = buildServer(db, new Metrics());
+    const search = await app.inject("/explorer/search?q=Config%20contract");
+    expect(search.json().result).toMatchObject({ kind: "label", result: { address: config } });
+    await app.close();
+  });
+
   it("discovers assets and atomically refreshes owner positions", async () => {
     const owner = `0:${"99".repeat(32)}`;
     const master = `0:${"aa".repeat(32)}`;

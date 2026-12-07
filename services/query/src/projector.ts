@@ -11,6 +11,7 @@ import type { ContractIndexProgress } from "./db.js";
 import { pqSignatures } from "./pq.js";
 import type { PqSignatures } from "./pq.js";
 import { TosRpc, TosRpcError } from "./rpc.js";
+import { readSystemLabels } from "./systemLabels.js";
 import type { ContractListResponse, DnsDomainHistoryResponse, ExplorerAsset, ExplorerContract, ExplorerStakingResponse, GovernanceSnapshot, TokenData, BlockId, ValidatorSetSnapshot, ValidatorSetConfig } from "./types.js";
 
 export function unavailablePqSignatures(error: unknown): { signatures: []; signatures_available: false; signature_unavailable_reason: string } {
@@ -152,6 +153,9 @@ export class Projector {
       }
       await this.syncValidators(headSeqno);
       await this.syncGovernance(headSeqno);
+      // Advisory: names for system contracts must not fail the projection.
+      await readSystemLabels(this.rpc, headSeqno).then((labels) => this.db.replaceSystemLabels(labels))
+        .catch((error: unknown) => console.warn("system contract labels not refreshed", error instanceof Error ? error.message : error));
       this.lastContractSync = Date.now();
     }
     await this.syncAssets();

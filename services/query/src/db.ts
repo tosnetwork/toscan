@@ -5,6 +5,9 @@ const { Pool } = pg;
 const SCHEMA_VERSION = 15;
 
 /** The newest due attribution block of one queue, given the parameter numbers of the time and of the retry flag. */
+/** Source prefix of labels taken from chain configuration. */
+export const CHAIN_CONFIG_SOURCE = "chain: config param ";
+
 export function attributionCandidate(time: number, retry: number): string {
   return `SELECT workchain,shard,seqno FROM explorer_blocks WHERE workchain=-1 AND attribution_status='unavailable'
           AND attribution_retry_at<=$${time} AND (attribution_attempts>0)=$${retry}
@@ -764,6 +767,34 @@ export class ProjectionDb {
       await client.query("COMMIT");
     } catch (error) {
       await client.query("ROLLBACK");
+      throw error;
+    } finally {
+      client.release();
+    }
+  }
+
+  /**
+   * Stores the chain-named system contracts. These labels replace only
+   * earlier labels from chain configuration, never another source's (even
+   * one also filed as "system"), and one whose address the configuration no
+   * longer names is removed.
+   */
+  async replaceSystemLabels(labels: import("./systemLabels.js").SystemLabel[], now = Math.floor(Date.now() / 1000)): Promise<void> {
+    if (!labels.length) throw new Error("No system labels");
+    if (labels.some((entry) => !entry.source.startsWith(CHAIN_CONFIG_SOURCE))) throw new Error("System labels must come from chain configuration");
+    const client = await this.pool.connect();
+    try {
+      await client.query("BEGIN");
+      await client.query("DELETE FROM explorer_address_labels WHERE source LIKE $2 AND NOT (address = ANY($1::text[]))", [labels.map((entry) => entry.address), `${CHAIN_CONFIG_SOURCE}%`]);
+      for (const entry of labels) {
+        await client.query(`INSERT INTO explorer_address_labels(address,label,category,source,source_url,verified,updated_at)
+          VALUES ($1,$2,'system',$3,NULL,true,$4)
+          ON CONFLICT (address) DO UPDATE SET label=EXCLUDED.label,source=EXCLUDED.source,verified=true,updated_at=EXCLUDED.updated_at
+          WHERE explorer_address_labels.source LIKE $5`, [entry.address, entry.label, entry.source, now, `${CHAIN_CONFIG_SOURCE}%`]);
+      }
+      await client.query("COMMIT");
+    } catch (error) {
+      await client.query("ROLLBACK").catch(() => undefined);
       throw error;
     } finally {
       client.release();
