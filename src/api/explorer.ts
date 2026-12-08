@@ -1,4 +1,4 @@
-import { decodeNodeTokenData, decodeNodeTokenPositions } from "../../services/query/src/nodeTokens";
+import { decodeNodeNftPositions, decodeNodeTokenData, decodeNodeTokenPositions } from "../../services/query/src/nodeTokens";
 import { HttpClient } from "./http";
 import { PqExplorer } from "./pqExplorer";
 import type { DecodedConfig } from "./pq";
@@ -40,7 +40,6 @@ import type {
   ListResponse,
   MasterchainInfo,
   NetworkAnalytics,
-  NftPosition,
   NominatorPoolData,
   NominatorPoolDetail,
   Page,
@@ -1015,7 +1014,8 @@ export async function getAccount(address: string): Promise<AccountDetail> {
       optional(rpc.call<unknown>("getAccountAgents", { address }).then((value) => listResult<AccountAgent>(value, "agents")), []),
       optional(rpc.call<unknown>("getAccountEvents", { address, limit: 50 }).then((value) => listResult<WalletEvent>(value, "events")), []),
       optional(rpc.call<unknown>("getAccountTokens", { address, limit: 100 }), { tokens: [] }).then(decodeNodeTokenPositions),
-      optional(rpc.call<unknown>("getAccountNfts", { address, limit: 100 }).then((value) => listResult<NftPosition>(value, "nfts")), []),
+      // Decoded like the projector, so raw addresses read in canonical lower case.
+      optional(rpc.call<unknown>("getAccountNfts", { address, limit: 100 }).then((value) => decodeNodeNftPositions(Array.isArray(value) ? { nfts: value } : value)), []),
       optional(listIndexedTransactions(0, 50, address), {
         items: [], total: 0, offset: 0, limit: 50, complete: false,
       }),

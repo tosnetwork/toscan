@@ -167,6 +167,23 @@ install -d -m 0755 /opt/toscan/network
 install -m 0644 <APPROVED_PUBLIC_GLOBAL_CONFIG> /opt/toscan/network/global.config.json
 ```
 
+The public global config may list no lite servers, and the lite client and the
+proof verifier both need one. Build a lite-client config that names only the
+local node's lite server, from its public key (never the keyring or a private
+key). `rpc-config` refuses an existing output, so write to a new path:
+
+```bash
+python3 /opt/tos-testnet/scripts/testnet-operator.py rpc-config \
+  --global-config /opt/toscan/network/global.config.json \
+  --liteserver-pub /var/lib/tos/fullnode/console-client/liteserver.pub \
+  --port 30003 --out /opt/toscan/network/lite-client.local.json
+chmod 0644 /opt/toscan/network/lite-client.local.json
+runuser -u toscan-source -- python3 -c 'import json;d=json.load(open("/opt/toscan/network/lite-client.local.json"));assert d["liteservers"],"no lite server"'
+```
+
+Point `QUERY_GLOBAL_CONFIG` at this file in `query.env` (section 4), so Query's
+`lite-client` reads blocks from the local node too.
+
 ## 4. Database and secret configuration (coordinator, root)
 
 Render only explorer units. This does not start anything:
@@ -233,6 +250,44 @@ packages instead of reading every old block over RPC (measured on the testnet
 explorer host: 7.3 heights/s, against 0.8–3 over RPC). `toscan-archive.service` maintains that cache; see section 8.
 Without the cache, or for heights it does not hold yet, the source reads over RPC
 as before. Omit the key to turn replay off.
+
+Nominator Pool figures need a proof verifier. The source records a pool only
+from a snapshot it has proven; without a `proof_verifier` section it recognises
+the pool by code hash, refuses every snapshot ("no authoritative pool snapshot:
+no proof_verifier is configured") and retries it indefinitely, so the explorer
+shows no pools. To provision it, as root:
+
+1. Build `tos-proof-verify` from the TOS revision the local node runs (its
+   `validator-engine -V` commit) and install it as
+   `/opt/toscan/tools/tos-proof-verify` (root, 0755).
+2. Take the zerostate from the node's `static/` directory, named by the
+   upper-case hex of the global config's `zero_state.file_hash`. Check that its
+   SHA-256 equals that hash, using the global config published on
+   tos.network rather than a local copy.
+3. `/opt/toscan/tools/tos-proof-verify anchor --zerostate <file> > /tmp/proof-anchor.json`.
+   Continue only if it exits 0 and the file is not empty; confirm the anchor's
+   `root_hash` and `file_hash` match the global config, then install it with
+   `install -o toscan-source -g toscan-source -m 0400 /tmp/proof-anchor.json /var/lib/toscan-source/proof-anchor.json`.
+4. Add to `explorer.json`:
+
+```json
+"proof_verifier": {
+  "executable": "/opt/toscan/tools/tos-proof-verify",
+  "anchor_file": "/var/lib/toscan-source/proof-anchor.json",
+  "liteserver_config": "/opt/toscan/network/lite-client.local.json",
+  "live_state_file": "/var/lib/toscan-source/proof-live-state.json",
+  "live_max_age_seconds": 600
+}
+```
+
+`liteserver_config` is the local lite-client config built in section 3; the
+verifier needs at least one lite server in it. Restart `toscan-source`. The
+pool appears in `/explorer/staking` within the next contract sync; until then,
+`journalctl -u toscan-source` shows why a pool snapshot was refused.
+
+Keep every file in `/var/lib/toscan-source` directly in that directory.
+`backup.py` archives only regular files there and refuses a subdirectory, so a
+directory such as `proof/` makes every backup fail and turns host health red.
 
 `render.py` assumes the node runs as `tos` with its data in
 `/var/lib/tos/fullnode`; pass `--node-user` and `--node-dir` otherwise. The cache
