@@ -42,10 +42,13 @@ const roundProgress = computed(() => validatorRoundProgress(activeSet.value?.uti
 const remaining = computed(() => formatRemaining((activeSet.value?.utime_until ?? 0) - now.value));
 const staking = computed(() => data.value?.staking ?? null);
 const latestCycle = computed(() => staking.value?.latest_cycle ?? null);
-const stakeValue = computed(() => staking.value?.current_election_available
-  ? staking.value.current_election_stake
+// Election id 0 means no election is open, even when the Elector's state is
+// published: show the latest realized cycle then, not an empty election.
+const electionOpen = computed(() => Boolean(staking.value?.current_election_available && staking.value.active_election_id !== 0));
+const stakeValue = computed(() => electionOpen.value
+  ? staking.value?.current_election_stake
   : latestCycle.value?.total_stake);
-const stakeLabel = computed(() => staking.value?.current_election_available ? "Current election stake" : "Latest realized stake");
+const stakeLabel = computed(() => electionOpen.value ? "Current election stake" : "Latest realized stake");
 const realizedApr = computed(() => formatAnnualRate(latestCycle.value?.annualized_apr));
 
 watch([setKind, query, sort, pageSize], () => { offset.value = 0; });
@@ -76,7 +79,7 @@ async function moveSetFocus(kind: "current" | "next"): Promise<void> {
       <template v-if="data">
         <section class="metric-strip validator-metrics" aria-label="Validator network summary">
           <div><small>Active validators</small><strong>{{ formatInteger(currentCount) }}</strong><span>{{ data.validator_set?.main ?? 0 }} masterchain validators</span></div>
-          <div><small>{{ stakeLabel }}</small><strong>{{ formatTos(stakeValue) }}</strong><span>{{ staking?.current_election_available ? `${formatInteger(staking.current_participants)} election participants` : latestCycle ? `Election ${latestCycle.election_id}` : 'Elector evidence unavailable' }}</span></div>
+          <div><small>{{ stakeLabel }}</small><strong>{{ formatTos(stakeValue) }}</strong><span>{{ electionOpen && staking ? `${formatInteger(staking.current_participants)} election participants` : latestCycle ? `Election ${latestCycle.election_id}` : 'Elector evidence unavailable' }}</span></div>
           <div><small>Latest realized network APR</small><strong>{{ realizedApr }}</strong><span>{{ latestCycle ? `Completed election ${latestCycle.election_id}` : 'Awaiting a completed reward cycle' }}</span></div>
           <div><small>Observed proof signatures</small><strong>{{ data.signatures_available === false ? "—" : formatInteger(data.signature_count ?? data.signatures.length) }}</strong><span>Masterchain block {{ formatInteger(data.observed_mc_seqno) }}</span></div>
         </section>

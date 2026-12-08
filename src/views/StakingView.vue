@@ -13,6 +13,9 @@ import { ANNUAL_RATE_DISPLAY_LIMIT, compact, formatAnnualRate, formatDate, forma
 
 const { data, loading, error, refresh } = useAsyncData(getStakingData, [], { refreshInterval: 15_000 });
 const latestCycle = computed(() => data.value?.cycles[0] ?? null);
+// The Elector publishes its current-election state even between elections;
+// election id 0 means none is open, so its stake and minimum are not figures.
+const electionOpen = computed(() => Boolean(data.value?.current_election_available && data.value.active_election_id !== 0));
 const cycleChart = computed(() => [...(data.value?.cycles ?? [])].reverse());
 
 function percent(value: number | null | undefined): string {
@@ -30,10 +33,10 @@ function percent(value: number | null | undefined): string {
     <LoadState :loading="loading" :error="error" @retry="refresh">
       <template v-if="data">
         <section class="metric-strip" aria-label="Staking summary">
-          <div><small>Current election stake</small><strong>{{ data.current_election_available ? formatTos(data.current_election_stake) : '—' }}</strong><span>{{ data.current_election_available ? `${formatInteger(data.current_participants)} participants` : 'No active election published' }}</span></div>
+          <div><small>Current election stake</small><strong>{{ electionOpen ? formatTos(data.current_election_stake) : '—' }}</strong><span>{{ !data.current_election_available ? 'No active election published' : electionOpen ? `${formatInteger(data.current_participants)} participants · minimum ${formatTos(data.minimum_stake)}` : 'No election open' }}</span></div>
           <div><small>Latest realized network APR</small><strong>{{ formatAnnualRate(latestCycle?.annualized_apr) }}</strong><span>{{ latestCycle ? `Election ${latestCycle.election_id}` : 'Awaiting a completed cycle' }}</span></div>
           <div><small>Nominator Pool stake</small><strong>{{ formatTos(data.total_pool_stake) }}</strong><span>{{ formatInteger(data.active_pools) }} active of {{ formatInteger(data.pools) }} pools</span></div>
-          <div><small>Nominators</small><strong>{{ formatInteger(data.nominators) }}</strong><span>Minimum {{ formatTos(data.minimum_stake) }}</span></div>
+          <div><small>Nominators</small><strong>{{ formatInteger(data.nominators) }}</strong><span>Across {{ formatInteger(data.pools) }} pools</span></div>
         </section>
 
         <section v-if="data.effective_stake" class="surface stake-cap-disclosure" :class="{ 'stake-cap-disclosure--binding': data.effective_stake.surplus_earns === false }" role="note" aria-labelledby="effective-stake-title">
