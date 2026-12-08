@@ -36,3 +36,17 @@ it("keeps the preview's agent count in step with its principal entries", () => {
   const account = getPreviewAccount(previewAddress);
   expect(account.capability?.agent_count).toBe(account.agents.length);
 });
+
+it("shows positions under canonical lower-case raw addresses", async () => {
+  // The wallet index returns raw addresses in upper case.
+  const upper = (n: string) => `0:${n.repeat(64)}`;
+  call.mockImplementation(async (method: string) => {
+    if (method === "getAddressInformation") return { balance: "1", state: "active" };
+    if (method === "getAccountTokens") return { tokens: [{ token_master: upper("A"), token_wallet: upper("B"), last_lt: "2" }] };
+    if (method === "getAccountNfts") return { nfts: [{ nft_item: upper("C"), collection: upper("D"), last_lt: "3" }] };
+    return [];
+  });
+  const account = await getAccount(address);
+  expect(account.tokens[0]).toMatchObject({ token_master: `0:${"a".repeat(64)}`, token_wallet: `0:${"b".repeat(64)}` });
+  expect(account.nfts[0]).toMatchObject({ nft_item: `0:${"c".repeat(64)}`, collection: `0:${"d".repeat(64)}` });
+});

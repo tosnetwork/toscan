@@ -234,6 +234,41 @@ explorer host: 7.3 heights/s, against 0.8–3 over RPC). `toscan-archive.service
 Without the cache, or for heights it does not hold yet, the source reads over RPC
 as before. Omit the key to turn replay off.
 
+Nominator Pool figures need a proof verifier. The source records a pool only
+from a snapshot it has proven; without a `proof_verifier` section it recognises
+the pool by code hash, refuses every snapshot ("no authoritative pool snapshot:
+no proof_verifier is configured") and retries it indefinitely, so the explorer
+shows no pools. To provision it, as root:
+
+1. Build `tos-proof-verify` from the TOS revision the local node runs (its
+   `validator-engine -V` commit) and install it as
+   `/opt/toscan/tools/tos-proof-verify` (root, 0755).
+2. Take the zerostate from the node's `static/` directory, named by the
+   upper-case hex of the global config's `zero_state.file_hash`. Check that its
+   SHA-256 equals that hash, using the global config published on
+   tos.network rather than a local copy.
+3. `tos-proof-verify anchor --zerostate <file> > /var/lib/toscan-source/proof-anchor.json`,
+   then confirm the anchor's `root_hash` and `file_hash` match the global
+   config, and set it to toscan-source, 0400.
+4. Add to `explorer.json`:
+
+```json
+"proof_verifier": {
+  "executable": "/opt/toscan/tools/tos-proof-verify",
+  "anchor_file": "/var/lib/toscan-source/proof-anchor.json",
+  "liteserver_config": "/opt/toscan/network/lite-client.local.json",
+  "live_state_file": "/var/lib/toscan-source/proof-live-state.json",
+  "live_max_age_seconds": 600
+}
+```
+
+and restart `toscan-source`. The pool appears in `/explorer/staking` within the
+next contract sync.
+
+Keep every file in `/var/lib/toscan-source` directly in that directory.
+`backup.py` archives only regular files there and refuses a subdirectory, so a
+directory such as `proof/` makes every backup fail and turns host health red.
+
 `render.py` assumes the node runs as `tos` with its data in
 `/var/lib/tos/fullnode`; pass `--node-user` and `--node-dir` otherwise. The cache
 service runs as the node account because the packages are readable only by it.

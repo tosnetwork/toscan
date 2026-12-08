@@ -207,7 +207,13 @@ sudo systemctl restart toscan-query toscan-edge
   stored by an earlier release kept raw addresses in the upper-case hex the
   wallet index prints; they are lowered in place (assets, positions and
   position history), so the first scan after the upgrade records no ownership
-  change for holdings that did not change. It needs no operator action.
+  change for holdings that did not change. It needs no operator action, but it
+  is one transaction that rewrites those three tables: Query does not listen
+  until it commits, and PostgreSQL needs WAL headroom for a full copy of the
+  rewritten rows (measured: 58.7 s and about 2 GiB of WAL for 50,000 assets,
+  100,000 positions and 500,000 position events). Stop the old Query before
+  the new one starts, so the old projector cannot write upper-case keys back,
+  and keep the backup taken before the upgrade until the new release is serving.
 - The pending accounts are scanned once the upstream answers from a complete
   index; nothing has to be reset.
 
