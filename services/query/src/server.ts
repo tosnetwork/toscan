@@ -282,6 +282,17 @@ interface ReadinessOptions {
   maxStaleSeconds: number;
 }
 
+/** Most tokens sharing one exact symbol or name that a search returns. */
+const SEARCH_CANDIDATE_LIMIT = 20;
+
+/** "Name (SYMBOL)" when a token has both, else whichever it has. */
+function assetTitle(row: QueryResultRow): string {
+  const name = typeof row.data?.token_name === "string" && row.data.token_name ? row.data.token_name : null;
+  const symbol = typeof row.data?.token_symbol === "string" && row.data.token_symbol ? row.data.token_symbol : null;
+  if (name && symbol && name !== symbol) return `${name} (${symbol})`;
+  return name ?? symbol ?? String(row.kind);
+}
+
 export function buildServer(
   db: ProjectionDb,
   metrics: Metrics,
@@ -1145,8 +1156,9 @@ export function buildServer(
         `SELECT address,kind,data FROM explorer_assets
          WHERE address LIKE $1
             OR lower(COALESCE(data->>'token_name',data->>'token_symbol','')) LIKE $1
-         ORDER BY updated_at DESC LIMIT 4`,
-        [prefix],
+            OR lower(COALESCE(data->>'token_symbol','')) LIKE $1
+         ORDER BY lower(COALESCE(data->>'token_symbol',''))=$2 DESC,updated_at DESC LIMIT 4`,
+        [prefix, q.toLowerCase()],
       ),
       db.pool.query("SELECT hash,account,lt::text FROM explorer_transactions WHERE lower(hash) LIKE $1 ORDER BY indexed_at DESC LIMIT 3", [prefix]),
       db.pool.query("SELECT DISTINCT ON (hash) hash,kind,source,destination FROM explorer_messages WHERE lower(hash) LIKE $1 ORDER BY hash,created_lt DESC LIMIT 3", [prefix]),
@@ -1164,7 +1176,7 @@ export function buildServer(
       ...domains.rows.map((row) => ({ kind: "domain", title: row.name, subtitle: row.status, value: row.address, route: `/domain/${row.name}` })),
       ...labels.rows.map((row) => ({ kind: "label", title: row.label, subtitle: row.category, value: row.address, route: `/address/${row.address}` })),
       ...contracts.rows.map((row) => ({ kind: "contract", title: row.data?.name ?? row.kind, subtitle: row.status ?? row.kind, value: row.address, route: routeForContract(row.kind, row.address) })),
-      ...assets.rows.map((row) => ({ kind: "asset", title: row.data?.token_name ?? row.data?.token_symbol ?? row.kind, subtitle: row.kind, value: row.address, route: `/token/${row.address}` })),
+      ...assets.rows.map((row) => ({ kind: "asset", title: assetTitle(row), subtitle: row.kind, value: row.address, route: `/token/${row.address}` })),
       ...transactions.rows.map((row) => ({ kind: "transaction", title: row.hash, subtitle: `LT ${row.lt}`, value: row.hash, route: `/tx/${row.account}/${row.lt}/${row.hash}` })),
       ...messages.rows.map((row) => ({ kind: "message", title: row.hash, subtitle: row.kind, value: row.hash, route: `/message/${row.hash}` })),
       ...blocks.rows.map((row) => ({ kind: "block", title: `Block ${row.seqno}`, subtitle: row.root_hash, value: String(row.seqno), route: `/block/${row.workchain}/${row.shard}/${row.seqno}` })),
@@ -1204,6 +1216,22 @@ export function buildServer(
     if (foundLabel.rows[0]) {
       return { ok: true, result: { kind: "label", result: { ...foundLabel.rows[0], updated_at: Number(foundLabel.rows[0].updated_at) } } };
     }
+    // A token's exact symbol or name leads to it when no other token shares it.
+    // When several share it, none is chosen: they are returned as candidates,
+    // whatever the query's length and however many other records match.
+    let candidates: { kind: "asset"; title: string; subtitle: string; value: string; route: string }[] = [];
+    if (!ADDRESS.test(q)) {
+      const named = await db.pool.query(
+        `SELECT a.*,(SELECT count(*) FROM explorer_asset_positions p WHERE p.asset_address=a.address) holder_count
+         FROM explorer_assets a
+         WHERE a.kind IN ('token','nft_collection')
+           AND (lower(COALESCE(a.data->>'token_symbol',''))=$1 OR lower(COALESCE(a.data->>'token_name',a.data->>'token_symbol',''))=$1)
+         ORDER BY holder_count DESC,a.address LIMIT ${SEARCH_CANDIDATE_LIMIT}`,
+        [q.toLowerCase()],
+      );
+      if (named.rows.length === 1) return { ok: true, result: { kind: "asset", result: asset(named.rows[0]) } };
+      candidates = named.rows.map((row) => ({ kind: "asset" as const, title: assetTitle(row), subtitle: row.kind, value: row.address, route: `/token/${row.address}` }));
+    }
     if (ADDRESS.test(q)) {
       const foundAsset = await db.pool.query(
         `SELECT a.*,(SELECT count(*) FROM explorer_asset_positions p WHERE p.asset_address=a.address) holder_count
@@ -1213,7 +1241,7 @@ export function buildServer(
       const foundContract = await db.pool.query("SELECT * FROM explorer_contracts WHERE address=$1", [q.toLowerCase()]);
       if (foundContract.rows[0]) return { ok: true, result: { kind: "contract", result: contract(foundContract.rows[0]) } };
     }
-    return { ok: true, result: null };
+    return { ok: true, result: null, candidates };
   });
 
   return app;
