@@ -1,10 +1,33 @@
 import { describe, expect, it } from "vitest";
-import { compact, formatAnnualRate, formatTos, ratioPercent, statusTone } from "./format";
+import { compact, formatAnnualRate, formatDate, formatTos, ratioPercent, statusTone } from "./format";
 
 describe("format helpers", () => {
   it("formats base units without losing bigint precision", () => {
     expect(formatTos("2847350000000")).toBe("2,847.35");
     expect(ratioPercent("90071992547409930", "180143985094819860")).toBe(50);
+  });
+
+  it("shows exact fees at full precision and never shortens a nonzero amount to zero", () => {
+    // Fees taken from live transactions.
+    expect(formatTos("767000", 9)).toBe("0.000767");
+    expect(formatTos("24595018", 9)).toBe("0.024595018");
+    expect(formatTos("24595018")).toBe("0.0245");
+    expect(formatTos("50000")).toBe("<0.0001");
+    expect(formatTos("1", 9)).toBe("0.000000001");
+    expect(formatTos("0")).toBe("0");
+    expect(formatTos("1000000000", 0)).toBe("1");
+    expect(formatTos("5", 0)).toBe("<1");
+  });
+
+  it("names the time zone of a timestamp", () => {
+    // Whatever the runner's zone (including offsets such as GMT+5:30), the
+    // formatted time ends with that zone's name for the same instant.
+    const instant = 1796719457;
+    const zone = new Intl.DateTimeFormat("en-US", { timeZoneName: "short" })
+      .formatToParts(new Date(instant * 1000)).find((part) => part.type === "timeZoneName")?.value;
+    expect(zone).toBeTruthy();
+    expect(formatDate(instant)).toMatch(/2026, \d\d:\d\d:17 [AP]M /);
+    expect(formatDate(instant).endsWith(` ${zone}`)).toBe(true);
   });
 
   it("keeps short identities intact and compacts long ones", () => {
