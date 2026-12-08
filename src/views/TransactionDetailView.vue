@@ -46,7 +46,7 @@ const execution = computed(() => {
               <div><dt>Account</dt><dd><RouterLink class="mono detail-link" :to="{ name: 'address', params: { address: data.account } }">{{ compact(data.account, 12, 10) }}</RouterLink></dd></div>
               <div><dt>Logical time</dt><dd class="mono">{{ data.lt }}</dd></div>
               <div><dt>Timestamp</dt><dd>{{ formatDate(data.time) }}</dd></div>
-              <div><dt>Total fee</dt><dd>{{ data.raw.fee ? `${formatTos(data.raw.fee)} TOS` : "Not reported" }}</dd></div>
+              <div><dt>Total fee</dt><dd>{{ data.raw.fee ? `${formatTos(data.raw.fee, 9)} TOS` : "Not reported" }}</dd></div>
               <div v-if="data.block"><dt>Block</dt><dd><RouterLink class="detail-link" :to="{ name: 'block', params: data.block }">{{ data.block.workchain }}:{{ compact(data.block.shard, 7, 5) }}:{{ data.block.seqno }}</RouterLink></dd></div>
               <div><dt>Inbound messages</dt><dd>{{ data.raw.in_msg ? 1 : 0 }}</dd></div>
               <div><dt>Outbound messages</dt><dd>{{ data.raw.out_msgs?.length ?? 0 }}</dd></div>
@@ -62,7 +62,7 @@ const execution = computed(() => {
                   <div><dt>Kind</dt><dd>{{ data.raw.in_msg.kind }}</dd></div>
                   <div v-if="data.raw.in_msg.source"><dt>From</dt><dd><RouterLink class="mono detail-link" :to="{ name: 'address', params: { address: data.raw.in_msg.source } }">{{ compact(data.raw.in_msg.source, 10, 8) }}</RouterLink></dd></div>
                   <div v-if="data.raw.in_msg.destination"><dt>To</dt><dd><RouterLink class="mono detail-link" :to="{ name: 'address', params: { address: data.raw.in_msg.destination } }">{{ compact(data.raw.in_msg.destination, 10, 8) }}</RouterLink></dd></div>
-                  <div v-if="data.raw.in_msg.value"><dt>Value</dt><dd>{{ formatTos(data.raw.in_msg.value) }} TOS</dd></div>
+                  <div v-if="data.raw.in_msg.value"><dt>Value</dt><dd>{{ formatTos(data.raw.in_msg.value, 9) }} TOS</dd></div>
                   <div v-if="data.raw.in_msg.created_lt"><dt>Created LT</dt><dd class="mono">{{ data.raw.in_msg.created_lt }}</dd></div>
                 </dl>
               </template>
@@ -72,7 +72,7 @@ const execution = computed(() => {
               <small>Outbound messages · {{ data.raw.out_msgs?.length ?? 0 }}</small>
               <article v-for="(message, index) in data.raw.out_msgs ?? []" :key="message.hash ?? index" class="message-item">
                 <p class="mono"><RouterLink v-if="message.hash" class="detail-link" :to="{ name: 'message', params: { hash: message.hash } }">{{ message.hash }}</RouterLink><template v-else>Message {{ index + 1 }}</template></p>
-                <span>{{ message.kind }}<template v-if="message.value"> · {{ formatTos(message.value) }} TOS</template></span>
+                <span>{{ message.kind }}<template v-if="message.value"> · {{ formatTos(message.value, 9) }} TOS</template></span>
                 <span v-if="message.destination">To <RouterLink class="mono detail-link" :to="{ name: 'address', params: { address: message.destination } }">{{ compact(message.destination, 10, 8) }}</RouterLink></span>
               </article>
               <p v-if="!data.raw.out_msgs?.length" class="muted">No outbound messages.</p>

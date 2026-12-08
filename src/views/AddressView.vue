@@ -62,7 +62,7 @@ const fingerprint = computed(() => data.value ? JSON.stringify([data.value.info.
               <span class="entity-glyph entity-glyph--transaction"><AppIcon name="transaction" :size="18" /></span>
               <div class="event-main"><strong>{{ event.transfers?.[0]?.comment || "Account transaction" }}</strong><span class="mono">{{ compact(event.hash, 11, 7) }}</span></div>
               <div v-if="event.transfers?.[0]" class="event-transfer"><StatusBadge :status="event.transfers[0].direction" /><strong>{{ event.transfers[0].direction === 'incoming' ? '+' : '−' }}{{ formatTos(event.transfers[0].amount) }} TOS</strong></div>
-              <div class="event-time"><strong>{{ timeAgo(event.timestamp) }}</strong><small>Fee {{ formatTos(event.fee) }} TOS</small></div>
+              <div class="event-time"><strong>{{ timeAgo(event.timestamp) }}</strong><small>Fee {{ formatTos(event.fee, 9) }} TOS</small></div>
             </article>
             <p v-if="!data.events.length" class="inline-empty">No wallet-index events are available for this account.</p>
           </div>

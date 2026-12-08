@@ -34,7 +34,7 @@ const { data, loading, error, refresh } = useAsyncData(() => getMessage(hash.val
                 <dl class="detail-list detail-list--compact">
                   <div v-if="occurrence.source"><dt>Source</dt><dd><RouterLink class="mono detail-link" :to="{ name: 'address', params: { address: occurrence.source } }">{{ compact(occurrence.source, 12, 10) }}</RouterLink></dd></div>
                   <div v-if="occurrence.destination"><dt>Destination</dt><dd><RouterLink class="mono detail-link" :to="{ name: 'address', params: { address: occurrence.destination } }">{{ compact(occurrence.destination, 12, 10) }}</RouterLink></dd></div>
-                  <div><dt>Value</dt><dd>{{ occurrence.value ? `${formatTos(occurrence.value)} TOS` : "Not reported" }}</dd></div>
+                  <div><dt>Value</dt><dd>{{ occurrence.value ? `${formatTos(occurrence.value, 9)} TOS` : "Not reported" }}</dd></div>
                   <div><dt>Transaction</dt><dd><RouterLink class="mono detail-link" :to="{ name: 'transaction', params: { account: occurrence.account, lt: occurrence.transaction_lt, hash: occurrence.transaction_hash } }">{{ compact(occurrence.transaction_hash, 12, 10) }}</RouterLink></dd></div>
                   <div><dt>Block</dt><dd><RouterLink class="detail-link" :to="{ name: 'block', params: { workchain: occurrence.workchain, shard: occurrence.shard, seqno: occurrence.seqno } }">{{ occurrence.workchain }}:{{ compact(occurrence.shard, 7, 5) }}:{{ occurrence.seqno }}</RouterLink></dd></div>
                 </dl>

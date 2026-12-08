@@ -12,6 +12,10 @@ export function formatTos(value: string | number | bigint | undefined, maximumFr
     const divisor = 10n ** BigInt(TOS_DECIMALS);
     const whole = raw / divisor;
     const fractional = (raw % divisor).toString().padStart(TOS_DECIMALS, "0").slice(0, maximumFractionDigits);
+    // A nonzero amount must never read as zero once shortened.
+    if (raw > 0n && whole === 0n && !Number(fractional)) {
+      return maximumFractionDigits > 0 ? `<0.${"0".repeat(maximumFractionDigits - 1)}1` : "<1";
+    }
     return `${whole.toLocaleString()}${fractional && Number(fractional) ? `.${fractional.replace(/0+$/, "")}` : ""}`;
   } catch {
     return Number(value).toLocaleString(undefined, { maximumFractionDigits });
@@ -61,6 +65,7 @@ export function formatDate(unixSeconds?: number): string {
     hour: "2-digit",
     minute: "2-digit",
     second: "2-digit",
+    timeZoneName: "short",
   }).format(new Date(unixSeconds * 1000));
 }
 
