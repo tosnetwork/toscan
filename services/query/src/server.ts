@@ -282,6 +282,9 @@ interface ReadinessOptions {
   maxStaleSeconds: number;
 }
 
+/** Most tokens sharing one exact symbol or name that a search returns. */
+const SEARCH_CANDIDATE_LIMIT = 20;
+
 /** "Name (SYMBOL)" when a token has both, else whichever it has. */
 function assetTitle(row: QueryResultRow): string {
   const name = typeof row.data?.token_name === "string" && row.data.token_name ? row.data.token_name : null;
@@ -1213,18 +1216,21 @@ export function buildServer(
     if (foundLabel.rows[0]) {
       return { ok: true, result: { kind: "label", result: { ...foundLabel.rows[0], updated_at: Number(foundLabel.rows[0].updated_at) } } };
     }
-    // A token's exact symbol or name leads to it when no other token shares it;
-    // otherwise the search page offers the candidates.
+    // A token's exact symbol or name leads to it when no other token shares it.
+    // When several share it, none is chosen: they are returned as candidates,
+    // whatever the query's length and however many other records match.
+    let candidates: { kind: "asset"; title: string; subtitle: string; value: string; route: string }[] = [];
     if (!ADDRESS.test(q)) {
       const named = await db.pool.query(
         `SELECT a.*,(SELECT count(*) FROM explorer_asset_positions p WHERE p.asset_address=a.address) holder_count
          FROM explorer_assets a
          WHERE a.kind IN ('token','nft_collection')
            AND (lower(COALESCE(a.data->>'token_symbol',''))=$1 OR lower(COALESCE(a.data->>'token_name',a.data->>'token_symbol',''))=$1)
-         LIMIT 2`,
+         ORDER BY holder_count DESC,a.address LIMIT ${SEARCH_CANDIDATE_LIMIT}`,
         [q.toLowerCase()],
       );
       if (named.rows.length === 1) return { ok: true, result: { kind: "asset", result: asset(named.rows[0]) } };
+      candidates = named.rows.map((row) => ({ kind: "asset" as const, title: assetTitle(row), subtitle: row.kind, value: row.address, route: `/token/${row.address}` }));
     }
     if (ADDRESS.test(q)) {
       const foundAsset = await db.pool.query(
@@ -1235,7 +1241,7 @@ export function buildServer(
       const foundContract = await db.pool.query("SELECT * FROM explorer_contracts WHERE address=$1", [q.toLowerCase()]);
       if (foundContract.rows[0]) return { ok: true, result: { kind: "contract", result: contract(foundContract.rows[0]) } };
     }
-    return { ok: true, result: null };
+    return { ok: true, result: null, candidates };
   });
 
   return app;

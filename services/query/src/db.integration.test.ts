@@ -545,6 +545,28 @@ suite("PostgreSQL projection", () => {
     expect(await search("SOLO")).toMatchObject({ kind: "asset", result: { address: unnamed.address } });
     // A symbol two tokens share picks neither; both are suggested.
     expect(await search("DUP")).toBeNull();
+    const full = async (q: string) => (await app.inject(`/explorer/search?q=${encodeURIComponent(q)}`)).json();
+    // The shared tokens come back as candidates, however many other records
+    // match the prefix: four labels and four contracts here, which fill the
+    // suggestion list.
+    await db.pool.query(`INSERT INTO explorer_address_labels(address,label,category,source,source_url,verified,updated_at)
+      SELECT '0:'||repeat(to_hex(16+i),32),'DUP label '||i,'community','test',NULL,false,1 FROM generate_series(1,4) i`);
+    await db.pool.query(`INSERT INTO explorer_contracts(address,kind,status,last_seqno,updated_at,data,sync_epoch)
+      SELECT '0:'||repeat(to_hex(32+i),32),'service_actor','active',1,1,jsonb_build_object('name','DUP service '||i),0 FROM generate_series(1,4) i`);
+    expect((await suggest("DUP"))).toHaveLength(0);
+    expect(await full("dup")).toMatchObject({ result: null, candidates: [
+      expect.objectContaining({ kind: "asset", title: "Copy One (DUP)", value: dupOne.address, route: `/token/${dupOne.address}` }),
+      expect.objectContaining({ kind: "asset", title: "Copy Two (DUP)", value: dupTwo.address }),
+    ] });
+    await db.pool.query("DELETE FROM explorer_address_labels WHERE label LIKE 'DUP label %'");
+    await db.pool.query("DELETE FROM explorer_contracts WHERE data->>'name' LIKE 'DUP service %'");
+    // A one-character symbol has no prefix suggestions, but a shared one still
+    // returns its tokens; a unique one is an exact hit; nothing matching
+    // returns no candidates.
+    await db.replaceAssetSnapshot(`0:${"0e".repeat(32)}`, [], [], [token("b1", "Ex One", "X"), token("b2", "Ex Two", "X"), token("b3", "Why", "Y")]);
+    expect((await full("x")).candidates.map((item: { value: string }) => item.value)).toEqual([`0:${"b1".repeat(32)}`, `0:${"b2".repeat(32)}`]);
+    expect(await search("Y")).toMatchObject({ kind: "asset", result: { address: `0:${"b3".repeat(32)}` } });
+    expect(await full("nothing-like-this")).toEqual({ ok: true, result: null, candidates: [] });
     expect((await suggest("DUP")).map((item: { value: string }) => item.value).sort()).toEqual([dupOne.address, dupTwo.address]);
     // A named token is found by its symbol prefix and titled with both.
     expect(await suggest("XT")).toEqual([expect.objectContaining({ title: "Explorer Test Token Alpha (XTA)", value: alpha.address, route: `/token/${alpha.address}` })]);

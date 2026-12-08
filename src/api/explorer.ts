@@ -1345,7 +1345,7 @@ export async function getExplorerStatus(): Promise<ExplorerIndexStatus | null> {
   );
 }
 
-export async function searchExplorer(query: string): Promise<ExplorerSearchHit | null> {
+async function searchHit(query: string): Promise<ExplorerSearchHit | null> {
   return withPreview(
     () => serviceApi.get<{ ok: boolean; result: ExplorerSearchHit | null }>("/explorer/search", { q: query })
       .then((value) => value.result),
@@ -1383,5 +1383,27 @@ export async function searchExplorer(query: string): Promise<ExplorerSearchHit |
       }
       return null;
     },
+  );
+}
+
+export async function searchExplorer(query: string): Promise<ExplorerSearchHit | null> {
+  return (await searchExplorerDetailed(query)).hit;
+}
+
+/**
+ * The exact hit, or, when several tokens share the exact symbol or name, those
+ * tokens as candidates (never chosen between).
+ */
+export async function searchExplorerDetailed(query: string): Promise<{ hit: ExplorerSearchHit | null; candidates: ExplorerSearchSuggestion[] }> {
+  return withPreview(
+    async () => {
+      const value = await serviceApi.get<{ ok: boolean; result: ExplorerSearchHit | null; candidates?: unknown }>("/explorer/search", { q: query });
+      const candidates = Array.isArray(value.candidates)
+        ? value.candidates.filter((item): item is ExplorerSearchSuggestion => typeof item === "object" && item !== null
+          && typeof (item as ExplorerSearchSuggestion).route === "string" && typeof (item as ExplorerSearchSuggestion).title === "string")
+        : [];
+      return { hit: value.result, candidates: value.result ? [] : candidates };
+    },
+    async () => ({ hit: await searchHit(query), candidates: [] }),
   );
 }
