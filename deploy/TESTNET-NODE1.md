@@ -495,17 +495,18 @@ archive is sensitive: `explorer.json` can hold the node RPC key.
 
 - The source service writes its SQLite index continuously, so the script never
   archives that file. It copies the database with SQLite's online backup API,
-  read-only, into memory under one short read lock (the service's writer waits
-  on its busy timeout), checks the copy with `PRAGMA integrity_check`, and
-  archives the copy. Both state files must be present, and anything other than
-  regular files and SQLite side files fails the run.
-- The in-memory copy keeps that lock to about 0.1 s for a 92 MiB index and
-  peaks at about the database size plus 30 MiB. At the source's retention the
-  index is expected near 340 MiB, so the unit allows `MemoryHigh=768M` and
-  `MemoryMax=1G`, and the script refuses an index above 640 MiB with a message
-  instead of being killed. Watch the index size
-  (`/var/lib/toscan-source/tosctl-indexer.db`); if it approaches that limit,
-  raise `MAX_SNAPSHOT_BYTES` and `MemoryMax` together.
+  read-only, straight to a file in the staging directory under one read
+  transaction. The index runs in WAL mode, so that transaction never blocks the
+  service's writer; it only holds checkpoints back until the copy ends. The
+  copy is switched to a plain rollback-journal file, checked with
+  `PRAGMA integrity_check`, and archived. Both state files must be present, and
+  anything other than regular files and SQLite side files fails the run.
+- The copy needs disk, not memory. The index is not bounded by a retention
+  window: it was 744 MiB on 2026-12-08, and an earlier in-memory copy capped at
+  640 MiB stopped the daily backup. Before copying, the script requires free
+  space for twice the index plus 1 GiB (the copy and its archive) and otherwise
+  fails with a message naming both sizes. Watch free space on `/var`, not the
+  unit's memory.
 - The dump is verified by restoring it to `/dev/null`, and the archive by
   reading its whole gzip stream and every member back.
 - Both files are written as hidden `.part` files and renamed only once both

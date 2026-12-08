@@ -432,37 +432,42 @@ class Backup(unittest.TestCase):
         backup.backup(self.dest, self.source, now=self.at(2), run=self.postgres())
         self.assertEqual(sorted(backup.sets(self.dest)), ["20261202T000000Z"])
 
-    def test_an_index_above_the_snapshot_limit_is_refused_before_copying(self):
-        size = (self.source / "tosctl-indexer.db").stat().st_size
+    def test_too_little_free_space_is_refused_before_copying(self):
+        usage = shutil.disk_usage(self.directory.name)
+        short = usage._replace(free=backup.FREE_MARGIN_BYTES)
         with (
-            patch.object(backup, "MAX_SNAPSHOT_BYTES", size - 1),
-            patch.object(backup.sqlite3, "connect", side_effect=AssertionError("must not open the index")),
-            self.assertRaisesRegex(backup.BackupError, "above the .* in-memory snapshot limit.*MemoryMax"),
+            patch.object(backup.shutil, "disk_usage", return_value=short),
+            self.assertRaisesRegex(backup.BackupError, "tosctl-indexer.db needs .* MiB free for its copy and archive, but only 1024 MiB is free"),
         ):
             backup.backup(self.dest, self.source, now=self.at(1), run=self.postgres())
         self.assertEqual(backup.sets(self.dest), {})
-        with patch.object(backup, "MAX_SNAPSHOT_BYTES", size):
-            backup.backup(self.dest, self.source, now=self.at(2), run=self.postgres())
+        backup.backup(self.dest, self.source, now=self.at(2), run=self.postgres())
 
-    def test_the_binding_size_check_uses_the_copy_s_own_read_transaction(self):
-        # The file looks small before opening (it grew afterwards), but the
-        # database the copy would read is over the limit: refuse.
-        size = (self.source / "tosctl-indexer.db").stat().st_size
-        small = os.stat_result((stat.S_IFREG | 0o600, 1, 1, 1, 0, 0, 1, 0, 0, 0))
-        original = backup._regular
-        calls = []
-
-        def regular(path):
-            calls.append(path)
-            return small if path.name == "tosctl-indexer.db" and len(calls) == 1 else original(path)
-
-        with (
-            patch.object(backup, "MAX_SNAPSHOT_BYTES", size - 1),
-            patch.object(backup, "_regular", side_effect=regular),
-            self.assertRaisesRegex(backup.BackupError, "above the .* in-memory snapshot limit"),
-        ):
-            backup._snapshot_sqlite(self.source / "tosctl-indexer.db", Path(self.directory.name) / "copy.db")
-        self.assertFalse((Path(self.directory.name) / "copy.db").exists())
+    def test_a_large_wal_index_is_copied_to_one_self_contained_file(self):
+        # No memory or size cap: an index well above the old in-memory limit
+        # is copied, and the copy is a plain rollback-journal file even though
+        # the source runs in WAL mode with a live writer connection open.
+        index = self.source / "tosctl-indexer.db"
+        writer = sqlite3.connect(index)
+        try:
+            writer.execute("PRAGMA journal_mode=WAL")
+            writer.execute("CREATE TABLE IF NOT EXISTS bulk (payload BLOB)")
+            writer.executemany("INSERT INTO bulk VALUES (?)", ((os.urandom(4096),) for _ in range(2000)))
+            writer.commit()
+            target = Path(self.directory.name) / "copy.db"
+            backup._snapshot_sqlite(index, target)
+            # The writer can still commit after the snapshot.
+            writer.execute("INSERT INTO bulk VALUES (x'00')")
+            writer.commit()
+        finally:
+            writer.close()
+        self.assertEqual(sorted(p.name for p in target.parent.glob("copy.db*")), ["copy.db"])
+        copy = sqlite3.connect(target)
+        try:
+            self.assertEqual(copy.execute("PRAGMA journal_mode").fetchone(), ("delete",))
+            self.assertEqual(copy.execute("SELECT count(*) FROM bulk").fetchone(), (2000,))
+        finally:
+            copy.close()
 
     def test_housekeeping_failure_after_publication_keeps_the_new_set(self):
         with patch.object(backup, "prune", side_effect=PermissionError("read-only")):
