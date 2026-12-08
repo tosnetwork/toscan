@@ -10,7 +10,7 @@ import { Metrics } from "./metrics.js";
 import type { ContractIndexProgress } from "./db.js";
 import { pqSignatures } from "./pq.js";
 import type { PqSignatures } from "./pq.js";
-import { TosRpc, TosRpcError } from "./rpc.js";
+import { TosRpc, TosRpcError, WalletIndexUnavailable } from "./rpc.js";
 import { readSystemLabels } from "./systemLabels.js";
 import type { ContractListResponse, DnsDomainHistoryResponse, ExplorerAsset, ExplorerContract, ExplorerStakingResponse, GovernanceSnapshot, TokenData, BlockId, ValidatorSetSnapshot, ValidatorSetConfig } from "./types.js";
 
@@ -69,11 +69,18 @@ export function isWalletIndexDisabled(error: unknown): boolean {
     && definitive(error, -32601, "METHOD_NOT_FOUND")
     && /^getAccount(Tokens|Nfts) failed \(200\): wallet index disabled on this node$/.test(error.message);
 }
+// Wait before asking an unavailable wallet upstream again: doubled after each
+// failure in a row, and back to none once an account's holdings are read.
+const HOLDINGS_RETRY_MIN_MS = 30_000;
+const HOLDINGS_RETRY_MAX_MS = 300_000;
+
 export class Projector {
   private lastContractSync = 0;
   private pendingStatistics?: {snapshot:ValidatorSetSnapshot;target:BlockId;config:{validator_set?:ValidatorSetConfig;config?:{bytes:string}}};
   private statisticsBusy=false;
-  private walletIndexWarned = false;
+  private readonly holdingsPauseWarned = new Set<string>();
+  private holdingsRetryAt = 0;
+  private holdingsBackoffMs = 0;
   private genesisSetHash?: string;
   private networkCursor = 0;
   private networkLocations = new Map<string,import("./validatorGeo.js").GeoRecord>();
@@ -435,7 +442,29 @@ export class Projector {
     }
   }
 
+  /**
+   * Holdings cannot be read now. The accounts stay pending (no empty snapshot
+   * is recorded as if they held nothing) and the rest of the projection keeps
+   * serving. Each cause is logged once.
+   */
+  private pauseAssets(failure: unknown): void {
+    const [cause, detail] = !(failure instanceof WalletIndexUnavailable) ? ["absent", "the upstream node has no wallet index"]
+      : failure.kind === "incomplete" ? ["incomplete", failure.message]
+      : ["unreachable", failure.message];
+    if (cause === "unreachable") {
+      // A wallet upstream that does not answer costs a full request timeout.
+      // Asking it again every cycle would slow block projection, so the next
+      // attempt waits, longer after each failure in a row.
+      this.holdingsBackoffMs = Math.min(Math.max(this.holdingsBackoffMs * 2, HOLDINGS_RETRY_MIN_MS), HOLDINGS_RETRY_MAX_MS);
+      this.holdingsRetryAt = Date.now() + this.holdingsBackoffMs;
+    }
+    if (this.holdingsPauseWarned.has(cause)) return;
+    this.holdingsPauseWarned.add(cause);
+    console.warn(`asset projection paused: ${detail}`);
+  }
+
   private async syncAssets(): Promise<void> {
+    if (Date.now() < this.holdingsRetryAt) return;
     const accounts = await this.db.pendingAssetAccounts(this.options.assetScanBatch ?? 16);
     for (const owner of accounts) {
       const settled = await Promise.allSettled([
@@ -444,21 +473,18 @@ export class Projector {
         this.optionalToken(owner),
       ]);
       const failures = settled.flatMap((result) => result.status === "rejected" ? [result.reason] : []);
-      // Any failure other than the wallet index refusal fails the cycle, even
-      // when a refusal settled first.
-      const fault = failures.findIndex((reason) => !isWalletIndexDisabled(reason));
+      // Any failure other than holdings being unreadable fails the cycle, even
+      // when such a pause settled first.
+      const fault = failures.findIndex((reason) => !isWalletIndexDisabled(reason) && !(reason instanceof WalletIndexUnavailable));
       if (fault >= 0) throw failures[fault];
       const [tokenList, items, token] = settled;
       if (tokenList.status === "rejected" || items.status === "rejected" || token.status === "rejected") {
-        // Without a wallet index the node cannot list holdings. Leave the
-        // accounts pending (no empty snapshot is recorded as if they held
-        // nothing) and let the rest of the projection keep serving.
-        if (!this.walletIndexWarned) {
-          console.warn("asset projection paused: the upstream node has no wallet index");
-          this.walletIndexWarned = true;
-        }
+        // An upstream that is down decides the wait before the next attempt.
+        this.pauseAssets(failures.find((reason) => reason instanceof WalletIndexUnavailable && reason.kind === "unreachable")
+          ?? failures.find((reason) => reason instanceof WalletIndexUnavailable) ?? failures[0]);
         return;
       }
+      this.holdingsBackoffMs = 0;
       const tokens = tokenList.value, nfts = items.value, direct = token.value;
       const candidates = new Map<string, ExplorerAsset>();
       if (direct) candidates.set(direct.address, direct);

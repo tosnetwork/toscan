@@ -2,7 +2,7 @@ import pg from "pg";
 import type { DnsDomainHistoryItem, ExplorerAsset, ExplorerContract, ExplorerStakingResponse, GovernanceSnapshot, TokenPosition, MasterchainBundle, NftPosition, ValidatorSetSnapshot } from "./types.js";
 
 const { Pool } = pg;
-const SCHEMA_VERSION = 15;
+const SCHEMA_VERSION = 16;
 
 /** The newest due attribution block of one queue, given the parameter numbers of the time and of the retry flag. */
 /** Source prefix of labels taken from chain configuration. */
@@ -392,6 +392,44 @@ export class ProjectionDb {
         // through it avoids scanning the whole backlog on every claim.
         await client.query("CREATE INDEX IF NOT EXISTS explorer_blocks_attribution_newest ON explorer_blocks((attribution_attempts>0),seqno DESC) WHERE workchain=-1 AND attribution_status='unavailable'");
         await client.query("INSERT INTO projection_schema_migrations(version) VALUES(15)");
+      }
+      if (version < 16) {
+        // Holdings used to be stored with the raw addresses as the wallet
+        // index prints them, in upper-case hex, while every lookup lowers the
+        // address it asks for. Raw addresses are now lowered when they are
+        // read, so the rows already stored are lowered too: otherwise the
+        // next unchanged snapshot would differ from them only by case and be
+        // recorded as one asset removed and another observed, beside a second
+        // asset row. Only the raw workchain:hex form is touched; any other
+        // form is case-sensitive. Each step keeps one row where two would
+        // become the same key, so it can run over data that is partly
+        // lowered already.
+        const raw = "'^-?[0-9]+:[0-9a-fA-F]{64}$'";
+        // An asset known under both spellings keeps its newest record, as a
+        // later snapshot would have left it; between equal ages the lower-case
+        // row stays (it sorts last in byte order).
+        await client.query(`DELETE FROM explorer_assets a USING explorer_assets b
+          WHERE a.address ~ ${raw} AND b.address ~ ${raw} AND a.address<>b.address AND lower(a.address)=lower(b.address)
+            AND (b.updated_at>a.updated_at OR (b.updated_at=a.updated_at AND b.address COLLATE "C">a.address COLLATE "C"))`);
+        await client.query(`UPDATE explorer_assets SET address=lower(address) WHERE address ~ ${raw} AND address<>lower(address)`);
+        // One owner holding one asset under both spellings keeps the position
+        // with the newest logical time.
+        await client.query(`DELETE FROM explorer_asset_positions a USING explorer_asset_positions b
+          WHERE a.owner_address=b.owner_address AND a.kind=b.kind
+            AND a.asset_address ~ ${raw} AND b.asset_address ~ ${raw} AND a.asset_address<>b.asset_address AND lower(a.asset_address)=lower(b.asset_address)
+            AND (b.last_lt>a.last_lt OR (b.last_lt=a.last_lt AND b.asset_address COLLATE "C">a.asset_address COLLATE "C"))`);
+        await client.query(`UPDATE explorer_asset_positions SET asset_address=lower(asset_address) WHERE asset_address ~ ${raw} AND asset_address<>lower(asset_address)`);
+        await client.query(`UPDATE explorer_asset_positions SET position_address=lower(position_address) WHERE position_address ~ ${raw} AND position_address<>lower(position_address)`);
+        // History keeps every event with its type, logical time, observation
+        // time and order. Two events that become the same record (same owner,
+        // asset, kind, logical time and type) are one fact seen twice; the
+        // first observation stays.
+        await client.query(`DELETE FROM explorer_asset_position_events a USING explorer_asset_position_events b
+          WHERE a.owner_address=b.owner_address AND a.kind=b.kind AND a.last_lt=b.last_lt AND a.event_type=b.event_type
+            AND a.asset_address ~ ${raw} AND b.asset_address ~ ${raw} AND lower(a.asset_address)=lower(b.asset_address) AND b.id<a.id`);
+        await client.query(`UPDATE explorer_asset_position_events SET asset_address=lower(asset_address) WHERE asset_address ~ ${raw} AND asset_address<>lower(asset_address)`);
+        await client.query(`UPDATE explorer_asset_position_events SET position_address=lower(position_address) WHERE position_address ~ ${raw} AND position_address<>lower(position_address)`);
+        await client.query("INSERT INTO projection_schema_migrations(version) VALUES(16)");
       }
       await client.query("COMMIT");
     } catch (error) {

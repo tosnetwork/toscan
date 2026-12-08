@@ -86,6 +86,7 @@ Configure these server-side values in the deployment environment:
 
 - `TOS_RPC_UPSTREAM` — node HTTP origin, for example `http://tos-node:8011`;
 - `TOS_RPC_API_KEY` — optional node API key, injected by the proxy and never shipped to the browser;
+- `TOS_WALLET_RPC_UPSTREAM` / `TOS_WALLET_RPC_API_KEY` — optional bare origin (`scheme://host[:port]`, no path) and key of a wallet-index RPC; when set, only `getAccountTokens`, `getAccountNfts` and `getAccountEvents` are read from it (holdings by the query service, all three through the gateway);
 - `TOS_SOURCE_EXPLORER` — the explorer-only `tosctld` recovery/source API;
 - `DATABASE_URL` (or the Compose `POSTGRES_*` values) — shared PostgreSQL projection store;
 - `TOS_SERVICE_UPSTREAM` — optional gateway override; Compose routes it to the query service;

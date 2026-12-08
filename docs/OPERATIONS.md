@@ -29,6 +29,11 @@ Required production values:
 - `VITE_TOS_NETWORK`: explicit `mainnet` or `testnet` public network label;
 - `VITE_ENABLE_PREVIEW=false`: required fail-closed production setting.
 
+Optional:
+
+- `TOS_WALLET_RPC_UPSTREAM`: bare origin (`scheme://host[:port]`, no path, query or credentials; one trailing `/` is ignored) of the `tos-rpc` service backed by a wallet index. Any other form stops the query service, the edge, the container gateway and `pnpm production:validate` with a message naming the variable. When set, only `getAccountTokens`, `getAccountNfts` and `getAccountEvents` are sent there: the query service reads the first two for its holdings scan, and the gateway forwards all three for the address page. Every other method, `getTokenData` included, stays on `TOS_RPC_UPSTREAM`. Unset or empty, these methods are read from `TOS_RPC_UPSTREAM` as before. Set it for the query service and for the gateway (the native edge reads it from `edge.env`; the container gateway defaults it to the node at start-up through `deploy/wallet-rpc-upstream.envsh`, so a deployment that renders `deploy/default.conf.template` itself must define both wallet variables). A failing wallet upstream pauses only the holdings scan, with one warning and a retry that backs off from 30 seconds to 5 minutes. A holdings answer that carries an `index_state` which is not complete and caught up is never recorded, and the account stays pending; an answer without `index_state` is accepted for compatibility. Holdings lists are still capped at 256 entries per account and kind, and a complete index does not mean the list was not cut at that cap. Redirects from either upstream are refused. See `deploy/TESTNET-DEDICATED.md`.
+- `TOS_WALLET_RPC_API_KEY`: key for that upstream, if it requires one. The node's `TOS_RPC_API_KEY` is never sent to it.
+
 Capacity controls:
 
 - `QUERY_PROJECT_BATCH` (default `64`): concurrent masterchain heights fetched during catch-up;

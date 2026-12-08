@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ProjectionDb } from "./db.js";
 import { Metrics } from "./metrics.js";
 import { CONTRACT_KINDS, Projector, isMissingConfigParam, isWalletIndexDisabled, unavailablePqSignatures } from "./projector.js";
-import { TosRpcError, type TosRpc } from "./rpc.js";
+import { TosRpc as NodeRpc, TosRpcError, WalletIndexUnavailable, type TosRpc } from "./rpc.js";
 import type { DnsDomainHistoryItem, GovernanceSnapshot, ValidatorSetConfig, ValidatorSetSnapshot } from "./types.js";
 
 // Typed node errors as the TosRpc adapter raises them from a JSON-RPC error object.
@@ -506,6 +506,183 @@ describe("asset projection without a wallet index", () => {
     expect(isWalletIndexDisabled(new Error("getAccountTokens failed (200): wallet index disabled on this node"))).toBe(false);
     expect(isWalletIndexDisabled(rpcError("getAccountTokens", "wallet index disabled on this node", -32601, "METHOD_NOT_FOUND", 200, true))).toBe(false);
     expect(isWalletIndexDisabled(rpcError("getAccountTokens", "node not synced", -32603, "UPSTREAM_UNAVAILABLE", 200, true))).toBe(false);
+  });
+});
+
+describe("asset projection with a separate wallet upstream", () => {
+  afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
+  const settled = { complete: true, pending: 0, lost: 0, unverifiable: 0, unfinished_block: false, needs_rebuild: false, parked: 0,
+    replay: { masterchain_seqno: 7, source_seqno: 7, caught_up: true, replay_ceiling: null, settled: true, initialized: true } };
+  const MASTER = `0:${"1A".repeat(32)}`, WALLET = `0:${"2B".repeat(32)}`;
+  const ok = (result: unknown) => new Response(JSON.stringify({ ok: true, result }), { status: 200 });
+  const notToken = () => new Response(JSON.stringify({ jsonrpc: "2.0", id: null, error: { code: -32004, message: "not a token", data: { schema_version: 1, reason: "NOT_FOUND", retryable: false } } }), { status: 200 });
+  // The real client against two origins: the node answers getTokenData, and
+  // `wallet` decides what the wallet upstream does with a holdings read.
+  const setup = (wallet: (method: string) => Response | Promise<Response>, walletIndex: { baseUrl: string } | null = { baseUrl: "http://wallet" }) => {
+    const walletCalls: string[] = [], nodeCalls: string[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (input: string | URL | Request) => {
+      const url = new URL(String(input)), method = url.pathname.slice(1);
+      if (url.origin === "http://wallet") { walletCalls.push(method); return wallet(method); }
+      nodeCalls.push(method);
+      return method === "getTokenData" ? notToken() : wallet(method);
+    }));
+    const replaceAssetSnapshot = vi.fn();
+    const pendingAssetAccounts = vi.fn(async () => ["0:aa", "0:bb"]);
+    const db = { pendingAssetAccounts, replaceAssetSnapshot } as unknown as ProjectionDb;
+    const projector = new Projector(db, new NodeRpc({ baseUrl: "http://node", walletIndex: walletIndex ?? undefined }), new Metrics(), { sourceUrl: "http://source", batchSize: 1, pollMs: 1, contractSyncMs: 1 });
+    return { walletCalls, nodeCalls, replaceAssetSnapshot, pendingAssetAccounts, run: () => (projector as unknown as { syncAssets(): Promise<void> }).syncAssets() };
+  };
+  const holdings = (index_state: unknown, held = true) => (method: string) => ok(method === "getAccountTokens"
+    ? { "@type": "wallet.accountTokens", index_state, tokens: held ? [{ token_master: MASTER, token_wallet: WALLET, last_lt: "5" }] : [] }
+    : { "@type": "wallet.accountNfts", index_state, nfts: [] });
+
+  it("records holdings read from the wallet upstream, with lower-case addresses", async () => {
+    const { walletCalls, nodeCalls, replaceAssetSnapshot, run } = setup(holdings(settled));
+    await run();
+    expect(replaceAssetSnapshot.mock.calls.map((call) => call[0])).toEqual(["0:aa", "0:bb"]);
+    expect(replaceAssetSnapshot.mock.calls[0]?.slice(1, 3)).toEqual([[{ token_master: MASTER.toLowerCase(), token_wallet: WALLET.toLowerCase(), last_lt: "5" }], []]);
+    expect(replaceAssetSnapshot.mock.calls[0]?.[3]).toEqual([expect.objectContaining({ address: MASTER.toLowerCase(), kind: "token" })]);
+    expect(new Set(walletCalls)).toEqual(new Set(["getAccountTokens", "getAccountNfts"]));
+    expect(new Set(nodeCalls)).toEqual(new Set(["getTokenData"]));
+  });
+
+  it("pauses when the wallet upstream is down: no empty holdings, one warning, a growing wait, then recovery", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    let clock = 1_000_000;
+    vi.spyOn(Date, "now").mockImplementation(() => clock);
+    let down = true;
+    const { walletCalls, replaceAssetSnapshot, pendingAssetAccounts, run } = setup((method) => {
+      if (down) throw new TypeError("fetch failed");
+      return holdings(settled)(method);
+    });
+    await expect(run()).resolves.toBeUndefined();
+    expect(replaceAssetSnapshot).not.toHaveBeenCalled();
+    expect(walletCalls).toHaveLength(2);
+    // Inside the wait the upstream is not asked again, so a hanging upstream
+    // cannot cost every cycle a request timeout.
+    clock += 29_999;
+    await run();
+    expect(walletCalls).toHaveLength(2);
+    expect(pendingAssetAccounts).toHaveBeenCalledTimes(1);
+    clock += 1;
+    await run();
+    expect(walletCalls).toHaveLength(4);
+    // The second failure in a row doubles the wait.
+    clock += 59_999;
+    await run();
+    expect(walletCalls).toHaveLength(4);
+    clock += 1;
+    await run();
+    expect(walletCalls).toHaveLength(6);
+    expect(replaceAssetSnapshot).not.toHaveBeenCalled();
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(warn.mock.calls[0]?.[0]).toBe("asset projection paused: getAccountTokens: the wallet upstream is unavailable (fetch failed)");
+    down = false;
+    clock += 120_000;
+    await run();
+    expect(replaceAssetSnapshot.mock.calls.map((call) => call[0])).toEqual(["0:aa", "0:bb"]);
+    // After a success the wait starts again from its minimum.
+    down = true;
+    await run();
+    clock += 30_000;
+    const before = walletCalls.length;
+    await run();
+    expect(walletCalls.length).toBe(before + 2);
+    expect(warn).toHaveBeenCalledTimes(1);
+  });
+
+  it("never waits longer than five minutes between attempts", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    let clock = 0;
+    vi.spyOn(Date, "now").mockImplementation(() => clock);
+    const { walletCalls, run } = setup(() => new Response("bad gateway", { status: 502 }));
+    for (let attempt = 0; attempt < 12; attempt++) { await run(); clock += 300_000; }
+    expect(walletCalls).toHaveLength(24);
+  });
+
+  it("leaves accounts pending while the index is incomplete, and records them once it is complete", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    let index: unknown = { ...settled, complete: false, pending: 4 };
+    const { walletCalls, replaceAssetSnapshot, run } = setup((method) => holdings(index, false)(method));
+    await run();
+    // An incomplete answer is quick, so it is asked again on the next cycle.
+    await run();
+    expect(walletCalls).toHaveLength(4);
+    expect(replaceAssetSnapshot).not.toHaveBeenCalled();
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(warn.mock.calls[0]?.[0]).toContain("the wallet index is incomplete (complete is not true, pending=4)");
+    index = { ...settled, replay: { ...settled.replay, caught_up: false } };
+    await run();
+    expect(replaceAssetSnapshot).not.toHaveBeenCalled();
+    index = settled;
+    await run();
+    expect(replaceAssetSnapshot.mock.calls.map((call) => call.slice(0, 3))).toEqual([["0:aa", [], []], ["0:bb", [], []]]);
+    expect(warn).toHaveBeenCalledTimes(1);
+  });
+
+  it("leaves accounts pending on an incomplete answer from the node itself", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const { walletCalls, nodeCalls, replaceAssetSnapshot, run } = setup(holdings({ ...settled, complete: false, parked: 1 }, false), null);
+    await expect(run()).resolves.toBeUndefined();
+    expect(walletCalls).toEqual([]);
+    expect(nodeCalls).toContain("getAccountTokens");
+    expect(replaceAssetSnapshot).not.toHaveBeenCalled();
+    expect(warn).toHaveBeenCalledTimes(1);
+  });
+
+  it("without a wallet upstream a node failure still fails the cycle", async () => {
+    const { run, replaceAssetSnapshot } = setup(() => new Response("bad gateway", { status: 502 }), null);
+    const error = await run().catch((reason: unknown) => reason);
+    expect(error).toBeInstanceOf(Error);
+    expect(error).not.toBeInstanceOf(WalletIndexUnavailable);
+    expect(replaceAssetSnapshot).not.toHaveBeenCalled();
+  });
+
+  it("still fails the cycle on a node fault while the wallet upstream is down", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    vi.stubGlobal("fetch", vi.fn(async (input: string | URL | Request) => {
+      if (new URL(String(input)).origin === "http://wallet") throw new TypeError("fetch failed");
+      return ok({ "@type": "ext.tokens.unknownData" });
+    }));
+    const replaceAssetSnapshot = vi.fn();
+    const db = { pendingAssetAccounts: async () => ["0:aa"], replaceAssetSnapshot } as unknown as ProjectionDb;
+    const projector = new Projector(db, new NodeRpc({ baseUrl: "http://node", walletIndex: { baseUrl: "http://wallet" } }), new Metrics(), { sourceUrl: "http://source", batchSize: 1, pollMs: 1, contractSyncMs: 1 });
+    await expect((projector as unknown as { syncAssets(): Promise<void> }).syncAssets()).rejects.toThrow("discriminator");
+    expect(replaceAssetSnapshot).not.toHaveBeenCalled();
+  });
+
+  it("keeps projecting blocks and stays healthy while the wallet upstream is down", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const MC = "-9223372036854775808";
+    const mc = (seqno: number) => ({ workchain: -1, shard: MC, seqno, root_hash: `m${seqno}`, file_hash: `mf${seqno}` });
+    const walletCalls: string[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      const url = new URL(String(input)), method = url.pathname.slice(1), body = JSON.parse(String(init?.body ?? "{}"));
+      if (url.origin === "http://wallet") { walletCalls.push(method); throw new TypeError("fetch failed"); }
+      if (method === "getAccountTokens" || method === "getAccountNfts") throw new Error("holdings must not be read from the node");
+      if (method === "getTokenData") return notToken();
+      const result = method === "getMasterchainInfo" ? { last: mc(10) }
+        : method === "lookupBlock" ? mc(body.seqno)
+        : method === "shards" ? { shards: [] }
+        : method === "getBlockHeader" ? { id: mc(body.seqno), gen_utime: 1_700_000_000 + body.seqno }
+        : { id: mc(body.seqno), incomplete: false, transactions: [] };
+      return ok(result);
+    }));
+    let checkpoint = { seqno: 9, rootHash: "m9" as string | null };
+    const replaceAssetSnapshot = vi.fn();
+    const db = { setContractIndex: async () => {}, checkpoint: async () => checkpoint, acquireProjectionLease: async () => async () => {},
+      applyBundles: async (bundles: import("./types.js").MasterchainBundle[]) => { for (const b of bundles) checkpoint = { seqno: b.seqno, rootHash: b.rootHash }; },
+      pendingAssetAccounts: async () => ["0:aa"], replaceAssetSnapshot } as unknown as ProjectionDb;
+    const metrics = new Metrics();
+    const projector = new Projector(db, new NodeRpc({ baseUrl: "http://node", walletIndex: { baseUrl: "http://wallet" } }), metrics, { sourceUrl: "http://source", batchSize: 1, pollMs: 1, contractSyncMs: 60_000 });
+    const stages = projector as unknown as Record<string, () => Promise<void>>;
+    for (const name of ["syncDnsHistory", "syncContracts", "syncStaking", "syncValidators", "syncGovernance"]) vi.spyOn(stages, name).mockResolvedValue();
+    await projector.cycle();
+    expect(checkpoint.seqno).toBe(10);
+    expect(metrics.sourceHealthy).toBe(true);
+    expect(walletCalls).toEqual(expect.arrayContaining(["getAccountTokens", "getAccountNfts"]));
+    expect(replaceAssetSnapshot).not.toHaveBeenCalled();
+    expect(warn.mock.calls.filter((call) => String(call[0]).startsWith("asset projection paused"))).toHaveLength(1);
   });
 });
 

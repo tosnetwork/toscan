@@ -4,7 +4,7 @@ import { createServer } from 'node:http';
 import { isIP } from 'node:net';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
-import { route } from './routes.mjs';
+import { route, walletReads } from './routes.mjs';
 // Twelve buffered upstream responses at once. With every one an 8 MiB reply
 // held by a slow client the process peaked near 305 MiB (freed buffers wait
 // for a collection), inside the unit's 384 MiB ceiling. 64 paused waiters cover parallel
@@ -43,8 +43,23 @@ export function createReadQueue(timeoutMs = 10_000) {
     });
   };
 }
+// The optional wallet upstream for the wallet index reads. Only a bare origin
+// (scheme://host[:port], one trailing slash allowed) is accepted, as in Query
+// and the container gateway; anything else refuses to start rather than send
+// reads somewhere else.
+export function walletUpstream(env) {
+  const value = String(env.TOS_WALLET_RPC_UPSTREAM ?? '').trim();
+  if (!value) return null;
+  let parsed = null;
+  try { parsed = new URL(value); } catch { /* reported below */ }
+  if (!parsed || !/^https?:\/\/[A-Za-z0-9.:_[\]-]+\/?$/.test(value)) {
+    throw new Error('TOS_WALLET_RPC_UPSTREAM must be a bare origin (scheme://host[:port]) without a path, query or credentials');
+  }
+  return value.replace(/\/$/, '');
+}
 export function edgeHandler(env = process.env) {
   const admit = createReadQueue();
+  const wallet = walletUpstream(env);
   return async (req, res) => {
     const respond = async (status, text) => {
       if (res.destroyed || res.writableEnded) return;
@@ -73,13 +88,20 @@ export function edgeHandler(env = process.env) {
       for await (const chunk of req) { size += chunk.length; if (size > 65536) { await respond(413, '{}'); return; } chunks.push(chunk); }
       const path = kind === 'rpc' ? url.pathname.slice(8) : url.pathname.slice(16);
       const headers = { 'Content-Type': 'application/json' };
-      if (kind === 'rpc' && env.TOS_RPC_API_KEY) headers['X-API-Key'] = env.TOS_RPC_API_KEY;
+      // Wallet index reads go to the wallet upstream when one is configured, with
+      // its own key; the node's key never leaves for another service. Every
+      // other node read, and all of them without a wallet upstream, goes to
+      // the node.
+      const toWallet = kind === 'rpc' && wallet !== null && walletReads.has(path.slice(1));
+      const key = toWallet ? env.TOS_WALLET_RPC_API_KEY : env.TOS_RPC_API_KEY;
+      if (kind === 'rpc' && key) headers['X-API-Key'] = key;
       // The Worker names the visitor (from Cloudflare's CF-Connecting-IP) so the
       // node's per-IP read budget applies per visitor rather than to this
       // gateway as a whole. Only a well-formed address is passed on.
       const visitor = String(req.headers['x-toscan-client-ip'] ?? '');
       if (kind === 'rpc' && isIP(visitor)) headers['X-Real-IP'] = visitor;
-      const upstream = await fetch(`${kind === 'rpc' ? 'http://127.0.0.1:8081' : 'http://127.0.0.1:18082'}${path}${url.search}`, { method: req.method, headers, body: req.method === 'POST' ? Buffer.concat(chunks) : undefined, redirect: 'error', signal: AbortSignal.timeout(15000) });
+      const origin = toWallet ? wallet : kind === 'rpc' ? 'http://127.0.0.1:8081' : 'http://127.0.0.1:18082';
+      const upstream = await fetch(`${origin}${path}${url.search}`, { method: req.method, headers, body: req.method === 'POST' ? Buffer.concat(chunks) : undefined, redirect: 'error', signal: AbortSignal.timeout(15000) });
       // Bound buffered response memory under the service cgroup as well as concurrency.
       // Chunks are viewed, not copied, and dropped once joined, so a reply
       // holds one buffer of at most 8 MiB while it is written out.

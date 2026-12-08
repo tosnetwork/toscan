@@ -25,6 +25,8 @@ services:
       DATABASE_URL: postgresql://${POSTGRES_USER:-toscan}:${POSTGRES_PASSWORD:-toscan-local-only}@postgres:5432/${POSTGRES_DB:-toscan}
       TOS_RPC_UPSTREAM: ${TOS_RPC_UPSTREAM:-http://host.docker.internal:8011}
       TOS_RPC_API_KEY: ${TOS_RPC_API_KEY:-}
+      TOS_WALLET_RPC_UPSTREAM: ${TOS_WALLET_RPC_UPSTREAM:-}
+      TOS_WALLET_RPC_API_KEY: ${TOS_WALLET_RPC_API_KEY:-}
       TOS_SOURCE_EXPLORER: ${TOS_SOURCE_EXPLORER:-http://host.docker.internal:8080}
       QUERY_PROJECT_BATCH: ${QUERY_PROJECT_BATCH:-64}
       QUERY_READY_MAX_LAG: ${QUERY_READY_MAX_LAG:-2}
@@ -58,6 +60,8 @@ services:
     environment:
       TOS_RPC_UPSTREAM: ${TOS_RPC_UPSTREAM:-http://host.docker.internal:8011}
       TOS_RPC_API_KEY: ${TOS_RPC_API_KEY:-}
+      TOS_WALLET_RPC_UPSTREAM: ${TOS_WALLET_RPC_UPSTREAM:-}
+      TOS_WALLET_RPC_API_KEY: ${TOS_WALLET_RPC_API_KEY:-}
       TOS_SERVICE_UPSTREAM: ${TOS_SERVICE_UPSTREAM:-http://query:8081}
     extra_hosts:
       - "host.docker.internal:host-gateway"

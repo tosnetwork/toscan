@@ -1,4 +1,4 @@
-import { decodeNodeTokenData, decodeNodeTokenPositions } from "./nodeTokens.js";
+import { decodeNodeNftPositions, decodeNodeTokenData, decodeNodeTokenPositions } from "./nodeTokens.js";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { ACTIVITY_INSERT_SQL, BLOCK_HASH_SUGGEST_SQL, ProjectionDb, attributionCandidate } from "./db.js";
 import { Metrics } from "./metrics.js";
@@ -48,7 +48,7 @@ suite("PostgreSQL projection", () => {
     db = new ProjectionDb(databaseUrl!);
     await db.migrate();
     await db.migrate();
-    expect(await db.schemaVersion()).toBe(15);
+    expect(await db.schemaVersion()).toBe(16);
     await db.resetChain();
     await db.pool.query("TRUNCATE explorer_address_labels");
   });
@@ -134,7 +134,7 @@ suite("PostgreSQL projection", () => {
       await db.pool.query("TRUNCATE explorer_activity_hourly");
       await db.pool.query("DELETE FROM projection_schema_migrations WHERE version>=14");
       await db.migrate();
-      expect(await db.schemaVersion()).toBe(15);
+      expect(await db.schemaVersion()).toBe(16);
       expect(await kept()).toEqual(await direct());
       expect((await kept()).length).toBe(2);
       await db.resetChain();
@@ -492,6 +492,90 @@ suite("PostgreSQL projection", () => {
     await app.close();
   });
 
+  it("lowers stored raw asset addresses when migrating to schema 16, without inventing ownership changes", async () => {
+    await db.pool.query("TRUNCATE explorer_assets, explorer_asset_positions, explorer_asset_position_events");
+    // Rewind to the data a database holds that indexed holdings before 16:
+    // raw addresses as the wallet index prints them, in upper-case hex.
+    await db.pool.query("DELETE FROM projection_schema_migrations WHERE version>=16");
+    const owner = `0:${"d1".repeat(32)}`, other = `0:${"d2".repeat(32)}`;
+    const MASTER = `0:${"AB".repeat(32)}`, WALLET = `0:${"CD".repeat(32)}`, ITEM = `0:${"EF".repeat(32)}`, TWICE = `0:${"A1".repeat(32)}`;
+    // Not the raw form: case-sensitive, and must come through untouched.
+    const friendly = "EQFriendlyMixedCaseAsset", friendlyWallet = "EQFriendlyMixedCaseWallet";
+    const tokenData = (name: string) => JSON.stringify({ "@type": "ext.tokens.tokenMasterData", total_supply: "5", mintable: false, admin_address: "", token_content: "c", token_wallet_code: "w", token_name: name });
+    await db.pool.query(
+      `INSERT INTO explorer_assets(address,kind,updated_at,data) VALUES
+        ($1,'token',10,$5),($2,'nft_item',11,'{}'),($3,'token',5,$6),(lower($3),'token',6,$7),($4,'token',1,'{}')`,
+      [MASTER, ITEM, TWICE, friendly, tokenData("Upper Credit"), tokenData("Older spelling"), tokenData("Newer spelling")],
+    );
+    await db.pool.query(
+      `INSERT INTO explorer_asset_positions(owner_address,asset_address,position_address,kind,last_lt) VALUES
+        ($1,$3,$4,'token',100),($1,$5,$5,'nft_item',90),($1,$7,$8,'token',1),
+        ($2,$6,$4,'token',40),($2,lower($6),lower($4),'token',50)`,
+      [owner, other, MASTER, WALLET, ITEM, TWICE, friendly, friendlyWallet],
+    );
+    await db.pool.query(
+      `INSERT INTO explorer_asset_position_events(owner_address,asset_address,position_address,kind,event_type,last_lt,observed_at) VALUES
+        ($1,$3,$4,'token','removed',80,900),($1,$3,$4,'token','observed',100,1000),($1,$5,$5,'nft_item','observed',90,1001),
+        ($1,$7,$8,'token','observed',1,1005),
+        ($2,$6,$4,'token','observed',40,1002),($2,lower($6),lower($4),'token','observed',40,1003),($2,lower($6),lower($4),'token','observed',50,1004)`,
+      [owner, other, MASTER, WALLET, ITEM, TWICE, friendly, friendlyWallet],
+    );
+
+    await db.migrate();
+    await db.migrate();
+    expect(await db.schemaVersion()).toBe(16);
+    const assets = await db.pool.query("SELECT address,data->>'token_name' name FROM explorer_assets ORDER BY address COLLATE \"C\"");
+    expect(assets.rows).toEqual([
+      { address: TWICE.toLowerCase(), name: "Newer spelling" },
+      { address: MASTER.toLowerCase(), name: "Upper Credit" },
+      { address: ITEM.toLowerCase(), name: null },
+      { address: friendly, name: null },
+    ]);
+    const positions = await db.pool.query("SELECT owner_address,asset_address,position_address,kind,last_lt::text FROM explorer_asset_positions p ORDER BY p.owner_address,p.last_lt DESC");
+    expect(positions.rows).toEqual([
+      { owner_address: owner, asset_address: MASTER.toLowerCase(), position_address: WALLET.toLowerCase(), kind: "token", last_lt: "100" },
+      { owner_address: owner, asset_address: ITEM.toLowerCase(), position_address: ITEM.toLowerCase(), kind: "nft_item", last_lt: "90" },
+      { owner_address: owner, asset_address: friendly, position_address: friendlyWallet, kind: "token", last_lt: "1" },
+      { owner_address: other, asset_address: TWICE.toLowerCase(), position_address: WALLET.toLowerCase(), kind: "token", last_lt: "50" },
+    ]);
+    const history = () => db.pool.query("SELECT owner_address,asset_address,position_address,event_type,last_lt::text,observed_at::text FROM explorer_asset_position_events ORDER BY id");
+    const migrated = (await history()).rows;
+    // Every event keeps its type, logical time, observation time and order;
+    // the one fact recorded under both spellings is kept once, as first seen.
+    expect(migrated).toEqual([
+      { owner_address: owner, asset_address: MASTER.toLowerCase(), position_address: WALLET.toLowerCase(), event_type: "removed", last_lt: "80", observed_at: "900" },
+      { owner_address: owner, asset_address: MASTER.toLowerCase(), position_address: WALLET.toLowerCase(), event_type: "observed", last_lt: "100", observed_at: "1000" },
+      { owner_address: owner, asset_address: ITEM.toLowerCase(), position_address: ITEM.toLowerCase(), event_type: "observed", last_lt: "90", observed_at: "1001" },
+      { owner_address: owner, asset_address: friendly, position_address: friendlyWallet, event_type: "observed", last_lt: "1", observed_at: "1005" },
+      { owner_address: other, asset_address: TWICE.toLowerCase(), position_address: WALLET.toLowerCase(), event_type: "observed", last_lt: "40", observed_at: "1002" },
+      { owner_address: other, asset_address: TWICE.toLowerCase(), position_address: WALLET.toLowerCase(), event_type: "observed", last_lt: "50", observed_at: "1004" },
+    ]);
+
+    // The wallet index answers with the same holdings at the same logical
+    // times, still in upper case. Nothing changed on chain, so nothing may be
+    // recorded as observed or removed, and no second asset row may appear.
+    await db.replaceAssetSnapshot(owner,
+      decodeNodeTokenPositions({ tokens: [{ token_master: MASTER, token_wallet: WALLET, last_lt: "100" }, { token_master: friendly, token_wallet: friendlyWallet, last_lt: "1" }] }),
+      decodeNodeNftPositions({ nfts: [{ nft_item: ITEM, collection: null, last_lt: "90" }] }),
+      [{ address: MASTER.toLowerCase(), kind: "token", updated_at: 20, data: decodeNodeTokenData(JSON.parse(tokenData("Upper Credit"))) }]);
+    expect((await history()).rows).toEqual(migrated);
+    expect((await db.pool.query("SELECT count(*)::int n FROM explorer_assets WHERE lower(address)=lower($1)", [MASTER])).rows[0].n).toBe(1);
+    expect((await db.pool.query("SELECT count(*)::int n FROM explorer_assets")).rows[0].n).toBe(4);
+
+    // The stored history and holders answer for the address however it is spelled.
+    const app = buildServer(db, new Metrics());
+    for (const spelling of [MASTER, MASTER.toLowerCase()]) {
+      const activity = await app.inject(`/explorer/assets/activity?asset=${encodeURIComponent(spelling)}`);
+      expect(activity.json()).toMatchObject({ total: 2 });
+      expect(activity.json().result.map((event: { event_type: string; last_lt: string }) => `${event.event_type}@${event.last_lt}`).sort()).toEqual(["observed@100", "removed@80"]);
+      const detail = await app.inject(`/explorer/assets/${encodeURIComponent(spelling)}`);
+      expect(detail.json().result).toMatchObject({ address: MASTER.toLowerCase(), holder_count: 1 });
+      expect(detail.json().result.holders[0]).toMatchObject({ owner_address: owner, last_lt: "100" });
+    }
+    await app.close();
+    await db.pool.query("TRUNCATE explorer_assets, explorer_asset_positions, explorer_asset_position_events");
+  });
+
   it("converts assets stored under the former jetton name when migrating to schema 12", async () => {
     const tables = [["explorer_assets", "'jetton','nft_item','nft_collection'"], ["explorer_asset_positions", "'jetton','nft_item'"], ["explorer_asset_position_events", "'jetton','nft_item'"]] as const;
     await db.pool.query("TRUNCATE explorer_assets, explorer_asset_positions, explorer_asset_position_events");
@@ -515,7 +599,7 @@ suite("PostgreSQL projection", () => {
 
     await db.migrate();
     await db.migrate();
-    expect(await db.schemaVersion()).toBe(15);
+    expect(await db.schemaVersion()).toBe(16);
     for (const [table] of tables) {
       const kinds = await db.pool.query(`SELECT DISTINCT kind FROM ${table} ORDER BY kind`);
       expect(kinds.rows.map((row) => row.kind), table).not.toContain("jetton");

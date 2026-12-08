@@ -4,7 +4,7 @@ import { openGeo } from "./validatorGeo.js";
 import { ProjectionDb } from "./db.js";
 import { Metrics } from "./metrics.js";
 import { Projector } from "./projector.js";
-import { TosRpc } from "./rpc.js";
+import { TosRpc, walletIndexFromEnv } from "./rpc.js";
 import { buildServer } from "./server.js";
 import { once, shutdownInOrder } from "./shutdown.js";
 
@@ -21,7 +21,14 @@ const rpcOptions = {
   apiKey: process.env.TOS_RPC_API_KEY,
   timeoutMs: Number(process.env.TOS_RPC_TIMEOUT_MS ?? 15_000),
 };
-const rpc = new TosRpc({ ...rpcOptions, requestsPerSecond: Number(process.env.QUERY_RPC_REQUESTS_PER_SECOND ?? 40) });
+// The wallet index methods (account holdings) are read from
+// TOS_WALLET_RPC_UPSTREAM when it is set; every other method, and all of them
+// when it is unset, goes to TOS_RPC_UPSTREAM.
+const rpc = new TosRpc({
+  ...rpcOptions,
+  walletIndex: walletIndexFromEnv(process.env),
+  requestsPerSecond: Number(process.env.QUERY_RPC_REQUESTS_PER_SECOND ?? 40),
+});
 // Block attribution has its own request budget, so its backlog neither waits
 // behind the projection's polling nor slows it down.
 const attributionRpc = new TosRpc({

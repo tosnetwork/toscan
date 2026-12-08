@@ -1,7 +1,7 @@
 import { Cell } from "@ton/core";
 import { decodeBlockObservation, emptyAttribution, InvalidAttributionEvidence, type AttributionResult, type BlockReader } from "./blockObservation.js";
 import { memberId } from "./validatorStatistics.js";
-import { decodeNodeTokenData, decodeNodeTokenPositions } from "./nodeTokens.js";
+import { decodeNodeNftPositions, decodeNodeTokenData, decodeNodeTokenPositions, holdingsIndexGap } from "./nodeTokens.js";
 import { boundedText } from "./response.js";
 import type {
   BlockHeader,
@@ -38,9 +38,57 @@ export class TosRpcError extends Error {
   constructor(message: string, readonly status: number, readonly code?: number, readonly errorInfo?: RpcEnvelope<unknown>["error_info"]) { super(message); this.name = "TosRpcError"; }
 }
 
+/** Where the wallet index methods are read when the node itself does not serve them. */
+export interface WalletIndexUpstream {
+  baseUrl: string;
+  apiKey?: string;
+}
+
+// The only methods read from the wallet upstream: the wallet index's account
+// listings. It refuses validator reads, so everything else, token data
+// included, stays on the node.
+export const WALLET_INDEX_METHODS: ReadonlySet<string> = new Set(["getAccountTokens", "getAccountNfts", "getAccountEvents"]);
+
+/**
+ * Holdings cannot be read now: the wallet upstream failed, or the index says
+ * its answer is not everything the account holds. It is never a statement that
+ * the account holds nothing.
+ */
+export class WalletIndexUnavailable extends Error {
+  constructor(message: string, readonly kind: "unreachable" | "incomplete", options?: ErrorOptions) {
+    super(message, options);
+    this.name = "WalletIndexUnavailable";
+  }
+}
+
+/**
+ * The optional wallet upstream from the environment. Unset or empty means the
+ * wallet index methods are read from the node like every other method. The
+ * node's key is never sent to the wallet upstream; it has its own optional key.
+ * Only a bare origin (scheme://host[:port], one trailing slash allowed) is
+ * accepted, the one form every gateway can also proxy to.
+ */
+// scheme://host[:port] with at most one trailing slash; the host may be a
+// bracketed IPv6 literal. Nothing after the authority, and no user info.
+const WALLET_ORIGIN = /^https?:\/\/[A-Za-z0-9.:_[\]-]+\/?$/;
+
+export function walletIndexFromEnv(env: Record<string, string | undefined>): WalletIndexUpstream | undefined {
+  const baseUrl = env.TOS_WALLET_RPC_UPSTREAM?.trim();
+  if (!baseUrl) return undefined;
+  let parsed: URL;
+  try { parsed = new URL(baseUrl); }
+  catch { throw new Error("TOS_WALLET_RPC_UPSTREAM must be an absolute URL"); }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") throw new Error("TOS_WALLET_RPC_UPSTREAM must use http or https");
+  if (!WALLET_ORIGIN.test(baseUrl)) throw new Error("TOS_WALLET_RPC_UPSTREAM must be a bare origin (scheme://host[:port]) without a path, query or credentials");
+  const apiKey = env.TOS_WALLET_RPC_API_KEY?.trim();
+  return { baseUrl: baseUrl.replace(/\/$/, ""), ...(apiKey ? { apiKey } : {}) };
+}
+
 export interface RpcOptions {
   baseUrl: string;
   apiKey?: string;
+  /** When set, only the wallet index methods are sent here; see WALLET_INDEX_METHODS. */
+  walletIndex?: WalletIndexUpstream;
   timeoutMs?: number;
   blockReader?: BlockReader;
   requestsPerSecond?: number;
@@ -94,13 +142,17 @@ export class TosRpc {
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), this.options.timeoutMs ?? 15_000);
     try {
-      const response = await fetch(`${this.options.baseUrl.replace(/\/$/, "")}/${method}`, {
+      const upstream = this.options.walletIndex && WALLET_INDEX_METHODS.has(method) ? this.options.walletIndex : this.options;
+      const response = await fetch(`${upstream.baseUrl.replace(/\/$/, "")}/${method}`, {
         method: "POST",
         headers: {
           "content-type": "application/json",
-          ...(this.options.apiKey ? { "x-api-key": this.options.apiKey } : {}),
+          ...(upstream.apiKey ? { "x-api-key": upstream.apiKey } : {}),
         },
         body: JSON.stringify(params),
+        // A redirect is never followed: it could carry this upstream's key to
+        // another service, or answer a wallet read from somewhere else.
+        redirect: "error",
         signal: controller.signal,
       });
       if (response.status === 429) { await response.body?.cancel(); throw new TosRpcError(`${method} failed (429): rate limited`, 429); }
@@ -125,14 +177,30 @@ export class TosRpc {
     return this.call("getMasterchainInfo");
   }
 
+  private async holdings<T>(method: "getAccountTokens" | "getAccountNfts", address: string, decode: (value: unknown) => T): Promise<T> {
+    try {
+      const result = await this.call<unknown>(method, { address, limit: 256 });
+      // An index that has not settled may omit holdings; its list is not
+      // recorded, whichever upstream it came from.
+      const gap = holdingsIndexGap(result);
+      if (gap) throw new WalletIndexUnavailable(`${method}: the wallet index is incomplete (${gap})`, "incomplete");
+      return decode(result);
+    } catch (error) {
+      // Read from the node, a failure keeps its own type and meaning. A
+      // separate wallet upstream serves nothing else, so any failure of it
+      // only means holdings cannot be read now.
+      if (error instanceof WalletIndexUnavailable || !this.options.walletIndex) throw error;
+      const detail = error instanceof Error ? error.message : String(error);
+      throw new WalletIndexUnavailable(`${method}: the wallet upstream is unavailable (${detail})`, "unreachable", { cause: error });
+    }
+  }
+
   accountTokens(address: string): Promise<TokenPosition[]> {
-    return this.call<unknown>("getAccountTokens", { address, limit: 256 })
-      .then(decodeNodeTokenPositions);
+    return this.holdings("getAccountTokens", address, decodeNodeTokenPositions);
   }
 
   accountNfts(address: string): Promise<NftPosition[]> {
-    return this.call<{ nfts: NftPosition[] }>("getAccountNfts", { address, limit: 256 })
-      .then((result) => result.nfts);
+    return this.holdings("getAccountNfts", address, decodeNodeNftPositions);
   }
 
   tokenData(address: string): Promise<TokenData> {

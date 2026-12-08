@@ -1,0 +1,30 @@
+#!/bin/sh
+# Sourced by the nginx entrypoint before the gateway template is rendered.
+# Account holdings and events are read from the wallet upstream when one is
+# configured. Without one they are read from the node, with the node's key, as
+# before. Both names are always exported: the template substitutes only
+# defined ones.
+if [ -z "${TOS_WALLET_RPC_UPSTREAM:-}" ]; then
+  export TOS_WALLET_RPC_UPSTREAM="${TOS_RPC_UPSTREAM:-}"
+  export TOS_WALLET_RPC_API_KEY="${TOS_RPC_API_KEY:-}"
+else
+  # The value becomes a proxy_pass target inside a regular-expression
+  # location, where nginx refuses any path. Only a bare origin is accepted,
+  # with one trailing slash removed; anything else stops the start-up here
+  # with a reason instead of leaving nginx to fail on the rendered file.
+  toscan_wallet_origin="${TOS_WALLET_RPC_UPSTREAM%/}"
+  case "$toscan_wallet_origin" in
+    http://*) toscan_wallet_authority="${toscan_wallet_origin#http://}" ;;
+    https://*) toscan_wallet_authority="${toscan_wallet_origin#https://}" ;;
+    *) toscan_wallet_authority="" ;;
+  esac
+  case "$toscan_wallet_authority" in
+    ""|*[!][A-Za-z0-9.:_-]*)
+      echo "TOS_WALLET_RPC_UPSTREAM must be a bare origin (scheme://host[:port]) without a path, query or credentials" >&2
+      exit 1
+      ;;
+  esac
+  export TOS_WALLET_RPC_UPSTREAM="$toscan_wallet_origin"
+  export TOS_WALLET_RPC_API_KEY="${TOS_WALLET_RPC_API_KEY:-}"
+  unset toscan_wallet_origin toscan_wallet_authority
+fi

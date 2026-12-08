@@ -129,24 +129,99 @@ budget for the source service and public readers. Starting the explorer
 together with the chain avoids the catch-up altogether, and a `pg_dump` backup
 avoids it on a rebuild.
 
-### Known limitation: holdings need a wallet index
+### Holdings: read them from the wallet index
 
-`getAccountTokens` and `getAccountNfts` are served by the separate
-`tos-wallet-index` service (the tos-ops `rpc` role), not by the full node's
-operator JSON-RPC. That node answers them with JSON-RPC code `-32601`, reason
-`METHOD_NOT_FOUND`, "wallet index disabled on this node". Query then pauses the
-holdings scan, keeps the accounts pending and logs one warning; blocks,
-transactions, accounts and validators are still indexed. Any other error still
-fails the cycle.
+`getAccountTokens`, `getAccountNfts` and `getAccountEvents` are served by the
+separate `tos-rpc` service backed by `tos-wallet-index` (the tos-ops `rpc`
+role), not by the full node's operator JSON-RPC. That node answers them with
+JSON-RPC code `-32601`, reason `METHOD_NOT_FOUND`, "wallet index disabled on
+this node". Without further configuration Query then pauses the holdings scan,
+keeps the accounts pending and logs one warning; blocks, transactions, accounts
+and validators are still indexed. The address page then shows no holdings and
+no wallet events.
 
 To show holdings, install the `rpc` role on this host while the node still
-holds the archive from block 1. Query itself reads the node at
-`TOS_RPC_UPSTREAM` (the operator JSON-RPC by default), so routing only the
-public gateway's holdings methods is not enough: Query's holdings calls must
-also reach `tos-rpc`. Do not point the whole upstream at `tos-rpc`, which
-refuses validator reads such as `getMasterchainBlockSignatures`; route only
-`getAccountTokens` and `getAccountNfts` there and keep every other method on
-the operator JSON-RPC. The pending accounts are scanned once they answer.
+holds the archive from block 1, then name its `tos-rpc` listener in both
+environment files and restart the two services:
+
+```text
+# /etc/toscan/query.env and /etc/toscan/edge.env
+TOS_WALLET_RPC_UPSTREAM=http://127.0.0.1:<TOS_RPC_PORT>
+# Only if tos-rpc was started with --api-key-file:
+TOS_WALLET_RPC_API_KEY=<TOS_RPC_READ_KEY>
+```
+
+```sh
+sudo systemctl restart toscan-query toscan-edge
+```
+
+- The value must be a bare origin: `scheme://host[:port]`, with nothing after
+  it but an optional single `/`. A path, query, fragment or credentials are
+  refused by Query, by the edge, by the container gateway's start-up and by
+  `pnpm production:validate`, each with a message naming the variable, and the
+  service does not start. (A path cannot be proxied by the container gateway,
+  so no configuration path accepts one.)
+- With the variable set, only `getAccountTokens`, `getAccountNfts` and
+  `getAccountEvents` go to that upstream. Query reads the first two for its
+  holdings scan (`query.env`); it does not read events. The gateway
+  (`edge.env`) forwards all three for the address page. The single-event
+  lookup `getAccountEvent` is not used by TOSCAN and is not a gateway route.
+  Every other method, `getTokenData` included, stays on the operator JSON-RPC.
+  Do not point `TOS_RPC_UPSTREAM` at `tos-rpc`, which refuses validator reads
+  such as `getMasterchainBlockSignatures`.
+- With the variable unset or empty, nothing changes: these methods are read
+  from the node as before.
+- The node's `TOS_RPC_API_KEY` is never sent to the wallet upstream; it takes
+  only `TOS_WALLET_RPC_API_KEY`. Query follows no redirect from either
+  upstream, and neither does the edge: a redirected read fails, so a key never
+  travels to another address and a wallet read is never answered by the node.
+- Query's holdings reads share `QUERY_RPC_REQUESTS_PER_SECOND` and
+  `TOS_RPC_TIMEOUT_MS` with its node reads. The gateway forwards the visitor's
+  address as `X-Real-IP` to the wallet upstream as it does to the node; start
+  `tos-rpc` with `--trust-proxy-headers` for its per-client limits to apply per
+  visitor.
+- A wallet upstream that is down, times out or answers with an error does not
+  stop projection. Query leaves the accounts pending, logs one warning
+  (`asset projection paused: ... the wallet upstream is unavailable`) and asks
+  again after 30 seconds, doubling to at most 5 minutes while it keeps failing.
+  The address page's own reads through the gateway get HTTP 502 meanwhile and
+  the page shows no holdings or wallet events.
+- A holdings answer from `tos-rpc` carries `index_state`. When it is present,
+  Query records the account's holdings only if `index_state.complete` is true,
+  `ownership_complete` is not false and, where `replay` is reported,
+  `replay.caught_up` is true. Otherwise the list may omit holdings, so the
+  account stays pending (one warning, `the wallet index is incomplete`) and is
+  asked again on the next cycle. Nothing is recorded as "holds nothing" from an
+  incomplete index. An index that never becomes complete, for example one with
+  a parked candidate, keeps the scan paused; check `/readyz` on the index.
+  An answer without `index_state` is still accepted, for compatibility with
+  nodes that do not report it; such an answer says nothing about completeness.
+  These rules apply to Query's holdings scan only. The gateway passes holdings
+  and events answers to the browser unchanged, complete or not.
+- Known limitation, unchanged here: Query asks for at most 256 tokens and 256
+  NFTs per account (`limit: 256`), and the address page for 100. The answer does
+  not say whether the list was cut at the limit, and `index_state.complete`
+  describes the index, not the length of the list, so an account holding more
+  is recorded with a partial list.
+- Upgrading: schema migration 16 runs when `toscan-query` starts. Holdings
+  stored by an earlier release kept raw addresses in the upper-case hex the
+  wallet index prints; they are lowered in place (assets, positions and
+  position history), so the first scan after the upgrade records no ownership
+  change for holdings that did not change. It needs no operator action.
+- The pending accounts are scanned once the upstream answers from a complete
+  index; nothing has to be reset.
+
+To check after the restart, with an account that holds a token:
+
+```sh
+curl -s -X POST -H 'content-type: application/json' \
+  -d '{"address":"<ACCOUNT>","limit":1}' \
+  http://127.0.0.1:<TOS_RPC_PORT>/getAccountTokens
+journalctl -u toscan-query --since -10min | grep 'asset projection'
+```
+
+The first must print a `wallet.accountTokens` result whose `index_state` has
+`"complete":true`; the second must print nothing new.
 
 Query relies on the node's typed JSON-RPC errors: an error object with a
 numeric `code` and `data.reason`. It treats an absent optional config parameter
