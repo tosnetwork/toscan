@@ -12,7 +12,7 @@ import { pqSignatures } from "./pq.js";
 import type { PqSignatures } from "./pq.js";
 import { TosRpc, TosRpcError, WalletIndexUnavailable } from "./rpc.js";
 import { readSystemLabels } from "./systemLabels.js";
-import type { ContractListResponse, DnsDomainHistoryResponse, ExplorerAsset, ExplorerContract, ExplorerStakingResponse, GovernanceSnapshot, TokenData, BlockId, ValidatorSetSnapshot, ValidatorSetConfig } from "./types.js";
+import type { ContractListResponse, DnsDomainHistoryResponse, ExplorerAsset, ExplorerContract, ExplorerStakingResponse, GovernanceSnapshot, TokenData, TokenPosition, BlockId, ValidatorSetSnapshot, ValidatorSetConfig } from "./types.js";
 
 export function unavailablePqSignatures(error: unknown): { signatures: []; signatures_available: false; signature_unavailable_reason: string } {
   if (error instanceof TosRpcError && error.errorInfo) throw error;
@@ -485,7 +485,17 @@ export class Projector {
         return;
       }
       this.holdingsBackoffMs = 0;
-      const tokens = tokenList.value, nfts = items.value, direct = token.value;
+      const nfts = items.value, direct = token.value;
+      // Each token position carries the balance its wallet reports now. A
+      // wallet that cannot be read keeps the position with an unknown balance
+      // rather than holding back the owner's other holdings.
+      const tokens: TokenPosition[] = [];
+      for (let index = 0; index < tokenList.value.length; index += 8) {
+        tokens.push(...await Promise.all(tokenList.value.slice(index, index + 8).map(async (position) => ({
+          ...position,
+          balance: await this.rpc.tokenWalletBalance(position.token_wallet, owner, position.token_master).catch(() => null),
+        }))));
+      }
       const candidates = new Map<string, ExplorerAsset>();
       if (direct) candidates.set(direct.address, direct);
       const referenced = new Map<string, ExplorerAsset["kind"]>();

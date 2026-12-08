@@ -5,6 +5,8 @@ export interface ExplorerTokenPosition {
   token_master: string;
   token_wallet: string;
   last_lt: string;
+  /** Base-unit balance the token wallet reported when scanned; null when unread. */
+  balance?: string | null;
 }
 
 export interface ExplorerNftPosition {

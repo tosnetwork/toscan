@@ -2,7 +2,7 @@ import pg from "pg";
 import type { DnsDomainHistoryItem, ExplorerAsset, ExplorerContract, ExplorerStakingResponse, GovernanceSnapshot, TokenPosition, MasterchainBundle, NftPosition, ValidatorSetSnapshot } from "./types.js";
 
 const { Pool } = pg;
-const SCHEMA_VERSION = 16;
+const SCHEMA_VERSION = 17;
 
 /** The newest due attribution block of one queue, given the parameter numbers of the time and of the retry flag. */
 /** Source prefix of labels taken from chain configuration. */
@@ -431,6 +431,15 @@ export class ProjectionDb {
         await client.query(`UPDATE explorer_asset_position_events SET position_address=lower(position_address) WHERE position_address ~ ${raw} AND position_address<>lower(position_address)`);
         await client.query("INSERT INTO projection_schema_migrations(version) VALUES(16)");
       }
+      if (version < 17) {
+        // A token position's balance in base units, as its wallet reported it
+        // at the last scan; null until read. Existing rows get theirs on the
+        // owner's next scan.
+        await client.query("ALTER TABLE explorer_asset_positions ADD COLUMN IF NOT EXISTS balance numeric(78,0) CHECK (balance >= 0)");
+        await client.query("CREATE INDEX IF NOT EXISTS explorer_asset_positions_balance ON explorer_asset_positions(asset_address,balance DESC NULLS LAST,owner_address)");
+        await client.query("UPDATE explorer_asset_accounts SET scanned_at=0 WHERE address IN (SELECT owner_address FROM explorer_asset_positions WHERE kind='token')");
+        await client.query("INSERT INTO projection_schema_migrations(version) VALUES(17)");
+      }
       await client.query("COMMIT");
     } catch (error) {
       await client.query("ROLLBACK");
@@ -742,6 +751,15 @@ export class ProjectionDb {
            ON CONFLICT(address) DO UPDATE SET last_seen_at=GREATEST(explorer_asset_accounts.last_seen_at,EXCLUDED.last_seen_at)`,
           [JSON.stringify(transactionRows), indexedAt],
         );
+        // A transfer changes the token wallets' balances, and the receiving
+        // owner may not transact at all; rescan the owners of known wallets.
+        await client.query(
+          `INSERT INTO explorer_asset_accounts(address,last_seen_at)
+           SELECT DISTINCT p.owner_address,$2::bigint FROM jsonb_to_recordset($1::jsonb) AS x(account text)
+             JOIN explorer_asset_positions p ON p.position_address=lower(x.account) AND p.kind='token'
+           ON CONFLICT(address) DO UPDATE SET last_seen_at=GREATEST(explorer_asset_accounts.last_seen_at,EXCLUDED.last_seen_at)`,
+          [JSON.stringify(transactionRows), indexedAt],
+        );
       }
       if (messages.length > 0) {
         await client.query(
@@ -1042,9 +1060,9 @@ export class ProjectionDb {
       await client.query("DELETE FROM explorer_asset_positions WHERE owner_address=$1", [owner]);
       for (const position of tokens) {
         await client.query(
-          `INSERT INTO explorer_asset_positions(owner_address,asset_address,position_address,kind,last_lt)
-           VALUES($1,$2,$3,'token',$4)`,
-          [owner, position.token_master, position.token_wallet, position.last_lt],
+          `INSERT INTO explorer_asset_positions(owner_address,asset_address,position_address,kind,last_lt,balance)
+           VALUES($1,$2,$3,'token',$4,$5)`,
+          [owner, position.token_master, position.token_wallet, position.last_lt, position.balance ?? null],
         );
       }
       for (const position of nfts) {

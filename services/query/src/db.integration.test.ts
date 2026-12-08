@@ -48,7 +48,7 @@ suite("PostgreSQL projection", () => {
     db = new ProjectionDb(databaseUrl!);
     await db.migrate();
     await db.migrate();
-    expect(await db.schemaVersion()).toBe(16);
+    expect(await db.schemaVersion()).toBe(17);
     await db.resetChain();
     await db.pool.query("TRUNCATE explorer_address_labels");
   });
@@ -134,7 +134,7 @@ suite("PostgreSQL projection", () => {
       await db.pool.query("TRUNCATE explorer_activity_hourly");
       await db.pool.query("DELETE FROM projection_schema_migrations WHERE version>=14");
       await db.migrate();
-      expect(await db.schemaVersion()).toBe(16);
+      expect(await db.schemaVersion()).toBe(17);
       expect(await kept()).toEqual(await direct());
       expect((await kept()).length).toBe(2);
       await db.resetChain();
@@ -492,6 +492,37 @@ suite("PostgreSQL projection", () => {
     await app.close();
   });
 
+  it("records token balances, orders holders by them and rescans owners whose wallets transact", async () => {
+    await db.pool.query("TRUNCATE explorer_assets, explorer_asset_positions, explorer_asset_position_events, explorer_asset_accounts");
+    const master = `0:${"a7".repeat(32)}`;
+    const small = { owner: `0:${"e1".repeat(32)}`, wallet: `0:${"f1".repeat(32)}` };
+    const large = { owner: `0:${"e2".repeat(32)}`, wallet: `0:${"f2".repeat(32)}` };
+    const unread = { owner: `0:${"e3".repeat(32)}`, wallet: `0:${"f3".repeat(32)}` };
+    const asset = { address: master, kind: "token" as const, updated_at: 1_700_000_900, data: {} };
+    // Balances above 2^64 survive exactly.
+    await db.replaceAssetSnapshot(small.owner, [{ token_master: master, token_wallet: small.wallet, last_lt: "900", balance: "5" }], [], [asset]);
+    await db.replaceAssetSnapshot(large.owner, [{ token_master: master, token_wallet: large.wallet, last_lt: "800", balance: "123456789012345678901234567890" }], [], [asset]);
+    await db.replaceAssetSnapshot(unread.owner, [{ token_master: master, token_wallet: unread.wallet, last_lt: "950", balance: null }], [], [asset]);
+    const app = buildServer(db, new Metrics());
+    const holders = (await app.inject(`/explorer/assets/${encodeURIComponent(master)}/holders`)).json();
+    expect(holders.result.map((holder: { owner_address: string; balance: string | null }) => [holder.owner_address, holder.balance])).toEqual([
+      [large.owner, "123456789012345678901234567890"], [small.owner, "5"], [unread.owner, null],
+    ]);
+    expect(holders).toMatchObject({ total: 3, balance_total: "123456789012345678901234567895", balance_unknown: 1 });
+    await expect(db.pool.query("UPDATE explorer_asset_positions SET balance=-1 WHERE owner_address=$1", [small.owner])).rejects.toThrow(/check/i);
+
+    // A transaction on a known token wallet queues its owner for a rescan,
+    // though the owner itself did not transact.
+    await db.pool.query("UPDATE explorer_asset_accounts SET scanned_at=last_seen_at");
+    const touched = block(900, "wallet-touch");
+    touched.transactions = touched.transactions.map((transaction) => ({ ...transaction, account: small.wallet.toUpperCase(), workchain: 0 }));
+    await db.applyBundles([bundle(900, [{ ...touched, workchain: 0 }])]);
+    const pending = await db.pendingAssetAccounts(10);
+    expect(pending).toContain(small.owner);
+    expect(pending).not.toContain(large.owner);
+    await app.close();
+  });
+
   it("lowers stored raw asset addresses when migrating to schema 16, without inventing ownership changes", async () => {
     await db.pool.query("TRUNCATE explorer_assets, explorer_asset_positions, explorer_asset_position_events");
     // Rewind to the data a database holds that indexed holdings before 16:
@@ -523,7 +554,7 @@ suite("PostgreSQL projection", () => {
 
     await db.migrate();
     await db.migrate();
-    expect(await db.schemaVersion()).toBe(16);
+    expect(await db.schemaVersion()).toBe(17);
     const assets = await db.pool.query("SELECT address,data->>'token_name' name FROM explorer_assets ORDER BY address COLLATE \"C\"");
     expect(assets.rows).toEqual([
       { address: TWICE.toLowerCase(), name: "Newer spelling" },
@@ -599,7 +630,7 @@ suite("PostgreSQL projection", () => {
 
     await db.migrate();
     await db.migrate();
-    expect(await db.schemaVersion()).toBe(16);
+    expect(await db.schemaVersion()).toBe(17);
     for (const [table] of tables) {
       const kinds = await db.pool.query(`SELECT DISTINCT kind FROM ${table} ORDER BY kind`);
       expect(kinds.rows.map((row) => row.kind), table).not.toContain("jetton");

@@ -93,7 +93,7 @@ describe("node token boundary", () => {
     const projector = new Projector(db, rpc, new Metrics(), { sourceUrl: "http://offline-source", pollMs: 1000, batchSize: 16, contractSyncMs: 1000 });
     await (projector as unknown as { syncAssets(): Promise<void> }).syncAssets();
     expect(methods).toContain("getAccountTokens");
-    expect(replaceAssetSnapshot).toHaveBeenCalledWith("0:owner", decodeNodeTokenPositions(positions), [], expect.arrayContaining([
+    expect(replaceAssetSnapshot).toHaveBeenCalledWith("0:owner", decodeNodeTokenPositions(positions).map((position) => ({ ...position, balance: null })), [], expect.arrayContaining([
       expect.objectContaining({ address: "0:master", kind: "token", data: expect.objectContaining({ token_name: "Credit", token_decimals: "6" }) }),
     ]));
   });

@@ -31,6 +31,28 @@ const { data: activity } = useAsyncData(() => getAssetActivityPage(activityOffse
 const token = computed(() => data.value?.["@type"] === "ext.tokens.tokenMasterData" ? data.value : null);
 // Supply in whole token units, only when the contract committed its decimals.
 const supply = computed(() => token.value ? formatTokenUnits(token.value.total_supply, token.value.token_decimals) : null);
+const unit = computed(() => token.value?.token_symbol ? ` ${token.value.token_symbol}` : "");
+/** A holder's balance in token units, or raw base units when decimals are unknown. */
+function holderAmount(balance: string | null | undefined): string {
+  if (balance === null || balance === undefined) return "Not read yet";
+  const units = token.value ? formatTokenUnits(balance, token.value.token_decimals) : null;
+  return units === null ? `${balance} (raw)` : `${units}${unit.value}`;
+}
+/** Share of total supply to two decimals, exact in integers. */
+function supplyShare(balance: string | null | undefined): string | null {
+  if (!token.value || balance === null || balance === undefined || !/^\d+$/.test(balance) || !/^\d+$/.test(token.value.total_supply ?? "")) return null;
+  const total = BigInt(token.value.total_supply);
+  if (total === 0n) return null;
+  const basis = BigInt(balance) * 10_000n / total;
+  return `${basis / 100n}.${(basis % 100n).toString().padStart(2, "0")}%`;
+}
+// Recorded balances against the supply the master reports now. They are
+// read at different times, so a recent mint or transfer can make them differ.
+const coverage = computed(() => {
+  const page = holders.value;
+  if (!token.value || !page?.balanceTotal || page.balanceUnknown > 0) return null;
+  return { matches: page.balanceTotal === token.value.total_supply, total: holderAmount(page.balanceTotal) };
+});
 const nft = computed(() => data.value?.["@type"] === "ext.tokens.nftItemData" ? data.value : null);
 const collection = computed(() => data.value?.["@type"] === "ext.tokens.nftCollectionData" ? data.value : null);
 // Until the node has said what the contract is, do not guess a kind.
@@ -91,10 +113,13 @@ const fingerprint = computed(() => indexed.value ? JSON.stringify([indexed.value
           <div class="mini-list">
             <RouterLink v-for="holder in holders.items" :key="`${holder.owner_address}:${holder.position_address}`" :to="{ name: 'address', params: { address: holder.owner_address } }">
               <span><strong class="mono">{{ compact(holder.owner_address, 14, 12) }}</strong><small>{{ holder.kind.replace('_', ' ') }} position</small></span>
-              <span><small>Last logical time</small><strong class="mono">{{ holder.last_lt }}</strong></span>
+              <span v-if="holder.kind === 'token'"><small>Balance<template v-if="supplyShare(holder.balance)"> · {{ supplyShare(holder.balance) }} of supply</template></small><strong>{{ holderAmount(holder.balance) }}</strong></span>
+              <span v-else><small>Last logical time</small><strong class="mono">{{ holder.last_lt }}</strong></span>
             </RouterLink>
             <p v-if="!holders.items.length" class="inline-empty">No owner positions are currently indexed.</p>
           </div>
+          <p v-if="coverage" class="panel-copy">Recorded balances total {{ coverage.total }}<template v-if="coverage.matches">, equal to the total supply.</template><template v-else>; the master reports {{ supply }}{{ unit }}. They were read at different times, so a recent mint, burn or transfer can make them differ until the next scan.</template></p>
+          <p v-else-if="token && holders.balanceUnknown > 0" class="panel-copy">{{ holders.balanceUnknown }} holder balance{{ holders.balanceUnknown === 1 ? " is" : "s are" }} not read yet.</p>
           <PaginationBar :total="holders.total" :offset="holders.offset" :limit="holders.limit" :complete="holders.complete" @change="holderOffset = $event" />
         </section>
 

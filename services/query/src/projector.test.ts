@@ -540,10 +540,12 @@ describe("asset projection with a separate wallet upstream", () => {
     const { walletCalls, nodeCalls, replaceAssetSnapshot, run } = setup(holdings(settled));
     await run();
     expect(replaceAssetSnapshot.mock.calls.map((call) => call[0])).toEqual(["0:aa", "0:bb"]);
-    expect(replaceAssetSnapshot.mock.calls[0]?.slice(1, 3)).toEqual([[{ token_master: MASTER.toLowerCase(), token_wallet: WALLET.toLowerCase(), last_lt: "5" }], []]);
+    // The wallet's balance is read from the node; an answer that is not a
+    // wallet-data stack leaves the balance unknown without failing the scan.
+    expect(replaceAssetSnapshot.mock.calls[0]?.slice(1, 3)).toEqual([[{ token_master: MASTER.toLowerCase(), token_wallet: WALLET.toLowerCase(), last_lt: "5", balance: null }], []]);
     expect(replaceAssetSnapshot.mock.calls[0]?.[3]).toEqual([expect.objectContaining({ address: MASTER.toLowerCase(), kind: "token" })]);
     expect(new Set(walletCalls)).toEqual(new Set(["getAccountTokens", "getAccountNfts"]));
-    expect(new Set(nodeCalls)).toEqual(new Set(["getTokenData"]));
+    expect(new Set(nodeCalls)).toEqual(new Set(["getTokenData", "runGetMethod"]));
   });
 
   it("pauses when the wallet upstream is down: no empty holdings, one warning, a growing wait, then recovery", async () => {
