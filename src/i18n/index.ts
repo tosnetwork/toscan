@@ -5,15 +5,12 @@ export type Locale = "en" | "zh-CN" | "ja";
 const STORAGE_KEY = "toscan:locale:v1";
 const supported: Locale[] = ["en", "zh-CN", "ja"];
 
-function initialLocale(): Locale {
-  if (typeof localStorage !== "undefined") {
-    const stored = localStorage.getItem(STORAGE_KEY) as Locale | null;
-    if (stored && supported.includes(stored)) return stored;
-  }
-  const language = typeof navigator === "undefined" ? "en" : navigator.language.toLowerCase();
-  if (language.startsWith("zh")) return "zh-CN";
-  if (language.startsWith("ja")) return "ja";
-  return "en";
+// English unless the visitor picks another language. The Chinese and
+// Japanese tables cover navigation and headings, not page bodies, so choosing
+// them from the browser language gave every such visitor mixed-language
+// pages. A visitor who picks one in the header still gets it, and keeps it.
+export function initialLocale(stored: string | null = typeof localStorage === "undefined" ? null : localStorage.getItem(STORAGE_KEY)): Locale {
+  return stored && (supported as string[]).includes(stored) ? stored as Locale : "en";
 }
 
 const locale = ref<Locale>(initialLocale());
