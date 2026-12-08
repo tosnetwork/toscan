@@ -447,7 +447,7 @@ describe("asset projection without a wallet index", () => {
       accountNfts: vi.fn(rpcMethods.accountNfts ?? (async () => [])),
       tokenData: async () => { throw rpcError("getTokenData", "not a token", -32004, "NOT_FOUND"); },
     };
-    const db = { pendingAssetAccounts, replaceAssetSnapshot } as unknown as ProjectionDb;
+    const db = { pendingAssetAccounts, unreadBalances: async () => [], replaceAssetSnapshot } as unknown as ProjectionDb;
     const projector = new Projector(db, rpc as unknown as TosRpc, new Metrics(), { sourceUrl: "http://source", batchSize: 1, pollMs: 1, contractSyncMs: 1 });
     return { rpc, replaceAssetSnapshot, pendingAssetAccounts, run: () => (projector as unknown as { syncAssets(): Promise<void> }).syncAssets() };
   };
@@ -528,7 +528,7 @@ describe("asset projection with a separate wallet upstream", () => {
     }));
     const replaceAssetSnapshot = vi.fn();
     const pendingAssetAccounts = vi.fn(async () => ["0:aa", "0:bb"]);
-    const db = { pendingAssetAccounts, replaceAssetSnapshot } as unknown as ProjectionDb;
+    const db = { pendingAssetAccounts, unreadBalances: async () => [], replaceAssetSnapshot } as unknown as ProjectionDb;
     const projector = new Projector(db, new NodeRpc({ baseUrl: "http://node", walletIndex: walletIndex ?? undefined }), new Metrics(), { sourceUrl: "http://source", batchSize: 1, pollMs: 1, contractSyncMs: 1 });
     return { walletCalls, nodeCalls, replaceAssetSnapshot, pendingAssetAccounts, run: () => (projector as unknown as { syncAssets(): Promise<void> }).syncAssets() };
   };
@@ -540,10 +540,12 @@ describe("asset projection with a separate wallet upstream", () => {
     const { walletCalls, nodeCalls, replaceAssetSnapshot, run } = setup(holdings(settled));
     await run();
     expect(replaceAssetSnapshot.mock.calls.map((call) => call[0])).toEqual(["0:aa", "0:bb"]);
-    expect(replaceAssetSnapshot.mock.calls[0]?.slice(1, 3)).toEqual([[{ token_master: MASTER.toLowerCase(), token_wallet: WALLET.toLowerCase(), last_lt: "5" }], []]);
+    // The wallet's balance is read from the node; an answer that is not a
+    // wallet-data stack leaves the balance unknown without failing the scan.
+    expect(replaceAssetSnapshot.mock.calls[0]?.slice(1, 3)).toEqual([[{ token_master: MASTER.toLowerCase(), token_wallet: WALLET.toLowerCase(), last_lt: "5", balance: null }], []]);
     expect(replaceAssetSnapshot.mock.calls[0]?.[3]).toEqual([expect.objectContaining({ address: MASTER.toLowerCase(), kind: "token" })]);
     expect(new Set(walletCalls)).toEqual(new Set(["getAccountTokens", "getAccountNfts"]));
-    expect(new Set(nodeCalls)).toEqual(new Set(["getTokenData"]));
+    expect(new Set(nodeCalls)).toEqual(new Set(["getTokenData", "runGetMethod"]));
   });
 
   it("pauses when the wallet upstream is down: no empty holdings, one warning, a growing wait, then recovery", async () => {
@@ -645,7 +647,7 @@ describe("asset projection with a separate wallet upstream", () => {
       return ok({ "@type": "ext.tokens.unknownData" });
     }));
     const replaceAssetSnapshot = vi.fn();
-    const db = { pendingAssetAccounts: async () => ["0:aa"], replaceAssetSnapshot } as unknown as ProjectionDb;
+    const db = { pendingAssetAccounts: async () => ["0:aa"], unreadBalances: async () => [], replaceAssetSnapshot } as unknown as ProjectionDb;
     const projector = new Projector(db, new NodeRpc({ baseUrl: "http://node", walletIndex: { baseUrl: "http://wallet" } }), new Metrics(), { sourceUrl: "http://source", batchSize: 1, pollMs: 1, contractSyncMs: 1 });
     await expect((projector as unknown as { syncAssets(): Promise<void> }).syncAssets()).rejects.toThrow("discriminator");
     expect(replaceAssetSnapshot).not.toHaveBeenCalled();
@@ -672,7 +674,7 @@ describe("asset projection with a separate wallet upstream", () => {
     const replaceAssetSnapshot = vi.fn();
     const db = { setContractIndex: async () => {}, checkpoint: async () => checkpoint, acquireProjectionLease: async () => async () => {},
       applyBundles: async (bundles: import("./types.js").MasterchainBundle[]) => { for (const b of bundles) checkpoint = { seqno: b.seqno, rootHash: b.rootHash }; },
-      pendingAssetAccounts: async () => ["0:aa"], replaceAssetSnapshot } as unknown as ProjectionDb;
+      pendingAssetAccounts: async () => ["0:aa"], unreadBalances: async () => [], replaceAssetSnapshot } as unknown as ProjectionDb;
     const metrics = new Metrics();
     const projector = new Projector(db, new NodeRpc({ baseUrl: "http://node", walletIndex: { baseUrl: "http://wallet" } }), metrics, { sourceUrl: "http://source", batchSize: 1, pollMs: 1, contractSyncMs: 60_000 });
     const stages = projector as unknown as Record<string, () => Promise<void>>;

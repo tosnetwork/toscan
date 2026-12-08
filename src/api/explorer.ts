@@ -26,6 +26,7 @@ import type {
   ExplorerAsset,
   ExplorerAssetDetail,
   ExplorerAssetHolder,
+  HolderPage,
   ExplorerAssetPositionEvent,
   ExplorerContract,
   ExplorerIndexStatus,
@@ -1132,18 +1133,25 @@ export async function getDnsDomain(name: string): Promise<DnsDomainDetail> {
   );
 }
 
-export async function getAssetHoldersPage(address: string, offset = 0, limit = 50): Promise<Page<ExplorerAssetHolder>> {
+export async function getAssetHoldersPage(address: string, offset = 0, limit = 50): Promise<HolderPage> {
   address = requireAddress(address);
   return withPreview(
-    async () => page(await serviceApi.get<ListResponse<ExplorerAssetHolder>>(
-      `/explorer/assets/${encodeURIComponent(address)}/holders`, { offset, limit },
-    )),
+    async () => {
+      const response = await serviceApi.get<ListResponse<ExplorerAssetHolder> & { balance_total?: unknown; balance_unknown?: unknown }>(
+        `/explorer/assets/${encodeURIComponent(address)}/holders`, { offset, limit },
+      );
+      return {
+        ...page(response),
+        balanceTotal: typeof response.balance_total === "string" && /^\d+$/.test(response.balance_total) ? response.balance_total : null,
+        balanceUnknown: typeof response.balance_unknown === "number" ? response.balance_unknown : 0,
+      };
+    },
     () => {
       const account = getPreviewAccount(previewAddress);
       const holders: ExplorerAssetHolder[] = account.tokens.filter((position) => position.token_master === address).map((position) => ({
         owner_address: previewAddress, position_address: position.token_wallet, kind: "token", last_lt: position.last_lt,
       }));
-      return { items: holders.slice(offset, offset + limit), total: holders.length, offset, limit, complete: true };
+      return { items: holders.slice(offset, offset + limit), total: holders.length, offset, limit, complete: true, balanceTotal: null, balanceUnknown: 0 };
     },
   );
 }

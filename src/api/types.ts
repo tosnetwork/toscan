@@ -607,6 +607,8 @@ export interface ExplorerAssetHolder {
   position_address: string | null;
   kind: "token" | "nft_item";
   last_lt: string;
+  /** Token positions: base-unit balance at the last scan; null until read. */
+  balance?: string | null;
 }
 
 export interface ExplorerAssetPositionEvent extends ExplorerAssetHolder {
@@ -645,6 +647,12 @@ export type ExplorerSearchHit =
   | { kind: "block"; result: ExplorerBlock }
   | { kind: "contract"; result: ExplorerContract }
   | { kind: "label"; result: AddressLabel };
+
+/** Holder page plus the sum of every recorded balance of the asset. */
+export interface HolderPage extends Page<ExplorerAssetHolder> {
+  balanceTotal: string | null;
+  balanceUnknown: number;
+}
 
 export interface Page<T> {
   items: T[];

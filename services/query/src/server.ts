@@ -961,14 +961,26 @@ export function buildServer(
     const { offset, limit } = page(request.query as Record<string, unknown>);
     const [rows, total] = await Promise.all([
       db.pool.query(
-        `SELECT owner_address,position_address,kind,last_lt::text
-         FROM explorer_asset_positions WHERE asset_address=$1
-         ORDER BY last_lt DESC,owner_address OFFSET $2 LIMIT $3`,
+        // Ordered by the numeric column: an unqualified name would sort the
+        // text output column instead.
+        `SELECT p.owner_address,p.position_address,p.kind,p.last_lt::text last_lt,p.balance::text balance
+         FROM explorer_asset_positions p WHERE p.asset_address=$1
+         ORDER BY p.balance DESC NULLS LAST,p.last_lt DESC,p.owner_address OFFSET $2 LIMIT $3`,
         [address, offset, limit],
       ),
-      db.pool.query("SELECT count(*)::int total FROM explorer_asset_positions WHERE asset_address=$1", [address]),
+      db.pool.query(
+        `SELECT count(*)::int total,COALESCE(sum(balance),0)::text balance_total,
+           count(*) FILTER (WHERE kind='token' AND balance IS NULL)::int balance_unknown
+         FROM explorer_asset_positions WHERE asset_address=$1`,
+        [address],
+      ),
     ]);
-    return { ok: true, total: total.rows[0].total, offset, limit, complete: true, result: rows.rows };
+    const summary = total.rows[0];
+    return {
+      ok: true, total: summary.total, offset, limit, complete: true, result: rows.rows,
+      // Sum of every recorded balance and how many positions have none yet.
+      balance_total: summary.balance_total, balance_unknown: summary.balance_unknown,
+    };
   });
 
   app.get<{ Params: { address: string } }>("/explorer/assets/:address/items", async (request) => {

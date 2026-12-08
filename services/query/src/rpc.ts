@@ -110,6 +110,32 @@ function isBlockId(value: unknown): value is BlockId {
     && typeof id.root_hash === "string" && id.root_hash.length > 0 && typeof id.file_hash === "string" && id.file_hash.length > 0;
 }
 
+function stackAddress(entry: unknown): string | null {
+  if (!Array.isArray(entry) || entry[0] !== "slice" && entry[0] !== "cell") return null;
+  const bytes = (entry[1] as { bytes?: unknown } | undefined)?.bytes;
+  if (typeof bytes !== "string") return null;
+  try { return Cell.fromBoc(Buffer.from(bytes, "base64"))[0]!.beginParse().loadAddress()?.toRawString().toLowerCase() ?? null; }
+  catch { return null; }
+}
+
+function stackInteger(entry: unknown): bigint | null {
+  if (!Array.isArray(entry) || entry[0] !== "num") return null;
+  const value = entry[1];
+  if (typeof value === "number" && Number.isSafeInteger(value)) return BigInt(value);
+  if (typeof value !== "string" || !/^(-?\d+|-?0x[0-9a-f]+)$/i.test(value)) return null;
+  return value.startsWith("-") ? -BigInt(value.slice(1)) : BigInt(value);
+}
+
+/** Decodes a `get_wallet_data` result for the expected owner and master. */
+export function decodeWalletData(result: { exit_code?: number; stack?: unknown }, owner: string, master: string): string | null {
+  if (result.exit_code !== undefined && result.exit_code !== 0 && result.exit_code !== 1) return null;
+  const stack = result.stack;
+  if (!Array.isArray(stack) || stack.length !== 4) return null;
+  if (stackAddress(stack[1]) !== master.toLowerCase() || stackAddress(stack[2]) !== owner.toLowerCase()) return null;
+  const balance = stackInteger(stack[3]);
+  return balance === null || balance < 0n ? null : balance.toString();
+}
+
 export class TosRpc {
   private nextRequestAt = 0;
 
@@ -201,6 +227,18 @@ export class TosRpc {
 
   accountNfts(address: string): Promise<NftPosition[]> {
     return this.holdings("getAccountNfts", address, decodeNodeNftPositions);
+  }
+
+  /**
+   * The balance a token wallet reports through `get_wallet_data`, in base
+   * units. The stack comes back top first: wallet code, master, owner,
+   * balance. The answer counts only when the wallet names the expected owner
+   * and master; otherwise it is not this position's balance and null is
+   * returned.
+   */
+  async tokenWalletBalance(wallet: string, owner: string, master: string): Promise<string | null> {
+    const result = await this.call<{ exit_code?: number; stack?: unknown }>("runGetMethod", { address: wallet, method: "get_wallet_data", stack: [] });
+    return decodeWalletData(result, owner, master);
   }
 
   tokenData(address: string): Promise<TokenData> {

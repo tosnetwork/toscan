@@ -12,7 +12,7 @@ import { pqSignatures } from "./pq.js";
 import type { PqSignatures } from "./pq.js";
 import { TosRpc, TosRpcError, WalletIndexUnavailable } from "./rpc.js";
 import { readSystemLabels } from "./systemLabels.js";
-import type { ContractListResponse, DnsDomainHistoryResponse, ExplorerAsset, ExplorerContract, ExplorerStakingResponse, GovernanceSnapshot, TokenData, BlockId, ValidatorSetSnapshot, ValidatorSetConfig } from "./types.js";
+import type { ContractListResponse, DnsDomainHistoryResponse, ExplorerAsset, ExplorerContract, ExplorerStakingResponse, GovernanceSnapshot, TokenData, TokenPosition, BlockId, ValidatorSetSnapshot, ValidatorSetConfig } from "./types.js";
 
 export function unavailablePqSignatures(error: unknown): { signatures: []; signatures_available: false; signature_unavailable_reason: string } {
   if (error instanceof TosRpcError && error.errorInfo) throw error;
@@ -73,6 +73,9 @@ export function isWalletIndexDisabled(error: unknown): boolean {
 // failure in a row, and back to none once an account's holdings are read.
 const HOLDINGS_RETRY_MIN_MS = 30_000;
 const HOLDINGS_RETRY_MAX_MS = 300_000;
+
+/** Seconds before an unread token balance is tried again. */
+export const BALANCE_RETRY_SECONDS = 300;
 
 export class Projector {
   private lastContractSync = 0;
@@ -463,7 +466,24 @@ export class Projector {
     console.warn(`asset projection paused: ${detail}`);
   }
 
+  /**
+   * Retries token balances that could not be read, a bounded batch per cycle,
+   * each at most once per BALANCE_RETRY_SECONDS. The node answers these, so
+   * a paused wallet index does not hold them back.
+   */
+  private async retryUnreadBalances(): Promise<void> {
+    const now = Math.floor(Date.now() / 1000);
+    const unread = await this.db.unreadBalances(this.options.assetScanBatch ?? 16, now - BALANCE_RETRY_SECONDS);
+    for (let index = 0; index < unread.length; index += 8) {
+      await Promise.all(unread.slice(index, index + 8).map(async (position) => {
+        const balance = await this.rpc.tokenWalletBalance(position.position_address, position.owner_address, position.asset_address).catch(() => null);
+        await this.db.recordBalance(position.owner_address, position.asset_address, position.position_address, balance, now);
+      }));
+    }
+  }
+
   private async syncAssets(): Promise<void> {
+    await this.retryUnreadBalances();
     if (Date.now() < this.holdingsRetryAt) return;
     const accounts = await this.db.pendingAssetAccounts(this.options.assetScanBatch ?? 16);
     for (const owner of accounts) {
@@ -485,7 +505,17 @@ export class Projector {
         return;
       }
       this.holdingsBackoffMs = 0;
-      const tokens = tokenList.value, nfts = items.value, direct = token.value;
+      const nfts = items.value, direct = token.value;
+      // Each token position carries the balance its wallet reports now. A
+      // wallet that cannot be read keeps the position with an unknown balance
+      // rather than holding back the owner's other holdings.
+      const tokens: TokenPosition[] = [];
+      for (let index = 0; index < tokenList.value.length; index += 8) {
+        tokens.push(...await Promise.all(tokenList.value.slice(index, index + 8).map(async (position) => ({
+          ...position,
+          balance: await this.rpc.tokenWalletBalance(position.token_wallet, owner, position.token_master).catch(() => null),
+        }))));
+      }
       const candidates = new Map<string, ExplorerAsset>();
       if (direct) candidates.set(direct.address, direct);
       const referenced = new Map<string, ExplorerAsset["kind"]>();

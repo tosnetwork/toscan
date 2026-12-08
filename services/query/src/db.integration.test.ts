@@ -1,6 +1,8 @@
 import { decodeNodeNftPositions, decodeNodeTokenData, decodeNodeTokenPositions } from "./nodeTokens.js";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { ACTIVITY_INSERT_SQL, BLOCK_HASH_SUGGEST_SQL, ProjectionDb, attributionCandidate } from "./db.js";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { ACTIVITY_INSERT_SQL, BLOCK_HASH_SUGGEST_SQL, ProjectionDb, WALLET_OWNER_REQUEUE_SQL, attributionCandidate } from "./db.js";
+import { BALANCE_RETRY_SECONDS, Projector } from "./projector.js";
+import type { TosRpc } from "./rpc.js";
 import { Metrics } from "./metrics.js";
 import { buildServer } from "./server.js";
 import type { DnsDomainHistoryItem, MasterchainBundle, ProjectedBlock } from "./types.js";
@@ -48,7 +50,7 @@ suite("PostgreSQL projection", () => {
     db = new ProjectionDb(databaseUrl!);
     await db.migrate();
     await db.migrate();
-    expect(await db.schemaVersion()).toBe(16);
+    expect(await db.schemaVersion()).toBe(17);
     await db.resetChain();
     await db.pool.query("TRUNCATE explorer_address_labels");
   });
@@ -134,7 +136,7 @@ suite("PostgreSQL projection", () => {
       await db.pool.query("TRUNCATE explorer_activity_hourly");
       await db.pool.query("DELETE FROM projection_schema_migrations WHERE version>=14");
       await db.migrate();
-      expect(await db.schemaVersion()).toBe(16);
+      expect(await db.schemaVersion()).toBe(17);
       expect(await kept()).toEqual(await direct());
       expect((await kept()).length).toBe(2);
       await db.resetChain();
@@ -492,6 +494,107 @@ suite("PostgreSQL projection", () => {
     await app.close();
   });
 
+  it("records token balances, orders holders by them and rescans owners whose wallets transact", async () => {
+    await db.pool.query("TRUNCATE explorer_assets, explorer_asset_positions, explorer_asset_position_events, explorer_asset_accounts");
+    const master = `0:${"a7".repeat(32)}`;
+    const small = { owner: `0:${"e1".repeat(32)}`, wallet: `0:${"f1".repeat(32)}` };
+    const large = { owner: `0:${"e2".repeat(32)}`, wallet: `0:${"f2".repeat(32)}` };
+    const unread = { owner: `0:${"e3".repeat(32)}`, wallet: `0:${"f3".repeat(32)}` };
+    const asset = { address: master, kind: "token" as const, updated_at: 1_700_000_900, data: {} };
+    // Balances above 2^64 survive exactly.
+    await db.replaceAssetSnapshot(small.owner, [{ token_master: master, token_wallet: small.wallet, last_lt: "900", balance: "5" }], [], [asset]);
+    await db.replaceAssetSnapshot(large.owner, [{ token_master: master, token_wallet: large.wallet, last_lt: "800", balance: "123456789012345678901234567890" }], [], [asset]);
+    await db.replaceAssetSnapshot(unread.owner, [{ token_master: master, token_wallet: unread.wallet, last_lt: "950", balance: null }], [], [asset]);
+    const app = buildServer(db, new Metrics());
+    const holders = (await app.inject(`/explorer/assets/${encodeURIComponent(master)}/holders`)).json();
+    expect(holders.result.map((holder: { owner_address: string; balance: string | null }) => [holder.owner_address, holder.balance])).toEqual([
+      [large.owner, "123456789012345678901234567890"], [small.owner, "5"], [unread.owner, null],
+    ]);
+    expect(holders).toMatchObject({ total: 3, balance_total: "123456789012345678901234567895", balance_unknown: 1 });
+    await expect(db.pool.query("UPDATE explorer_asset_positions SET balance=-1 WHERE owner_address=$1", [small.owner])).rejects.toThrow(/check/i);
+
+    // A transaction on a known token wallet queues its owner for a rescan,
+    // though the owner itself did not transact.
+    await db.pool.query("UPDATE explorer_asset_accounts SET scanned_at=last_seen_at");
+    const touched = block(900, "wallet-touch");
+    touched.transactions = touched.transactions.map((transaction) => ({ ...transaction, account: small.wallet.toUpperCase(), workchain: 0 }));
+    await db.applyBundles([bundle(900, [{ ...touched, workchain: 0 }])]);
+    const pending = await db.pendingAssetAccounts(10);
+    expect(pending).toContain(small.owner);
+    expect(pending).not.toContain(large.owner);
+    await app.close();
+  });
+
+  it("retries an unread balance after the node recovers, with no new transaction", async () => {
+    await db.pool.query("TRUNCATE explorer_assets, explorer_asset_positions, explorer_asset_position_events, explorer_asset_accounts");
+    const owner = `0:${"c1".repeat(32)}`, master = `0:${"c2".repeat(32)}`, wallet = `0:${"c3".repeat(32)}`;
+    await db.pool.query("INSERT INTO explorer_asset_accounts(address,last_seen_at,scanned_at) VALUES($1,10,0)", [owner]);
+    let nodeUp = false;
+    const balanceReads: string[] = [];
+    const rpc = {
+      accountTokens: async () => [{ token_master: master, token_wallet: wallet, last_lt: "10" }],
+      accountNfts: async () => [],
+      tokenData: async () => { throw new Error("not a token"); },
+      tokenWalletBalance: async (address: string) => {
+        balanceReads.push(address);
+        if (!nodeUp) throw new Error("fetch failed");
+        return "42";
+      },
+    } as unknown as TosRpc;
+    const projector = new Projector(db, rpc, new Metrics(), { sourceUrl: "http://source", pollMs: 1, batchSize: 1, contractSyncMs: 1 });
+    const sync = () => (projector as unknown as { syncAssets(): Promise<void> }).syncAssets();
+    const stored = async () => (await db.pool.query("SELECT balance::text FROM explorer_asset_positions WHERE owner_address=$1", [owner])).rows;
+    const start = Date.now();
+    try {
+      // The first read fails: the holding is kept with an unknown balance and
+      // the owner is no longer pending.
+      await sync();
+      expect(await stored()).toEqual([{ balance: null }]);
+      expect(await db.pendingAssetAccounts(10)).toEqual([]);
+      // Within the retry interval nothing is read again.
+      nodeUp = true;
+      await sync();
+      expect(balanceReads).toEqual([wallet]);
+      // After it, the balance is read and published without any transaction.
+      vi.spyOn(Date, "now").mockReturnValue(start + (BALANCE_RETRY_SECONDS + 1) * 1000);
+      await sync();
+      expect(balanceReads).toEqual([wallet, wallet]);
+      expect(await stored()).toEqual([{ balance: "42" }]);
+      // A read balance is not retried.
+      vi.spyOn(Date, "now").mockReturnValue(start + (2 * BALANCE_RETRY_SECONDS + 2) * 1000);
+      await sync();
+      expect(balanceReads).toHaveLength(2);
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
+
+  it("finds the owners of transacting wallets through an index, not a scan of every position", async () => {
+    await db.pool.query("TRUNCATE explorer_asset_positions");
+    await db.pool.query(`INSERT INTO explorer_asset_positions(owner_address,asset_address,position_address,kind,last_lt,balance)
+      SELECT '0:'||lpad(to_hex(i),64,'0'),'0:'||repeat('ab',32),'0:'||lpad(to_hex(i+1000000),64,'0'),'token',i,i
+      FROM generate_series(1,20000) i`);
+    await db.pool.query("ANALYZE explorer_asset_positions");
+    const client = await db.pool.connect();
+    try {
+      await client.query("BEGIN");
+      // Planning only: EXPLAIN without ANALYZE does not run the insert.
+      const plan = await client.query(`EXPLAIN (FORMAT JSON) ${WALLET_OWNER_REQUEUE_SQL}`,
+        [JSON.stringify([{ account: `0:${"ff".repeat(32)}` }]), 1]);
+      type PlanNode = { "Node Type": string; "Relation Name"?: string; "Index Name"?: string; Plans?: PlanNode[] };
+      const nodes: PlanNode[] = [];
+      const walk = (node: PlanNode) => { nodes.push(node); node.Plans?.forEach(walk); };
+      walk((plan.rows[0] as { "QUERY PLAN": { Plan: PlanNode }[] })["QUERY PLAN"][0]!.Plan);
+      const positions = nodes.filter((node) => node["Relation Name"] === "explorer_asset_positions");
+      expect(positions.map((node) => node["Node Type"])).not.toContain("Seq Scan");
+      expect(positions.map((node) => node["Index Name"])).toContain("explorer_asset_positions_wallet");
+      await client.query("ROLLBACK");
+    } finally {
+      client.release();
+    }
+    await db.pool.query("TRUNCATE explorer_asset_positions");
+  });
+
   it("lowers stored raw asset addresses when migrating to schema 16, without inventing ownership changes", async () => {
     await db.pool.query("TRUNCATE explorer_assets, explorer_asset_positions, explorer_asset_position_events");
     // Rewind to the data a database holds that indexed holdings before 16:
@@ -523,7 +626,7 @@ suite("PostgreSQL projection", () => {
 
     await db.migrate();
     await db.migrate();
-    expect(await db.schemaVersion()).toBe(16);
+    expect(await db.schemaVersion()).toBe(17);
     const assets = await db.pool.query("SELECT address,data->>'token_name' name FROM explorer_assets ORDER BY address COLLATE \"C\"");
     expect(assets.rows).toEqual([
       { address: TWICE.toLowerCase(), name: "Newer spelling" },
@@ -599,7 +702,7 @@ suite("PostgreSQL projection", () => {
 
     await db.migrate();
     await db.migrate();
-    expect(await db.schemaVersion()).toBe(16);
+    expect(await db.schemaVersion()).toBe(17);
     for (const [table] of tables) {
       const kinds = await db.pool.query(`SELECT DISTINCT kind FROM ${table} ORDER BY kind`);
       expect(kinds.rows.map((row) => row.kind), table).not.toContain("jetton");
