@@ -9,10 +9,11 @@ let dir = "";
 
 beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), "dispatch-"));
-  // The script puts $HOME/.local/bin on PATH, so a fake gh there is found.
-  mkdirSync(join(dir, "home/.local/bin"), { recursive: true });
-  const gh = join(dir, "home/.local/bin/gh");
+  // Passed by absolute path, so a real gh on the machine is never run.
+  mkdirSync(join(dir, "home"));
+  const gh = join(dir, "fake-gh");
   writeFileSync(gh, `#!/bin/sh
+printf '%s\\n' "$*" >> "${join(dir, "gh-calls")}"
 case "$FAKE_GH" in
   ok) exit 0 ;;
   *) printf 'auth failed first\\\\nsecond\\\\cgone\\r\\nline two'; exit 7 ;;
@@ -24,7 +25,10 @@ afterEach(() => { rmSync(dir, { recursive: true, force: true }); });
 
 function run(fake: "ok" | "fail", log: string) {
   return spawnSync("sh", [script], {
-    env: { HOME: join(dir, "home"), PATH: "/usr/bin:/bin", FAKE_GH: fake, TOSCAN_MONITOR_DISPATCH_LOG: log },
+    env: {
+      HOME: join(dir, "home"), PATH: "/usr/bin:/bin", FAKE_GH: fake,
+      TOSCAN_MONITOR_GH: join(dir, "fake-gh"), TOSCAN_MONITOR_DISPATCH_LOG: log,
+    },
     encoding: "utf8",
   });
 }
@@ -39,6 +43,9 @@ it("logs one line per dispatch and returns the dispatch's status", () => {
   // Backslashes stay literal and CR/LF are flattened, so one failure is one line.
   expect(lines[1]).toMatch(/ FAIL auth failed first\\nsecond\\cgone {2}line two$/);
   expect(lines[2]).toBe("");
+  expect(readFileSync(join(dir, "gh-calls"), "utf8")).toBe(
+    "workflow run monitor.yml -R tosnetwork/toscan\n".repeat(2),
+  );
 });
 
 it("fails when the log cannot be written", () => {

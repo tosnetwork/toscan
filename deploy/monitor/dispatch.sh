@@ -9,16 +9,18 @@
 # dispatch replaces a waiting one. An `ok` line means GitHub accepted the
 # dispatch, not that a check ran or passed; read the run list for that.
 #
-# TOSCAN_MONITOR_REPO overrides the repository and TOSCAN_MONITOR_DISPATCH_LOG
-# the log, which keeps its last 2,000 lines. Exits non-zero when the dispatch
+# TOSCAN_MONITOR_REPO overrides the repository, TOSCAN_MONITOR_GH the gh
+# executable, and TOSCAN_MONITOR_DISPATCH_LOG the log, which keeps its last
+# 2,000 lines. Exits non-zero when the dispatch
 # or the log write fails.
 set -u
 repo=${TOSCAN_MONITOR_REPO:-tosnetwork/toscan}
 log=${TOSCAN_MONITOR_DISPATCH_LOG:-$HOME/toscan-monitor/dispatch.log}
+gh=${TOSCAN_MONITOR_GH:-gh}
 export PATH=/usr/local/bin:/usr/bin:/bin:$HOME/.local/bin:$PATH
 mkdir -p "$(dirname "$log")" || exit 1
 ts=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-if out=$(gh workflow run monitor.yml -R "$repo" 2>&1); then
+if out=$("$gh" workflow run monitor.yml -R "$repo" 2>&1); then
   status=0
   printf '%s ok\n' "$ts" >> "$log" || exit 1
 else
