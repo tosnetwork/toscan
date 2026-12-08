@@ -86,8 +86,8 @@ const fingerprint = computed(() => data.value ? JSON.stringify([data.value.info.
               <div><dt>Authorization version</dt><dd>{{ data.capability.authorization_version }}</dd></div><div><dt>Revision</dt><dd>{{ data.capability.revision }}</dd></div>
               <div><dt>Delegations</dt><dd>{{ data.capability.delegation_count }}</dd></div><div><dt>Sessions</dt><dd>{{ data.capability.session_count }}</dd></div>
             </dl>
-            <article v-for="(agent, index) in data.agents" :key="index" class="agent-authority">
-              <span class="feature-icon"><AppIcon name="agent" :size="20" /></span><div><strong>Agent authority {{ index + 1 }}</strong><p>{{ agent.threshold_k }} of {{ agent.threshold_n }} principals required</p><div class="principal-list"><RouterLink v-for="principal in agent.principals" :key="principal" class="mono" :to="{ name: 'address', params: { address: principal } }">{{ compact(principal, 12, 9) }}</RouterLink></div></div><StatusBadge :status="agent.status" />
+            <article v-for="(agent, index) in data.agents" :key="agent.agent_id ?? index" class="agent-authority">
+              <span class="feature-icon"><AppIcon name="agent" :size="20" /></span><div><strong>Agent authority {{ index + 1 }}</strong><p>{{ agent.scope }}<template v-if="agent.constraints_extensions?.threshold_k && agent.constraints_extensions?.threshold_n"> · {{ agent.constraints_extensions.threshold_k }} of {{ agent.constraints_extensions.threshold_n }} principals required</template></p><div class="principal-list"><span class="mono" :title="agent.principal">{{ compact(agent.principal, 14, 9) }}</span></div></div><StatusBadge :status="agent.status" />
             </article>
             <p v-if="!data.capability && !data.agents.length" class="inline-empty">This account exposes no programmable-authority metadata.</p>
           </div>

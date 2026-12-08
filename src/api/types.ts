@@ -128,11 +128,16 @@ export interface AccountCapability {
   agent_count: number;
 }
 
+/** One principal's agent capability, as the node's getAccountAgents returns it. */
 export interface AccountAgent {
-  threshold_n: number;
-  threshold_k: number;
-  principals: string[];
+  agent_id: string;
+  principal: string;
+  scope: string;
   status: string;
+  /** Model-specific terms, e.g. a multisig's threshold. */
+  constraints_extensions?: { account_model?: string; threshold_n?: number; threshold_k?: number } | null;
+  expires_at?: number | null;
+  revoked_at?: number | null;
 }
 
 export interface WalletEvent {

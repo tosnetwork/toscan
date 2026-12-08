@@ -104,6 +104,17 @@ async function withPreview<T>(live: () => Promise<T>, preview: () => T | Promise
   }
 }
 
+/**
+ * The node returns account lists as a bare array; older builds wrapped them
+ * as { key: [...] }. Anything else is no list.
+ */
+export function listResult<T>(value: unknown, key: string): T[] {
+  const list = Array.isArray(value) ? value
+    : value && typeof value === "object" && Array.isArray((value as Record<string, unknown>)[key]) ? (value as Record<string, unknown[]>)[key]!
+    : [];
+  return list.filter((item): item is T => Boolean(item) && typeof item === "object");
+}
+
 async function optional<T>(promise: Promise<T>, fallback: T): Promise<T> {
   try {
     return await promise;
@@ -1000,10 +1011,10 @@ export async function getAccount(address: string): Promise<AccountDetail> {
     const info = await rpc.call<AccountInfo>("getAddressInformation", { address });
     const [capability, agents, events, tokens, nfts, indexedTransactions] = await Promise.all([
       optional(rpc.call<AccountCapability>("getAccountCapability", { address }), null),
-      optional(rpc.call<{ agents: AccountAgent[] }>("getAccountAgents", { address }).then((value) => value.agents), []),
-      optional(rpc.call<{ events: WalletEvent[] }>("getAccountEvents", { address, limit: 50 }).then((value) => value.events), []),
+      optional(rpc.call<unknown>("getAccountAgents", { address }).then((value) => listResult<AccountAgent>(value, "agents")), []),
+      optional(rpc.call<unknown>("getAccountEvents", { address, limit: 50 }).then((value) => listResult<WalletEvent>(value, "events")), []),
       optional(rpc.call<unknown>("getAccountTokens", { address, limit: 100 }), { tokens: [] }).then(decodeNodeTokenPositions),
-      optional(rpc.call<{ nfts: NftPosition[] }>("getAccountNfts", { address, limit: 100 }).then((value) => value.nfts), []),
+      optional(rpc.call<unknown>("getAccountNfts", { address, limit: 100 }).then((value) => listResult<NftPosition>(value, "nfts")), []),
       optional(listIndexedTransactions(0, 50, address), {
         items: [], total: 0, offset: 0, limit: 50, complete: false,
       }),
