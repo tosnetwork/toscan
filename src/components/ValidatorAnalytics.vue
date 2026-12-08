@@ -4,7 +4,7 @@ import { fetchValidatorStatistics, verifyStatistics } from "@/api/validatorStati
 import { STALE_SECONDS, type UptimeData } from "@/api/uptime";
 import { useAsyncData } from "@/composables/useAsyncData";
 import { composite, percent, weightedGroups } from "../../services/query/src/validatorStatistics";
-import { formatTos } from "@/utils/format";
+import { formatInteger, formatTos } from "@/utils/format";
 import TrendChart from "./TrendChart.vue";
 const props=defineProps<{tally:UptimeData|null;now?:number}>();
 const {data,error,refresh}=useAsyncData(()=>fetchValidatorStatistics(props.tally),[toRef(props,"tally")],{refreshInterval:30000,retry:false,keepOnChange:true});
@@ -74,7 +74,7 @@ function software(v:{elected:boolean;protocol_reports:{version:number}[];product
       <p v-if="stats.history_rows?.truncated" role="status">History truncated: showing {{ stats.history_rows.returned }} newest non-serving identities; {{ stats.history_rows.omitted }} older identities omitted. The full serving set is included.</p>
       <section class="metric-strip">
         <div title="Chain: current CP34 term; ordinal from coordinator schedule"><small>Term</small><strong>{{ currentTerm ? `${currentTerm.id}/${freshTally?.terms.length}` : freshTally ? 'Outside published schedule' : 'Coordinator schedule unavailable' }}</strong><span>{{ ratio(stats.term.percent) }} · {{ stats.term.remaining_seconds }} s remaining</span></div>
-        <div title="Chain: checkpoint height"><small>Masterchain height</small><strong>{{ stats.observed_mc_seqno }}</strong><span>Indexed {{ stats.indexed_mc_seqno }}</span></div>
+        <div title="Chain: the masterchain checkpoint these statistics were computed at. Indexed through is the block-indexing height recorded when they were published; the two can differ either way"><small>Statistics checkpoint</small><strong>#{{ formatInteger(stats.observed_mc_seqno) }}</strong><span>Indexed through #{{ formatInteger(stats.indexed_mc_seqno) }}</span></div>
         <div title="Chain: Elector frozen stake, not CP34 normalized voting weight"><small>Active / effective stake</small><strong>{{ amount(stats.total_stake) }}</strong><span>Open election {{ stats.open_election_stake != null ? amount(stats.open_election_stake) : stats.economics_error ? 'Unavailable' : 'none open now' }}</span></div>
         <div title="Derived: current elected members joined to the latest judged coordinator window"><small>Delinquent</small><strong>{{ freshTally && delinquent.count === 0 && delinquent.unknown > 0 && delinquent.unknown === delinquent.elected ? 'Awaiting sample' : `${delinquent.count} known / ${delinquent.unknown} unknown` }}</strong><span>{{ ratio(percent(BigInt(delinquent.weight),BigInt(stats.total_weight))) }} voting weight known delinquent</span></div>
       </section>
