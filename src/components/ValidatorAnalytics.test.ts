@@ -26,10 +26,18 @@ it("renders real chain figures with sources, unknown coverage and no fabricated 
  expect(wrapper.text()).toContain("Awaiting sample");
  // No election open is a known state; only a failed Elector read is unavailable.
  expect(wrapper.text()).toContain("Open election none open now");
- // The snapshot's checkpoint is not the chain height: it trails the index between refreshes.
+ // The snapshot's checkpoint is not the chain height; it and the recorded index height can differ either way.
  expect(wrapper.text()).toContain("Statistics checkpoint#42Indexed through #42");
  expect(wrapper.text()).not.toContain("Masterchain height");
  wrapper.unmount();
+ const base=await fetch("").then(r=>r.json());
+ for(const [observed,indexed] of [[376757,376775],[100100,60060]] as const){
+  vi.stubGlobal("fetch",vi.fn().mockResolvedValue({ok:true,json:async()=>({...base,result:{...base.result,observed_mc_seqno:observed,indexed_mc_seqno:indexed}})}));
+  const other=mount(ValidatorAnalytics,{props:{tally}});await flushPromises();
+  expect(other.text()).toContain(`Statistics checkpoint#${observed.toLocaleString("en-US")}Indexed through #${indexed.toLocaleString("en-US")}`);
+  other.unmount();
+ }
+ vi.stubGlobal("fetch",vi.fn().mockResolvedValue({ok:true,json:async()=>base}));
  const failed=await fetch("").then(r=>r.json());
  vi.stubGlobal("fetch",vi.fn().mockResolvedValue({ok:true,json:async()=>({...failed,result:{...failed.result,economics_error:"RPC unavailable at the named checkpoint"}})}));
  const unreadable=mount(ValidatorAnalytics,{props:{tally}});await flushPromises();
