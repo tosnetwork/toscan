@@ -25,7 +25,7 @@ const { data, loading, error, refresh } = useAsyncData(() => getDnsDomain(name.v
             <div><dt>Status</dt><dd><StatusBadge :status="data.current.status" /></dd></div>
             <div><dt>Owner</dt><dd><RouterLink v-if="data.current.owner" class="detail-link mono" :to="`/address/${data.current.owner}`">{{ data.current.owner }}</RouterLink><span v-else>Unassigned</span></dd></div>
             <div><dt>Last top-up / bid</dt><dd>{{ formatDate(data.current.data.last_fill_up_time) }}</dd></div>
-            <div><dt>Renewal deadline</dt><dd>{{ data.current.renewal_deadline ? formatDate(data.current.renewal_deadline) : 'Unavailable during auction' }}</dd></div>
+            <div><dt>Renewal deadline</dt><dd>{{ data.current.renewal_deadline ? formatDate(data.current.renewal_deadline) : data.current.status.startsWith('auction') ? 'Set when the auction is finalized' : 'None recorded' }}</dd></div>
           </dl></div>
           <div class="surface detail-summary"><h2>Checkpoint provenance</h2><dl class="detail-list">
             <div><dt>Masterchain</dt><dd>#{{ formatInteger(data.current.observed_mc_seqno) }}</dd></div>
