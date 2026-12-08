@@ -850,7 +850,7 @@ export function buildServer(
     };
   });
 
-  app.get<{ Params: { address: string } }>("/explorer/labels/:address", async (request, reply) => {
+  app.get<{ Params: { address: string } }>("/explorer/labels/:address", async (request) => {
     const address = request.params.address.toLowerCase();
     if (!ADDRESS.test(address)) throw Object.assign(new Error("invalid TOS address"), { statusCode: 400 });
     const [curated, indexed] = await Promise.all([
