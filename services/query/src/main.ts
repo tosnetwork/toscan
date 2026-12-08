@@ -21,8 +21,9 @@ const rpcOptions = {
   apiKey: process.env.TOS_RPC_API_KEY,
   timeoutMs: Number(process.env.TOS_RPC_TIMEOUT_MS ?? 15_000),
 };
-// Account holdings are read from TOS_WALLET_RPC_UPSTREAM when it is set; every
-// other method, and all of them when it is unset, goes to TOS_RPC_UPSTREAM.
+// The wallet index methods (account holdings) are read from
+// TOS_WALLET_RPC_UPSTREAM when it is set; every other method, and all of them
+// when it is unset, goes to TOS_RPC_UPSTREAM.
 const rpc = new TosRpc({
   ...rpcOptions,
   walletIndex: walletIndexFromEnv(process.env),

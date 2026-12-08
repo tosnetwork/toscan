@@ -6,14 +6,16 @@ function required(name) {
   return value ?? "";
 }
 
-function url(name, protocols, optional = false) {
-  const value = optional ? process.env[name]?.trim() ?? "" : required(name);
+function url(name, protocols, bareOrigin = false) {
+  // Only the optional wallet upstream must be a bare origin: it is also a
+  // proxy target that cannot carry a path.
+  const value = bareOrigin ? process.env[name]?.trim() ?? "" : required(name);
   if (!value) return;
   try {
     const parsed = new URL(value);
     if (!protocols.includes(parsed.protocol)) errors.push(`${name} must use ${protocols.join(" or ")}`);
     if (["localhost", "127.0.0.1", "host.docker.internal"].includes(parsed.hostname)) errors.push(`${name} must not use a development-only host`);
-    if (optional && (parsed.username || parsed.password || parsed.search || parsed.hash)) errors.push(`${name} must be an origin with an optional path`);
+    if (bareOrigin && protocols.includes(parsed.protocol) && !/^https?:\/\/[A-Za-z0-9.:_[\]-]+\/?$/.test(value)) errors.push(`${name} must be a bare origin (scheme://host[:port]) without a path, query or credentials`);
   } catch {
     errors.push(`${name} must be an absolute URL`);
   }

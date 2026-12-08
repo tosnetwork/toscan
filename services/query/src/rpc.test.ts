@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { createServer, type IncomingHttpHeaders, type Server } from "node:http";
 import { TosRpc, TosRpcError, WalletIndexUnavailable, walletIndexFromEnv } from "./rpc.js";
 import { isMissingConfigParam, isWalletIndexDisabled } from "./projector.js";
 
@@ -256,19 +257,25 @@ describe("wallet index upstream", () => {
       .map((method) => ({ origin: "http://node", method, key: "node-key" })));
   });
 
-  it("sends only the two holdings methods to the wallet upstream, with its own key", async () => {
+  it("sends only the wallet index methods to the wallet upstream, with its own key", async () => {
     const seen = record(healthy);
-    const walletIndex = walletIndexFromEnv({ TOS_WALLET_RPC_UPSTREAM: " http://wallet:9/rpc/ ", TOS_WALLET_RPC_API_KEY: "wallet-key" });
-    expect(walletIndex).toEqual({ baseUrl: "http://wallet:9/rpc/", apiKey: "wallet-key" });
+    // One trailing slash is the same origin and is normalised away.
+    const walletIndex = walletIndexFromEnv({ TOS_WALLET_RPC_UPSTREAM: " http://wallet:9/ ", TOS_WALLET_RPC_API_KEY: "wallet-key" });
+    expect(walletIndex).toEqual({ baseUrl: "http://wallet:9", apiKey: "wallet-key" });
+    expect(walletIndexFromEnv({ TOS_WALLET_RPC_UPSTREAM: "https://[::1]:9" })).toEqual({ baseUrl: "https://[::1]:9" });
     const rpc = new TosRpc({ baseUrl: "http://node", apiKey: "node-key", walletIndex });
     await all(rpc);
-    await rpc.call("getAccountEvents", { address: "0:owner" });
+    for (const method of ["getAccountEvents", "getAccountEvent", "getAccountAgents", "getAddressInformation"]) await rpc.call(method, { address: "0:owner" });
     expect(seen).toEqual([
-      { origin: "http://wallet:9/rpc", method: "getAccountTokens", key: "wallet-key" },
-      { origin: "http://wallet:9/rpc", method: "getAccountNfts", key: "wallet-key" },
+      { origin: "http://wallet:9", method: "getAccountTokens", key: "wallet-key" },
+      { origin: "http://wallet:9", method: "getAccountNfts", key: "wallet-key" },
       { origin: "http://node", method: "getTokenData", key: "node-key" },
       { origin: "http://node", method: "getMasterchainInfo", key: "node-key" },
-      { origin: "http://node", method: "getAccountEvents", key: "node-key" },
+      { origin: "http://wallet:9", method: "getAccountEvents", key: "wallet-key" },
+      // Nothing here reads a single event, so that method is not routed.
+      { origin: "http://node", method: "getAccountEvent", key: "node-key" },
+      { origin: "http://node", method: "getAccountAgents", key: "node-key" },
+      { origin: "http://node", method: "getAddressInformation", key: "node-key" },
     ]);
   });
 
@@ -281,10 +288,73 @@ describe("wallet index upstream", () => {
     expect(seen.filter((call) => call.origin === "http://node").map((call) => call.key)).toEqual(["node-key", "node-key"]);
   });
 
-  it("refuses a wallet upstream that is not a plain http or https origin", () => {
-    for (const value of ["wallet:9", "ftp://wallet", "http://user:secret@wallet", "http://wallet/?key=1", "http://wallet/#x", "not a url"]) {
-      expect(() => walletIndexFromEnv({ TOS_WALLET_RPC_UPSTREAM: value })).toThrow("TOS_WALLET_RPC_UPSTREAM");
+  it("refuses a wallet upstream that is not a bare http or https origin", () => {
+    for (const value of ["wallet:9", "ftp://wallet", "http://user:secret@wallet", "http://wallet/?key=1", "http://wallet/#x", "http://wallet?key=1", "not a url",
+      "http://wallet/rpc", "http://wallet:9/rpc/", "http://wallet//", "http://wallet/.", "http://wall et", "http://"]) {
+      expect(() => walletIndexFromEnv({ TOS_WALLET_RPC_UPSTREAM: value }), value).toThrow("TOS_WALLET_RPC_UPSTREAM");
     }
+  });
+
+  // Real HTTP on loopback: mocked fetch cannot show what a redirect does.
+  describe("redirects", () => {
+    const servers: Server[] = [];
+    afterEach(async () => { await Promise.all(servers.splice(0).map((server) => new Promise((resolve) => { server.closeAllConnections(); server.close(resolve); }))); });
+    const listen = async (handle: (path: string, headers: IncomingHttpHeaders) => { status: number; headers?: Record<string, string>; body?: unknown }) => {
+      const requests: Array<{ path: string; key: string | undefined }> = [];
+      const server = createServer((req, res) => {
+        req.resume();
+        requests.push({ path: req.url ?? "", key: req.headers["x-api-key"] as string | undefined });
+        const answer = handle(req.url ?? "", req.headers);
+        res.writeHead(answer.status, { "content-type": "application/json", ...answer.headers });
+        res.end(answer.body === undefined ? "" : JSON.stringify(answer.body));
+      });
+      servers.push(server);
+      await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+      const address = server.address();
+      if (!address || typeof address === "string") throw new Error("missing listener");
+      return { origin: `http://127.0.0.1:${address.port}`, requests };
+    };
+    const emptyHoldings = (path: string) => ({ status: 200, body: { ok: true, result: path === "/getAccountNfts" ? { nfts: [] } : path === "/getMasterchainInfo" ? { last: { seqno: 7 } } : { tokens: [] } } });
+
+    it("never follows a wallet upstream redirect, to the node or anywhere else, and sends its key nowhere", async () => {
+      const node = await listen(emptyHoldings);
+      const elsewhere = await listen(emptyHoldings);
+      for (const status of [301, 302, 303, 307, 308]) {
+        for (const target of [node, elsewhere]) {
+          const wallet = await listen((path) => ({ status, headers: { location: `${target.origin}${path}` } }));
+          const rpc = new TosRpc({ baseUrl: node.origin, apiKey: "node-key", walletIndex: { baseUrl: wallet.origin, apiKey: "wallet-key" } });
+          for (const read of [() => rpc.accountTokens("0:owner"), () => rpc.accountNfts("0:owner")]) {
+            const error = await read().catch((reason: unknown) => reason);
+            expect(error, `status ${status}`).toBeInstanceOf(WalletIndexUnavailable);
+            expect(error).toMatchObject({ kind: "unreachable" });
+          }
+          await expect(rpc.call("getAccountEvents", { address: "0:owner" })).rejects.toThrow();
+          expect(wallet.requests.map((request) => request.key)).toEqual(["wallet-key", "wallet-key", "wallet-key"]);
+        }
+      }
+      expect(node.requests).toEqual([]);
+      expect(elsewhere.requests).toEqual([]);
+    });
+
+    it("never follows a node redirect either", async () => {
+      const elsewhere = await listen(emptyHoldings);
+      const node = await listen((path) => ({ status: 307, headers: { location: `${elsewhere.origin}${path}` } }));
+      const rpc = new TosRpc({ baseUrl: node.origin, apiKey: "node-key" });
+      await expect(rpc.masterchainInfo()).rejects.toThrow();
+      await expect(rpc.accountTokens("0:owner")).rejects.toThrow();
+      expect(node.requests).toHaveLength(2);
+      expect(elsewhere.requests).toEqual([]);
+    });
+
+    it("still reads both upstreams directly over real HTTP", async () => {
+      const node = await listen(emptyHoldings);
+      const wallet = await listen(emptyHoldings);
+      const rpc = new TosRpc({ baseUrl: node.origin, apiKey: "node-key", walletIndex: { baseUrl: wallet.origin, apiKey: "wallet-key" } });
+      await expect(rpc.accountTokens("0:owner")).resolves.toEqual([]);
+      await expect(rpc.masterchainInfo()).resolves.toEqual({ last: { seqno: 7 } });
+      expect(wallet.requests).toEqual([{ path: "/getAccountTokens", key: "wallet-key" }]);
+      expect(node.requests).toEqual([{ path: "/getMasterchainInfo", key: "node-key" }]);
+    });
   });
 
   it("decodes the wallet index answer and lowers its upper-case raw addresses", async () => {

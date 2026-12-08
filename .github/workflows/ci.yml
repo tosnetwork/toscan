@@ -71,9 +71,12 @@ jobs:
         with:
           context: .
           push: false
+          load: true
           tags: toscan:ci
           cache-from: type=gha
           cache-to: type=gha,mode=max
+      - name: Gateway image parses its rendered configuration
+        run: sh deploy/test-gateway-image.sh toscan:ci
 
   postgres-projection:
     runs-on: ubuntu-latest

@@ -43,15 +43,17 @@ export function createReadQueue(timeoutMs = 10_000) {
     });
   };
 }
-// The optional wallet upstream for the holdings reads. A value that is not a
-// plain http(s) origin refuses to start rather than send reads somewhere else.
+// The optional wallet upstream for the wallet index reads. Only a bare origin
+// (scheme://host[:port], one trailing slash allowed) is accepted, as in Query
+// and the container gateway; anything else refuses to start rather than send
+// reads somewhere else.
 export function walletUpstream(env) {
   const value = String(env.TOS_WALLET_RPC_UPSTREAM ?? '').trim();
   if (!value) return null;
-  let parsed;
-  try { parsed = new URL(value); } catch { throw new Error('TOS_WALLET_RPC_UPSTREAM must be an absolute URL'); }
-  if ((parsed.protocol !== 'http:' && parsed.protocol !== 'https:') || parsed.username || parsed.password || parsed.search || parsed.hash) {
-    throw new Error('TOS_WALLET_RPC_UPSTREAM must be an http or https origin with an optional path');
+  let parsed = null;
+  try { parsed = new URL(value); } catch { /* reported below */ }
+  if (!parsed || !/^https?:\/\/[A-Za-z0-9.:_[\]-]+\/?$/.test(value)) {
+    throw new Error('TOS_WALLET_RPC_UPSTREAM must be a bare origin (scheme://host[:port]) without a path, query or credentials');
   }
   return value.replace(/\/$/, '');
 }
@@ -86,7 +88,7 @@ export function edgeHandler(env = process.env) {
       for await (const chunk of req) { size += chunk.length; if (size > 65536) { await respond(413, '{}'); return; } chunks.push(chunk); }
       const path = kind === 'rpc' ? url.pathname.slice(8) : url.pathname.slice(16);
       const headers = { 'Content-Type': 'application/json' };
-      // Holdings reads go to the wallet upstream when one is configured, with
+      // Wallet index reads go to the wallet upstream when one is configured, with
       // its own key; the node's key never leaves for another service. Every
       // other node read, and all of them without a wallet upstream, goes to
       // the node.

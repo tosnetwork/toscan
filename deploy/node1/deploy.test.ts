@@ -1,6 +1,7 @@
 // @vitest-environment node
 import { describe, it, expect, vi } from 'vitest';
 import { readFile, mkdtemp, readdir, writeFile } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
@@ -393,7 +394,7 @@ describe('visitor attribution for the node read budget', () => {
   });
 });
 
-describe('holdings reads through the gateway', () => {
+describe('wallet index reads through the gateway', () => {
   // Each gateway request, as [origin, method, key sent upstream].
   const through = async (env: Record<string, string>, paths: string[]) => {
     const upstream = vi.fn(async () => new Response('{}'));
@@ -421,7 +422,7 @@ describe('holdings reads through the gateway', () => {
       await new Promise<void>(resolve => server.close(() => resolve()));
     }
   };
-  const paths = ['/tos-rpc/getAccountTokens', '/tos-rpc/getAccountNfts', '/tos-rpc/getTokenData', '/tos-rpc/getAccountEvents', '/tos-rpc/getMasterchainInfo', '/tos-service-api/explorer/status'];
+  const paths = ['/tos-rpc/getAccountTokens', '/tos-rpc/getAccountNfts', '/tos-rpc/getTokenData', '/tos-rpc/getAccountEvents', '/tos-rpc/getAccountAgents', '/tos-rpc/getMasterchainInfo', '/tos-service-api/explorer/status'];
 
   it('sends every node read to the node when no wallet upstream is configured', async () => {
     expect(walletUpstream({})).toBeNull();
@@ -431,16 +432,21 @@ describe('holdings reads through the gateway', () => {
       expect(await through(env, paths)).toEqual([
         [node, 'getAccountTokens', 'node-key', '203.0.113.7'], [node, 'getAccountNfts', 'node-key', '203.0.113.7'],
         [node, 'getTokenData', 'node-key', '203.0.113.7'], [node, 'getAccountEvents', 'node-key', '203.0.113.7'],
+        [node, 'getAccountAgents', 'node-key', '203.0.113.7'],
         [node, 'getMasterchainInfo', 'node-key', '203.0.113.7'], ['http://127.0.0.1:18082/explorer', 'status', null, null],
       ]);
     }
   });
 
-  it('sends only the two holdings reads to the wallet upstream, with its own key', async () => {
-    const node = 'http://127.0.0.1:8081', wallet = 'http://wallet.internal:9000/rpc';
+  it('sends only the holdings and events reads to the wallet upstream, with its own key', async () => {
+    expect([...walletReads].sort()).toEqual(['getAccountEvents', 'getAccountNfts', 'getAccountTokens']);
+    // The single-event lookup is not a gateway route at all.
+    expect(route('/tos-rpc/getAccountEvent', 'POST')).toBeNull();
+    const node = 'http://127.0.0.1:8081', wallet = 'http://wallet.internal:9000';
     expect(await through({ TOS_RPC_API_KEY: 'node-key', TOS_WALLET_RPC_UPSTREAM: `${wallet}/`, TOS_WALLET_RPC_API_KEY: 'wallet-key' }, paths)).toEqual([
       [wallet, 'getAccountTokens', 'wallet-key', '203.0.113.7'], [wallet, 'getAccountNfts', 'wallet-key', '203.0.113.7'],
-      [node, 'getTokenData', 'node-key', '203.0.113.7'], [node, 'getAccountEvents', 'node-key', '203.0.113.7'],
+      [node, 'getTokenData', 'node-key', '203.0.113.7'], [wallet, 'getAccountEvents', 'wallet-key', '203.0.113.7'],
+      [node, 'getAccountAgents', 'node-key', '203.0.113.7'],
       [node, 'getMasterchainInfo', 'node-key', '203.0.113.7'], ['http://127.0.0.1:18082/explorer', 'status', null, null],
     ]);
     // A wallet upstream without a key is never given the node's.
@@ -448,7 +454,7 @@ describe('holdings reads through the gateway', () => {
     expect(keyless.map(call => call[2])).toEqual([null, null, 'node-key']);
   });
 
-  it('answers 502 for holdings while the wallet upstream is down and keeps serving node reads', async () => {
+  it('answers 502 for wallet index reads while the wallet upstream is down and keeps serving node reads', async () => {
     vi.stubGlobal('fetch', vi.fn(async (target: string) => {
       if (target.startsWith('http://wallet.internal')) throw new TypeError('fetch failed');
       return new Response('{"ok":true}');
@@ -464,6 +470,7 @@ describe('holdings reads through the gateway', () => {
         req.on('error', reject); req.end('{}');
       });
       expect(await status('/tos-rpc/getAccountTokens')).toBe(502);
+      expect(await status('/tos-rpc/getAccountEvents')).toBe(502);
       expect(await status('/tos-rpc/getMasterchainInfo')).toBe(200);
     } finally {
       vi.unstubAllGlobals(); server.closeAllConnections();
@@ -471,13 +478,22 @@ describe('holdings reads through the gateway', () => {
     }
   });
 
-  it('refuses to start with a wallet upstream that is not a plain http or https origin', () => {
-    for (const value of ['wallet:9', 'file:///etc/passwd', 'http://user:secret@wallet', 'http://wallet/?a=1', 'http://wallet/#x', 'nonsense']) {
-      expect(() => createEdgeServer({ TOS_WALLET_RPC_UPSTREAM: value })).toThrow('TOS_WALLET_RPC_UPSTREAM');
+  // What every configuration path must refuse: anything but scheme://host[:port].
+  const refused = ['wallet:9', 'file:///etc/passwd', 'ftp://wallet', 'http://user:secret@wallet', 'http://wallet/?a=1', 'http://wallet/#x', 'http://wallet?a=1', 'nonsense',
+    'http://wallet/rpc', 'http://wallet:9000/rpc/', 'http://wallet//', 'http://wallet/.', 'http://wall et', 'http://', 'http://wallet;', 'http://wallet$x'];
+
+  it('refuses to start with a wallet upstream that is not a bare http or https origin', () => {
+    for (const value of refused) {
+      expect(() => createEdgeServer({ TOS_WALLET_RPC_UPSTREAM: value }), value).toThrow('TOS_WALLET_RPC_UPSTREAM');
     }
+    expect(walletUpstream({ TOS_WALLET_RPC_UPSTREAM: ' https://[::1]:9000/ ' })).toBe('https://[::1]:9000');
   });
 
-  it('container gateway routes the same two methods and falls back to the node when unset', async () => {
+  const hook = new URL('../wallet-rpc-upstream.envsh', import.meta.url).pathname;
+  // The two values as the container start-up exports them for the template.
+  const resolved = (env: Record<string, string>) => execFileSync('/bin/sh', ['-euc', '. "$1"; printf "%s|%s" "$TOS_WALLET_RPC_UPSTREAM" "$TOS_WALLET_RPC_API_KEY"', 'sh', hook], { env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+
+  it('container gateway routes the same methods and falls back to the node when unset', async () => {
     const template = await readFile(new URL('../default.conf.template', import.meta.url), 'utf8');
     const block = template.match(/location ~ \^\/tos-rpc\/\(([A-Za-z|]+)\)\$ \{\n(?: {4}.*\n)*? {4}proxy_pass \$\{TOS_WALLET_RPC_UPSTREAM\};\n(?: {4}.*\n)*? {2}\}/);
     expect(block?.[1]?.split('|').sort()).toEqual([...walletReads].sort());
@@ -489,13 +505,51 @@ describe('holdings reads through the gateway', () => {
     for (const method of walletReads) expect(reads.has(method)).toBe(true);
     const dockerfile = await readFile(new URL('../../Dockerfile', import.meta.url), 'utf8');
     expect(dockerfile).toContain('COPY deploy/wallet-rpc-upstream.envsh /docker-entrypoint.d/18-wallet-rpc-upstream.envsh');
-    const script = new URL('../wallet-rpc-upstream.envsh', import.meta.url).pathname;
-    const resolved = (env: Record<string, string>) => execFileSync('/bin/sh', ['-euc', '. "$1"; printf "%s|%s" "$TOS_WALLET_RPC_UPSTREAM" "$TOS_WALLET_RPC_API_KEY"; env | grep -c "^TOS_WALLET_RPC_" >&2', 'sh', script], { env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
     expect(resolved({ TOS_RPC_UPSTREAM: 'http://node:8011', TOS_RPC_API_KEY: 'node-key' })).toBe('http://node:8011|node-key');
     expect(resolved({ TOS_RPC_UPSTREAM: 'http://node:8011', TOS_RPC_API_KEY: 'node-key', TOS_WALLET_RPC_UPSTREAM: '', TOS_WALLET_RPC_API_KEY: 'stray' })).toBe('http://node:8011|node-key');
     expect(resolved({ TOS_RPC_UPSTREAM: 'http://node:8011' })).toBe('http://node:8011|');
     expect(resolved({ TOS_RPC_UPSTREAM: 'http://node:8011', TOS_RPC_API_KEY: 'node-key', TOS_WALLET_RPC_UPSTREAM: 'http://wallet:9000' })).toBe('http://wallet:9000|');
     expect(resolved({ TOS_RPC_UPSTREAM: 'http://node:8011', TOS_RPC_API_KEY: 'node-key', TOS_WALLET_RPC_UPSTREAM: 'http://wallet:9000', TOS_WALLET_RPC_API_KEY: 'wallet-key' })).toBe('http://wallet:9000|wallet-key');
+    // One trailing slash is the same origin; nginx would refuse it as a path.
+    expect(resolved({ TOS_RPC_UPSTREAM: 'http://node:8011', TOS_WALLET_RPC_UPSTREAM: 'https://[::1]:9000/' })).toBe('https://[::1]:9000|');
+  });
+
+  it('container start-up stops with a reason on a wallet upstream that is not a bare origin', () => {
+    for (const value of refused) {
+      let stderr = 'started';
+      try { resolved({ TOS_RPC_UPSTREAM: 'http://node:8011', TOS_WALLET_RPC_UPSTREAM: value }); }
+      catch (error) { stderr = String((error as { stderr?: string }).stderr); }
+      expect(stderr, value).toContain('TOS_WALLET_RPC_UPSTREAM must be a bare origin');
+    }
+  });
+
+  // nginx parses the rendered gateway configuration; nothing is served.
+  const nginx = ['/usr/sbin/nginx', '/usr/bin/nginx', '/usr/local/bin/nginx', '/opt/homebrew/bin/nginx'].find(path => existsSync(path));
+  it.skipIf(!nginx)('nginx accepts the rendered gateway for every supported wallet upstream (skipped: no nginx binary on this machine)', async () => {
+    const template = await readFile(new URL('../default.conf.template', import.meta.url), 'utf8');
+    const check = async (values: Record<string, string>) => {
+      const dir = await mkdtemp(join(tmpdir(), 'toscan-nginx-'));
+      // Only the variables the image defines are substituted, as its entrypoint does.
+      const rendered = template.replace(/\$\{([A-Z_]+)\}/g, (text, name: string) => values[name] ?? text);
+      await writeFile(join(dir, 'default.conf'), rendered);
+      await writeFile(join(dir, 'nginx.conf'), `pid ${dir}/nginx.pid;\nerror_log stderr;\nevents {}\nhttp {\n  access_log off;\n  client_body_temp_path ${dir}/body;\n  proxy_temp_path ${dir}/proxy;\n  fastcgi_temp_path ${dir}/fastcgi;\n  uwsgi_temp_path ${dir}/uwsgi;\n  scgi_temp_path ${dir}/scgi;\n  include ${dir}/default.conf;\n}\n`);
+      try { execFileSync(nginx!, ['-t', '-e', 'stderr', '-p', dir, '-c', join(dir, 'nginx.conf')], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }); return 'ok'; }
+      catch (error) { return String((error as { stderr?: string }).stderr); }
+    };
+    const node = { TOS_RPC_UPSTREAM: 'http://127.0.0.1:8011', TOS_RPC_API_KEY: 'node-key', TOS_SERVICE_UPSTREAM: 'http://127.0.0.1:8081' };
+    const viaHook = (wallet: Record<string, string>) => {
+      const [upstream, key] = resolved({ ...node, ...wallet }).split('|');
+      return check({ ...node, TOS_WALLET_RPC_UPSTREAM: upstream ?? '', TOS_WALLET_RPC_API_KEY: key ?? '' });
+    };
+    expect(await viaHook({})).toBe('ok');
+    expect(await viaHook({ TOS_WALLET_RPC_UPSTREAM: 'http://127.0.0.1:19081' })).toBe('ok');
+    expect(await viaHook({ TOS_WALLET_RPC_UPSTREAM: 'http://127.0.0.1:19081/', TOS_WALLET_RPC_API_KEY: 'wallet-key' })).toBe('ok');
+    expect(await viaHook({ TOS_WALLET_RPC_UPSTREAM: 'http://[::1]:19081' })).toBe('ok');
+    // What the start-up hook exists to prevent: rendered without it, a
+    // trailing slash or a path stops nginx, and with it the whole gateway.
+    for (const unsupported of ['http://127.0.0.1:19081/', 'http://127.0.0.1:19081/rpc']) {
+      expect(await check({ ...node, TOS_WALLET_RPC_UPSTREAM: unsupported, TOS_WALLET_RPC_API_KEY: '' })).toContain('"proxy_pass" cannot have URI part');
+    }
   });
 
   it('production validation accepts an unset wallet upstream and rejects a malformed one', () => {
@@ -510,7 +564,10 @@ describe('holdings reads through the gateway', () => {
     expect(validate({ TOS_WALLET_RPC_UPSTREAM: 'http://tos-rpc:8080', TOS_WALLET_RPC_API_KEY: 'k' })).toBe('PASS');
     expect(validate({ TOS_WALLET_RPC_UPSTREAM: 'tos-rpc:8080' })).toContain('TOS_WALLET_RPC_UPSTREAM must use http: or https:');
     expect(validate({ TOS_WALLET_RPC_UPSTREAM: 'http://127.0.0.1:8080' })).toContain('TOS_WALLET_RPC_UPSTREAM must not use a development-only host');
-    expect(validate({ TOS_WALLET_RPC_UPSTREAM: 'http://user:secret@tos-rpc:8080' })).toContain('TOS_WALLET_RPC_UPSTREAM must be an origin');
+    expect(validate({ TOS_WALLET_RPC_UPSTREAM: 'http://tos-rpc:8080/' })).toBe('PASS');
+    for (const value of ['http://user:secret@tos-rpc:8080', 'http://tos-rpc:8080/rpc', 'http://tos-rpc:8080/rpc/', 'http://tos-rpc:8080/?a=1', 'http://tos-rpc:8080//']) {
+      expect(validate({ TOS_WALLET_RPC_UPSTREAM: value }), value).toContain('TOS_WALLET_RPC_UPSTREAM must be a bare origin');
+    }
     expect(validate({ TOS_WALLET_RPC_API_KEY: 'k' })).toContain('TOS_WALLET_RPC_API_KEY is set without TOS_WALLET_RPC_UPSTREAM');
   });
 });

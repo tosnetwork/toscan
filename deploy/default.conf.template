@@ -21,11 +21,12 @@ server {
     return 200 "ok\n";
   }
 
-  # Account holdings are served by the wallet index. With no wallet upstream
-  # configured, the container start-up points these two reads at the node with
-  # the node's key (deploy/wallet-rpc-upstream.envsh), as before. The wallet
-  # upstream never receives the node's key or any other method.
-  location ~ ^/tos-rpc/(getAccountTokens|getAccountNfts)$ {
+  # Account holdings and events are served by the wallet index. With no wallet
+  # upstream configured, the container start-up points these reads at the node
+  # with the node's key (deploy/wallet-rpc-upstream.envsh), as before. The
+  # wallet upstream never receives the node's key or any other method. It must
+  # be a bare origin: nginx refuses a proxy_pass with a path in this location.
+  location ~ ^/tos-rpc/(getAccountTokens|getAccountNfts|getAccountEvents)$ {
     limit_except POST { deny all; }
     limit_req zone=explorer_reads burst=60 nodelay;
     rewrite ^/tos-rpc/(.*)$ /$1 break;

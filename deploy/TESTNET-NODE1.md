@@ -205,9 +205,9 @@ TOS_RPC_API_KEY=<READ_ONLY_NODE_KEY_OR_EMPTY>
 ```
 
 If a wallet-index RPC (`tos-rpc`) runs beside the node, add
-`TOS_WALLET_RPC_UPSTREAM` (and `TOS_WALLET_RPC_API_KEY` if it requires a key)
-to both `query.env` and `edge.env`; see "Holdings: read them from the wallet
-index" in `TESTNET-DEDICATED.md`. Without it holdings are read from the node.
+`TOS_WALLET_RPC_UPSTREAM` (a bare origin, and `TOS_WALLET_RPC_API_KEY` if it
+requires a key) to both `query.env` and `edge.env`; see "Holdings: read them from the wallet
+index" in `TESTNET-DEDICATED.md`. Without it holdings and wallet events are read from the node.
 
 Create `/var/lib/toscan-source/explorer.json` (toscan-source, 0600):
 
