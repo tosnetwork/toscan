@@ -1,0 +1,40 @@
+name: TOSCAN monitor watchdog
+
+# Checks that the public monitor (monitor.yml) is running. GitHub has not run
+# that workflow on its own schedule, so it is dispatched from an external
+# machine; if that machine stops, no check runs and nothing alerts. When no
+# monitor run has executed its check step in the last 30 minutes, this
+# dispatches one and opens an issue ("Explorer monitor: runs stopped"); a
+# later check that finds a recent execution closes it. See docs/OPERATIONS.md.
+#
+# Hourly at minute 23, away from the top of the hour. Check
+# `gh run list --workflow monitor-watchdog.yml --event schedule` after
+# changing this line: a schedule that never fires leaves this blind too.
+on:
+  schedule:
+    - cron: "23 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: write
+  issues: write
+
+concurrency:
+  group: toscan-monitor-watchdog
+  cancel-in-progress: false
+
+jobs:
+  watch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - name: Check that monitor runs are recent
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          TOSCAN_MONITOR_NOTIFY: ${{ vars.TOSCAN_MONITOR_NOTIFY }}
+        run: node deploy/monitor/watchdog.mjs
