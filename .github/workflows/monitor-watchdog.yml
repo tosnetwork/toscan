@@ -7,6 +7,10 @@ name: TOSCAN monitor watchdog
 # dispatches one and opens an issue ("Explorer monitor: runs stopped"); a
 # later check that finds a recent execution closes it. See docs/OPERATIONS.md.
 #
+# GitHub has not fired new scheduled workflows in this repository, so the
+# same check also runs from cron on the dispatching machine
+# (deploy/monitor/watchdog-cron.sh); this workflow is the spare.
+#
 # Hourly at minute 23, away from the top of the hour. Check
 # `gh run list --workflow monitor-watchdog.yml --event schedule` after
 # changing this line: a schedule that never fires leaves this blind too.
