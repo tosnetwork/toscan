@@ -1,9 +1,11 @@
 #!/usr/bin/env node
 // Checks that the public monitor is actually running. GitHub has not run
 // monitor.yml on its own schedule, so it is dispatched from outside; if that
-// stops, nothing else notices. This runs on a separate schedule and, when the
-// newest monitor run is too old, dispatches one itself and opens an issue.
-// The next check that finds a recent run closes the issue.
+// stops, nothing else notices. This runs on a separate schedule and, when no
+// monitor check has actually executed recently, dispatches one itself and
+// opens an issue. The next check that finds a recent execution closes it.
+// A disabled monitor workflow cannot be dispatched; that is reported in the
+// issue, and the disable itself is left alone.
 //
 // The issue has its own title and marker, distinct from the site-outage
 // incident, so the two never open, suppress or close each other.
@@ -23,20 +25,48 @@ function owned(gh) {
     });
 }
 
-/** Seconds since the newest monitor run was created, or null when there is none. */
-export function newestRunAge(gh, now) {
-  const runs = JSON.parse(gh(["run", "list", "--workflow", "monitor.yml", "--limit", "20", "--json", "createdAt"]));
-  const times = runs.map((run) => Date.parse(run.createdAt)).filter(Number.isFinite);
-  if (!times.length) return null;
-  return Math.max(0, Math.floor((now.getTime() - Math.max(...times)) / 1000));
+// The monitor.yml step that probes the site. A run counts only when this step
+// actually ran (or is running): a created, queued or cancelled-before-start
+// run proves nothing. A failing probe still counts as monitor activity; the
+// outage itself is monitor.yml's own incident.
+export const CHECK_STEP = "Check the public explorer";
+const EXECUTED = new Set(["success", "failure"]);
+const UNSTARTED = new Set(["queued", "requested", "waiting", "pending"]);
+
+/**
+ * Seconds since the newest monitor check actually executed, or null when none
+ * of the recent runs shows one. Run-level timestamps equal the creation time,
+ * so the job's own start time is used.
+ */
+export function newestCheckAge(gh, now) {
+  // --all keeps a disabled workflow's history visible instead of failing.
+  const runs = JSON.parse(gh(["run", "list", "--all", "--workflow", "monitor.yml", "--limit", "20", "--json", "databaseId,status"]));
+  let newest = null;
+  for (const run of runs) {
+    if (UNSTARTED.has(run.status)) continue;
+    const { jobs = [] } = JSON.parse(gh(["run", "view", String(run.databaseId), "--json", "jobs"]));
+    for (const job of jobs) {
+      const step = (job.steps ?? []).find((candidate) => candidate.name === CHECK_STEP);
+      const ran = step && (step.status === "in_progress" || EXECUTED.has(step.conclusion));
+      const started = Date.parse(job.startedAt);
+      if (ran && Number.isFinite(started) && (newest === null || started > newest)) newest = started;
+    }
+  }
+  return newest === null ? null : Math.max(0, Math.floor((now.getTime() - newest) / 1000));
 }
 
 export function checkMonitor({ gh, runUrl, notify = [], now = new Date() }) {
-  const age = newestRunAge(gh, now);
+  let age = null;
+  let lookupError = "";
+  try {
+    age = newestCheckAge(gh, now);
+  } catch (error) {
+    lookupError = String(error instanceof Error ? error.message : error).split(/\r?\n/, 1)[0].slice(0, 300);
+  }
   if (age !== null && age <= STALE_SECONDS) {
     const closed = [];
     for (const issue of owned(gh)) {
-      gh(["issue", "close", String(issue.number), "--comment", `Recovered: a monitor run started ${age} s before ${now.toISOString()}. Run: ${runUrl}`]);
+      gh(["issue", "close", String(issue.number), "--comment", `Recovered: a monitor check ran ${age} s before ${now.toISOString()}. Run: ${runUrl}`]);
       closed.push(issue.number);
     }
     return { healthy: true, age, closed };
@@ -56,9 +86,11 @@ export function checkMonitor({ gh, runUrl, notify = [], now = new Date() }) {
   const mentions = notify.map((login) => `@${login}`).join(" ");
   const body = [
     marker,
-    age === null
-      ? `No monitor run was found at ${now.toISOString()}.`
-      : `The newest monitor run started ${Math.round(age / 60)} minutes before ${now.toISOString()}; runs are expected every 10 minutes.`,
+    lookupError
+      ? `The monitor runs could not be read at ${now.toISOString()}: ${lookupError}`
+      : age === null
+        ? `None of the recent monitor runs executed its check, at ${now.toISOString()}.`
+        : `The newest executed monitor check started ${Math.round(age / 60)} minutes before ${now.toISOString()}; checks are expected every 10 minutes.`,
     "",
     dispatched
       ? "This check dispatched one run. If runs stop again, the external dispatcher is not working: see the Scheduling notes in docs/OPERATIONS.md."
@@ -66,7 +98,7 @@ export function checkMonitor({ gh, runUrl, notify = [], now = new Date() }) {
     "",
     `Run: ${runUrl}`,
     "",
-    "This issue closes on the next check that finds a recent monitor run.",
+    "This issue closes on the next check that finds a recently executed monitor check.",
     mentions ? `\nNotifying: ${mentions}` : "",
   ].join("\n");
   const args = ["issue", "create", "--title", title, "--body", body];

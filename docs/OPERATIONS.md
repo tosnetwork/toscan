@@ -162,10 +162,13 @@ do not alert.
     10 minutes.
   - If that machine is off or its `gh` login expires, the dispatches stop.
     `.github/workflows/monitor-watchdog.yml` runs hourly on GitHub's own
-    schedule: when the newest monitor run is over 30 minutes old, it
-    dispatches one with the repository's token and opens an issue,
-    "Explorer monitor: runs stopped", mentioning `TOSCAN_MONITOR_NOTIFY`.
-    A later watchdog run that finds a recent monitor run closes it. The
+    schedule. A monitor run counts only if its "Check the public explorer"
+    step actually ran, passing or failing; created, queued or replaced runs
+    do not. When none ran in the last 30 minutes, the watchdog dispatches
+    one with the repository's token and opens an issue, "Explorer monitor:
+    runs stopped", mentioning `TOSCAN_MONITOR_NOTIFY`. A later watchdog run
+    that finds a recent check closes it. A disabled monitor workflow is
+    reported, not re-enabled. The
     watchdog only helps while GitHub runs its schedule: check
     `gh run list --workflow monitor-watchdog.yml --event schedule`.
   - The workflow runs one check at a time and keeps at most one waiting; a
