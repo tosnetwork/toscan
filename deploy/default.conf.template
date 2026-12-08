@@ -21,6 +21,23 @@ server {
     return 200 "ok\n";
   }
 
+  # Account holdings are served by the wallet index. With no wallet upstream
+  # configured, the container start-up points these two reads at the node with
+  # the node's key (deploy/wallet-rpc-upstream.envsh), as before. The wallet
+  # upstream never receives the node's key or any other method.
+  location ~ ^/tos-rpc/(getAccountTokens|getAccountNfts)$ {
+    limit_except POST { deny all; }
+    limit_req zone=explorer_reads burst=60 nodelay;
+    rewrite ^/tos-rpc/(.*)$ /$1 break;
+    proxy_pass ${TOS_WALLET_RPC_UPSTREAM};
+    proxy_set_header X-API-Key "${TOS_WALLET_RPC_API_KEY}";
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_connect_timeout 3s;
+    proxy_read_timeout 15s;
+    proxy_hide_header Access-Control-Allow-Origin;
+  }
+
   # Only the node's read-only REST methods are reachable from the public UI.
   # The upstream API key stays inside this reverse proxy.
   location ~ ^/tos-rpc/(getMasterchainInfo|shards|getConsensusBlock|getConfigParam|lookupBlock|getBlockHeader|getBlockTransactions|getBlockTransactionsExt|getMasterchainBlockSignatures|getProofQuery|getTransactions|getAddressInformation|getAccountCapability|getAccountAgents|getAccountEvents|getAccountTokens|getAccountNfts|getTokenData)$ {

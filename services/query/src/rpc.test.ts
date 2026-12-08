@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { TosRpc, TosRpcError } from "./rpc.js";
+import { TosRpc, TosRpcError, WalletIndexUnavailable, walletIndexFromEnv } from "./rpc.js";
 import { isMissingConfigParam, isWalletIndexDisabled } from "./projector.js";
 
 const account = "ab".repeat(32);
@@ -220,6 +220,131 @@ describe("typed node errors", () => {
   });
 });
 
+
+describe("wallet index upstream", () => {
+  afterEach(() => { vi.unstubAllGlobals(); });
+  const settled = { complete: true, pending: 0, lost: 0, unverifiable: 0, unfinished_block: false, needs_rebuild: false, parked: 0,
+    replay: { masterchain_seqno: 7, source_seqno: 7, caught_up: true, replay_ceiling: null, settled: true, initialized: true } };
+  const MASTER = `0:${"1A".repeat(32)}`, WALLET = `0:${"2B".repeat(32)}`, ITEM = `0:${"3C".repeat(32)}`, COLLECTION = `0:${"4D".repeat(32)}`;
+  const tokenAnswer = (index_state: unknown = settled) => ({ "@type": "wallet.accountTokens", index_state, tokens: [{ token_master: MASTER, token_wallet: WALLET, last_lt: "573290000008" }] });
+  const nftAnswer = (index_state: unknown = settled) => ({ "@type": "wallet.accountNfts", index_state, nfts: [{ nft_item: ITEM, collection: COLLECTION, last_lt: "573361000001" }] });
+  const master = { "@type": "ext.tokens.tokenMasterData", mintable: true, admin_address: "0:admin", token_content: "c", token_wallet_code: "w", total_supply: "1" };
+  // Every request, with the origin it went to and the key it carried.
+  const record = (answer: (origin: string, method: string) => Response | Promise<Response>) => {
+    const seen: Array<{ origin: string; method: string; key: string | null }> = [];
+    vi.stubGlobal("fetch", vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      const url = new URL(String(input)), method = url.pathname.split("/").pop() ?? "";
+      seen.push({ origin: `${url.origin}${url.pathname.slice(0, -method.length - 1)}`, method, key: new Headers(init?.headers).get("x-api-key") });
+      return answer(url.origin, method);
+    }));
+    return seen;
+  };
+  const healthy = (_origin: string, method: string) => response(
+    method === "getAccountTokens" ? tokenAnswer() : method === "getAccountNfts" ? nftAnswer()
+      : method === "getTokenData" ? master : { last: { seqno: 7 } });
+  const all = async (rpc: TosRpc) => {
+    await rpc.accountTokens("0:owner"); await rpc.accountNfts("0:owner"); await rpc.tokenData("0:master"); await rpc.masterchainInfo();
+  };
+
+  it("reads every method from the node when no wallet upstream is configured", async () => {
+    expect(walletIndexFromEnv({})).toBeUndefined();
+    expect(walletIndexFromEnv({ TOS_WALLET_RPC_UPSTREAM: "", TOS_WALLET_RPC_API_KEY: "unused" })).toBeUndefined();
+    expect(walletIndexFromEnv({ TOS_WALLET_RPC_UPSTREAM: "   " })).toBeUndefined();
+    const seen = record(healthy);
+    await all(new TosRpc({ baseUrl: "http://node", apiKey: "node-key", walletIndex: walletIndexFromEnv({}) }));
+    expect(seen).toEqual(["getAccountTokens", "getAccountNfts", "getTokenData", "getMasterchainInfo"]
+      .map((method) => ({ origin: "http://node", method, key: "node-key" })));
+  });
+
+  it("sends only the two holdings methods to the wallet upstream, with its own key", async () => {
+    const seen = record(healthy);
+    const walletIndex = walletIndexFromEnv({ TOS_WALLET_RPC_UPSTREAM: " http://wallet:9/rpc/ ", TOS_WALLET_RPC_API_KEY: "wallet-key" });
+    expect(walletIndex).toEqual({ baseUrl: "http://wallet:9/rpc/", apiKey: "wallet-key" });
+    const rpc = new TosRpc({ baseUrl: "http://node", apiKey: "node-key", walletIndex });
+    await all(rpc);
+    await rpc.call("getAccountEvents", { address: "0:owner" });
+    expect(seen).toEqual([
+      { origin: "http://wallet:9/rpc", method: "getAccountTokens", key: "wallet-key" },
+      { origin: "http://wallet:9/rpc", method: "getAccountNfts", key: "wallet-key" },
+      { origin: "http://node", method: "getTokenData", key: "node-key" },
+      { origin: "http://node", method: "getMasterchainInfo", key: "node-key" },
+      { origin: "http://node", method: "getAccountEvents", key: "node-key" },
+    ]);
+  });
+
+  it("never sends the node's key to a wallet upstream that has none", async () => {
+    const seen = record(healthy);
+    const walletIndex = walletIndexFromEnv({ TOS_WALLET_RPC_UPSTREAM: "http://wallet" });
+    expect(walletIndex).toEqual({ baseUrl: "http://wallet" });
+    await all(new TosRpc({ baseUrl: "http://node", apiKey: "node-key", walletIndex }));
+    expect(seen.filter((call) => call.origin === "http://wallet").map((call) => call.key)).toEqual([null, null]);
+    expect(seen.filter((call) => call.origin === "http://node").map((call) => call.key)).toEqual(["node-key", "node-key"]);
+  });
+
+  it("refuses a wallet upstream that is not a plain http or https origin", () => {
+    for (const value of ["wallet:9", "ftp://wallet", "http://user:secret@wallet", "http://wallet/?key=1", "http://wallet/#x", "not a url"]) {
+      expect(() => walletIndexFromEnv({ TOS_WALLET_RPC_UPSTREAM: value })).toThrow("TOS_WALLET_RPC_UPSTREAM");
+    }
+  });
+
+  it("decodes the wallet index answer and lowers its upper-case raw addresses", async () => {
+    record(healthy);
+    const rpc = new TosRpc({ baseUrl: "http://node", walletIndex: { baseUrl: "http://wallet" } });
+    await expect(rpc.accountTokens("0:owner")).resolves.toEqual([{ token_master: MASTER.toLowerCase(), token_wallet: WALLET.toLowerCase(), last_lt: "573290000008" }]);
+    await expect(rpc.accountNfts("0:owner")).resolves.toEqual([{ nft_item: ITEM.toLowerCase(), collection: COLLECTION.toLowerCase(), last_lt: "573361000001" }]);
+  });
+
+  it("reports any failure of the wallet upstream as holdings being unavailable, and keeps reading the node", async () => {
+    const failures: Array<() => Response | Promise<Response>> = [
+      () => { throw new TypeError("fetch failed"); },
+      () => new Response("bad gateway", { status: 502 }),
+      () => new Response(JSON.stringify({ ok: false, error: "internal" }), { status: 500 }),
+      () => new Response(JSON.stringify({ jsonrpc: "2.0", id: null, error: { code: -32601, message: "wallet index disabled on this node", data: { schema_version: 1, reason: "METHOD_NOT_FOUND", retryable: false } } }), { status: 200 }),
+      () => response({ "@type": "wallet.accountTokens", index_state: settled }),
+    ];
+    for (const fail of failures) {
+      record((origin, method) => origin === "http://wallet" ? fail() : healthy(origin, method));
+      const rpc = new TosRpc({ baseUrl: "http://node", walletIndex: { baseUrl: "http://wallet" } });
+      for (const read of [() => rpc.accountTokens("0:owner"), () => rpc.accountNfts("0:owner")]) {
+        const error = await read().catch((reason: unknown) => reason);
+        expect(error).toBeInstanceOf(WalletIndexUnavailable);
+        expect(error).toMatchObject({ kind: "unreachable" });
+        expect((error as Error).cause).toBeInstanceOf(Error);
+        expect(isWalletIndexDisabled(error)).toBe(false);
+      }
+      await expect(rpc.tokenData("0:master")).resolves.toMatchObject({ "@type": "ext.tokens.tokenMasterData" });
+      await expect(rpc.masterchainInfo()).resolves.toEqual({ last: { seqno: 7 } });
+    }
+  });
+
+  it("gives up on a wallet upstream that does not answer within the client timeout", async () => {
+    vi.stubGlobal("fetch", vi.fn((_input: string | URL | Request, init?: RequestInit) => new Promise<Response>((_resolve, reject) => {
+      init?.signal?.addEventListener("abort", () => reject(new DOMException("This operation was aborted", "AbortError")));
+    })));
+    const rpc = new TosRpc({ baseUrl: "http://node", timeoutMs: 20, walletIndex: { baseUrl: "http://wallet" } });
+    await expect(rpc.accountTokens("0:owner")).rejects.toMatchObject({ name: "WalletIndexUnavailable", kind: "unreachable" });
+  });
+
+  it("keeps the node's own error types when holdings are read from the node", async () => {
+    record(() => new Response("bad gateway", { status: 502 }));
+    const rpc = new TosRpc({ baseUrl: "http://node" });
+    const error = await rpc.accountTokens("0:owner").catch((reason: unknown) => reason);
+    expect(error).not.toBeInstanceOf(WalletIndexUnavailable);
+    expect(error).toBeInstanceOf(Error);
+  });
+
+  it("does not return a list from an index that is not complete, from either upstream", async () => {
+    const incomplete = { ...settled, complete: false, pending: 2 };
+    for (const walletIndex of [undefined, { baseUrl: "http://wallet" }]) {
+      record((_origin, method) => response(method === "getAccountTokens" ? { ...tokenAnswer(incomplete), tokens: [] } : { ...nftAnswer({ ...settled, replay: { ...settled.replay, caught_up: false } }), nfts: [] }));
+      const rpc = new TosRpc({ baseUrl: "http://node", walletIndex });
+      const tokens = await rpc.accountTokens("0:owner").catch((reason: unknown) => reason);
+      expect(tokens).toBeInstanceOf(WalletIndexUnavailable);
+      expect(tokens).toMatchObject({ kind: "incomplete", message: "getAccountTokens: the wallet index is incomplete (complete is not true, pending=2)" });
+      await expect(rpc.accountNfts("0:owner")).rejects.toMatchObject({ kind: "incomplete", message: "getAccountNfts: the wallet index is incomplete (replay has not caught up)" });
+    }
+  });
+});
 
 describe("shard blocks between two masterchain blocks", () => {
   afterEach(() => vi.unstubAllGlobals());

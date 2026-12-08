@@ -27,6 +27,9 @@ ENV TOS_RPC_UPSTREAM=http://host.docker.internal:8011 \
     TOS_SERVICE_UPSTREAM=http://host.docker.internal:8080 \
     NGINX_ENVSUBST_OUTPUT_DIR=/etc/nginx/http.d
 COPY deploy/default.conf.template /etc/nginx/templates/default.conf.template
+# Runs before the image's template rendering (20-envsubst-on-templates.sh).
+COPY deploy/wallet-rpc-upstream.envsh /docker-entrypoint.d/18-wallet-rpc-upstream.envsh
+RUN chmod 0755 /docker-entrypoint.d/18-wallet-rpc-upstream.envsh
 COPY --from=build /app/dist /usr/share/nginx/html
 EXPOSE 8080
 HEALTHCHECK --interval=30s --timeout=3s --start-period=5s --retries=3 \

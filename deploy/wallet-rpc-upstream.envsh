@@ -1,0 +1,12 @@
+#!/bin/sh
+# Sourced by the nginx entrypoint before the gateway template is rendered.
+# Account holdings are read from the wallet upstream when one is configured.
+# Without one they are read from the node, with the node's key, as before.
+# Both names are always exported: the template substitutes only defined ones.
+if [ -z "${TOS_WALLET_RPC_UPSTREAM:-}" ]; then
+  export TOS_WALLET_RPC_UPSTREAM="${TOS_RPC_UPSTREAM:-}"
+  export TOS_WALLET_RPC_API_KEY="${TOS_RPC_API_KEY:-}"
+else
+  export TOS_WALLET_RPC_UPSTREAM
+  export TOS_WALLET_RPC_API_KEY="${TOS_WALLET_RPC_API_KEY:-}"
+fi

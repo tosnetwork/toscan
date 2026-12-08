@@ -219,11 +219,7 @@ export interface GovernanceSnapshot {
 // Stable explorer positions; node token_* fields are normalized at the RPC boundary.
 export type TokenPosition = import("./nodeTokens.js").ExplorerTokenPosition;
 
-export interface NftPosition {
-  nft_item: string;
-  collection: string | null;
-  last_lt: string;
-}
+export type NftPosition = import("./nodeTokens.js").ExplorerNftPosition;
 
 export type TokenData = Record<string, unknown> & { "@type": string };
 

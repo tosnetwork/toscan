@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { readFileSync } from "node:fs";
-import { decodeNodeTokenData, decodeNodeTokenPositions } from "./nodeTokens.js";
+import { decodeNodeNftPositions, decodeNodeTokenData, decodeNodeTokenPositions, holdingsIndexGap } from "./nodeTokens.js";
 import { Projector } from "./projector.js";
 import { ProjectionDb } from "./db.js";
 import { Metrics } from "./metrics.js";
@@ -31,6 +31,47 @@ describe("node token boundary", () => {
     expect(() => decodeNodeTokenData({ "@type": "ext.tokens.unknownData" })).toThrow("discriminator");
     expect(() => decodeNodeTokenData({ "@type": "ext.tokens.tokenMasterData" })).toThrow("master fields");
     expect(() => decodeNodeTokenData({ ...master, token_decimals: 6 })).toThrow("token_decimals");
+  });
+
+  // Answers in the shape the wallet index returns them: an index_state beside
+  // the list, and raw addresses in upper-case hex.
+  const settled = { complete: true, pending: 0, lost: 0, unverifiable: 0, unfinished_block: false, needs_rebuild: false, parked: 0,
+    replay: { masterchain_seqno: 1000, source_seqno: 1000, caught_up: true, replay_ceiling: null, settled: true, initialized: true } };
+  const MASTER = `0:${"1A".repeat(32)}`, WALLET = `0:${"2B".repeat(32)}`, ITEM = `0:${"3C".repeat(32)}`, COLLECTION = `0:${"4D".repeat(32)}`;
+
+  it("decodes wallet index answers and lowers their raw addresses", () => {
+    const tokens = { "@type": "wallet.accountTokens", index_state: settled, tokens: [{ token_master: MASTER, token_wallet: WALLET, last_lt: "573290000008" }] };
+    const nfts = { "@type": "wallet.accountNfts", index_state: settled, nfts: [{ nft_item: ITEM, collection: COLLECTION, last_lt: "573361000001" }, { nft_item: ITEM, collection: null, last_lt: "1" }] };
+    expect(decodeNodeTokenPositions(tokens)).toEqual([{ token_master: MASTER.toLowerCase(), token_wallet: WALLET.toLowerCase(), last_lt: "573290000008" }]);
+    expect(decodeNodeNftPositions(nfts)).toEqual([
+      { nft_item: ITEM.toLowerCase(), collection: COLLECTION.toLowerCase(), last_lt: "573361000001" },
+      { nft_item: ITEM.toLowerCase(), collection: null, last_lt: "1" },
+    ]);
+    expect(holdingsIndexGap(tokens)).toBeNull();
+    expect(holdingsIndexGap(nfts)).toBeNull();
+    // Only the raw form is case-insensitive; any other text is kept as it is.
+    expect(decodeNodeTokenPositions({ tokens: [{ token_master: "EQMixedCase", token_wallet: "0:ABC", last_lt: "1" }] })[0]).toMatchObject({ token_master: "EQMixedCase", token_wallet: "0:ABC" });
+  });
+
+  it("refuses a malformed NFT list instead of reporting no items", () => {
+    for (const data of [{}, { nfts: null }, { nfts: [{ collection: null, last_lt: "1" }] }, { nfts: [{ nft_item: ITEM, collection: 5, last_lt: "1" }] }, { nfts: [{ nft_item: ITEM, collection: null }] }]) {
+      expect(() => decodeNodeNftPositions(data)).toThrow();
+    }
+    expect(decodeNodeNftPositions({ nfts: [] })).toEqual([]);
+  });
+
+  it("takes a list as everything held only from a complete, caught-up index", () => {
+    // No index_state: the answer makes no statement and is taken as it is.
+    expect(holdingsIndexGap({ tokens: [] })).toBeNull();
+    expect(holdingsIndexGap({ index_state: settled, tokens: [] })).toBeNull();
+    expect(holdingsIndexGap({ index_state: { ...settled, replay: undefined }, tokens: [] })).toBeNull();
+    expect(holdingsIndexGap({ index_state: { ...settled, complete: false, pending: 3, needs_rebuild: true }, tokens: [] })).toBe("complete is not true, pending=3, needs_rebuild");
+    expect(holdingsIndexGap({ index_state: { ...settled, complete: undefined }, tokens: [] })).toContain("complete is not true");
+    expect(holdingsIndexGap({ index_state: { ...settled, complete: "true" }, tokens: [] })).toContain("complete is not true");
+    expect(holdingsIndexGap({ index_state: { ...settled, ownership_complete: false }, tokens: [] })).toBe("ownership is not derived yet");
+    expect(holdingsIndexGap({ index_state: { ...settled, replay: { ...settled.replay, caught_up: false } }, tokens: [] })).toBe("replay has not caught up");
+    expect(holdingsIndexGap({ index_state: { ...settled, replay: "done" }, tokens: [] })).toBe("index_state.replay is malformed");
+    for (const malformed of [null, "complete", [], 1]) expect(holdingsIndexGap({ index_state: malformed, tokens: [] })).toBe("index_state is malformed");
   });
 
   it("preserves the unchanged NFT data shapes", () => {

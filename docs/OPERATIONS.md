@@ -29,6 +29,11 @@ Required production values:
 - `VITE_TOS_NETWORK`: explicit `mainnet` or `testnet` public network label;
 - `VITE_ENABLE_PREVIEW=false`: required fail-closed production setting.
 
+Optional:
+
+- `TOS_WALLET_RPC_UPSTREAM`: origin of the `tos-rpc` service backed by a wallet index. When set, the query service and the gateway send only `getAccountTokens` and `getAccountNfts` there; every other method, `getTokenData` included, stays on `TOS_RPC_UPSTREAM`. Unset or empty, both methods are read from `TOS_RPC_UPSTREAM` as before. Set it for the query service and for the gateway (the native edge reads it from `edge.env`; the container gateway defaults it to the node at start-up through `deploy/wallet-rpc-upstream.envsh`, so a deployment that renders `deploy/default.conf.template` itself must define both wallet variables). A failing wallet upstream pauses only the holdings scan, with one warning and a retry that backs off from 30 seconds to 5 minutes; an answer whose `index_state` is not complete and caught up is never recorded, and the account stays pending. See `deploy/TESTNET-DEDICATED.md`.
+- `TOS_WALLET_RPC_API_KEY`: key for that upstream, if it requires one. The node's `TOS_RPC_API_KEY` is never sent to it.
+
 Capacity controls:
 
 - `QUERY_PROJECT_BATCH` (default `64`): concurrent masterchain heights fetched during catch-up;
