@@ -1,0 +1,59 @@
+{
+  "source": "getAccountAgents for a 2-of-3 multisig on the public testnet, 2026-12-08",
+  "result": [
+    {
+      "@type": "account.agentCapability",
+      "account": "0:a42381f14ff866b8a9bfa6caf9f6d8464f3ccb44c96f6a86a59324d47ace7a0d",
+      "agent_id": "0:a42381f14ff866b8a9bfa6caf9f6d8464f3ccb44c96f6a86a59324d47ace7a0d:multisig-owner:0",
+      "principal": "ed25519:7fb15619215c6967ee548123f5abd49931116580d5901b59d7152e60615290d2",
+      "scope": "agent_execution",
+      "constraints": {},
+      "constraints_extensions": {
+        "account_model": "advanced.wallet.multisig",
+        "threshold_n": 3,
+        "threshold_k": 2
+      },
+      "created_at": null,
+      "expires_at": null,
+      "revoked_at": null,
+      "revocable": false,
+      "status": "active"
+    },
+    {
+      "@type": "account.agentCapability",
+      "account": "0:a42381f14ff866b8a9bfa6caf9f6d8464f3ccb44c96f6a86a59324d47ace7a0d",
+      "agent_id": "0:a42381f14ff866b8a9bfa6caf9f6d8464f3ccb44c96f6a86a59324d47ace7a0d:multisig-owner:1",
+      "principal": "ed25519:43c89214a9191279f12ee807ce22aaf7f5483f0739a1825f9b3a00f020303077",
+      "scope": "agent_execution",
+      "constraints": {},
+      "constraints_extensions": {
+        "account_model": "advanced.wallet.multisig",
+        "threshold_n": 3,
+        "threshold_k": 2
+      },
+      "created_at": null,
+      "expires_at": null,
+      "revoked_at": null,
+      "revocable": false,
+      "status": "active"
+    },
+    {
+      "@type": "account.agentCapability",
+      "account": "0:a42381f14ff866b8a9bfa6caf9f6d8464f3ccb44c96f6a86a59324d47ace7a0d",
+      "agent_id": "0:a42381f14ff866b8a9bfa6caf9f6d8464f3ccb44c96f6a86a59324d47ace7a0d:multisig-owner:2",
+      "principal": "ed25519:9fe40afa283ed306753000c8840afd83b01ab38a6146a759c4a59ef63984681b",
+      "scope": "agent_execution",
+      "constraints": {},
+      "constraints_extensions": {
+        "account_model": "advanced.wallet.multisig",
+        "threshold_n": 3,
+        "threshold_k": 2
+      },
+      "created_at": null,
+      "expires_at": null,
+      "revoked_at": null,
+      "revocable": false,
+      "status": "active"
+    }
+  ]
+}

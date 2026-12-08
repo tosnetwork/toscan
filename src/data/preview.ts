@@ -274,9 +274,15 @@ export function getPreviewAccount(address: string): AccountDetail {
       revision: 3,
       delegation_count: 2,
       session_count: 1,
-      agent_count: 1,
+      agent_count: 2,
     },
-    agents: [{ threshold_n: 2, threshold_k: 1, principals: [agentAddress, `0:${hash(151)}`], status: "active" }],
+    agents: [1, 2].map((owner) => ({
+      agent_id: `${agentAddress}:multisig-owner:${owner - 1}`,
+      principal: `ed25519:${hash(150 + owner)}`,
+      scope: "agent_execution",
+      status: "active",
+      constraints_extensions: { account_model: "advanced.wallet.multisig", threshold_n: 2, threshold_k: 1 },
+    })),
     events: previewTransactions.slice(0, 5).map((transaction, index) => ({
       event_id: `${transaction.lt}:${transaction.hash}`,
       lt: transaction.lt,
