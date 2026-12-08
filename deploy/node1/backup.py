@@ -43,12 +43,14 @@ STAGING_PREFIX = ".toscan-staging-"
 DUMP = re.compile(r"^toscan-(\d{8}T\d{6}Z)\.dump$")
 ARCHIVE = re.compile(r"^toscan-source-(\d{8}T\d{6}Z)\.tar\.gz$")
 CHUNK = 1 << 20
-# The snapshot is held in memory, which keeps the source's read lock short
-# (about 0.1 s for 92 MiB, against about 0.4 s when copied to a file). At its
-# retention of 345600 blocks the source index is expected near 340 MiB, and
-# the copy peaks at about the database size plus 30 MiB. The unit allows
-# MemoryMax=1G; refuse a larger database clearly instead of being killed.
-MAX_SNAPSHOT_BYTES = 640 << 20
+# The index is copied straight to a file in the staging directory. It is in
+# WAL mode, so the read transaction the copy holds never blocks the service's
+# writer; it only keeps a checkpoint from passing the copy's snapshot until the
+# copy ends. The copy needs disk, not memory: the index is not bounded by a
+# retention window (744 MiB on 2026-12-08), so an in-memory copy under the
+# unit's MemoryMax stopped the daily backup. Require room for the copy, its
+# compressed archive and this margin before starting.
+FREE_MARGIN_BYTES = 1 << 30
 
 
 class BackupError(RuntimeError):
@@ -142,55 +144,49 @@ def _regular(path: Path) -> os.stat_result:
     return info
 
 
-def _too_large(name: str, size: int) -> BackupError:
+def _short_of_space(name: str, needed: int, free: int) -> BackupError:
     return BackupError(
-        f"{name} is {size >> 20} MiB, above the {MAX_SNAPSHOT_BYTES >> 20} MiB in-memory snapshot limit; "
-        "raise MAX_SNAPSHOT_BYTES in backup.py together with the unit's MemoryMax"
+        f"{name} needs {needed >> 20} MiB free for its copy and archive, but only {free >> 20} MiB is free"
     )
 
 
 def _snapshot_sqlite(source: Path, target: Path) -> None:
     before = _regular(source)
-    # A cheap early refusal; the size that binds is checked below, inside the
-    # read transaction the copy uses.
-    if before.st_size > MAX_SNAPSHOT_BYTES:
-        raise _too_large(source.name, before.st_size)
     # Read-only: the backup never creates a journal in the service's directory.
     # A short lock wait: if the writer holds its lock this long, fail and let
     # the next run try, rather than queue behind it.
     reader = sqlite3.connect(f"{source.resolve().as_uri()}?mode=ro", uri=True, timeout=10, isolation_level=None)
     try:
-        memory = sqlite3.connect(":memory:")
-    except BaseException:
-        reader.close()
-        raise
-    try:
-        # One step into memory: a consistent snapshot, and the source's read
-        # lock covers only an in-memory copy, never a disk write or fsync, so
-        # the service's writer waits a fraction of its 5 s busy timeout.
-        # Size and copy come from one read transaction, so the database cannot
-        # grow past the limit between the check and the copy.
+        # Size and copy come from one read transaction, so the space check
+        # covers exactly what is copied.
         reader.execute("BEGIN")
         logical = reader.execute("PRAGMA page_count").fetchone()[0] * reader.execute("PRAGMA page_size").fetchone()[0]
-        if logical > MAX_SNAPSHOT_BYTES:
-            raise _too_large(source.name, logical)
-        reader.backup(memory)
-        reader.execute("COMMIT")
-        reader.close()
-        after = _regular(source)
-        if (before.st_dev, before.st_ino) != (after.st_dev, after.st_ino):
-            raise BackupError(f"{source.name} was replaced during the snapshot")
-        verdict = memory.execute("PRAGMA integrity_check").fetchone()
-        if verdict != ("ok",):
-            raise BackupError(f"snapshot of {source.name} failed its integrity check: {verdict}")
-        copy = sqlite3.connect(target)
+        # The copy, then the archive, which is at most about as large again.
+        needed = 2 * logical + FREE_MARGIN_BYTES
+        free = shutil.disk_usage(target.parent).free
+        if free < needed:
+            raise _short_of_space(source.name, needed, free)
+        copy = sqlite3.connect(target, isolation_level=None)
         try:
-            memory.backup(copy)
+            reader.backup(copy)
+            reader.execute("COMMIT")
+            reader.close()
+            # The copy inherits WAL mode; make it one self-contained file so
+            # the archive holds no side files and restores as it is.
+            copy.execute("PRAGMA journal_mode=DELETE")
+            after = _regular(source)
+            if (before.st_dev, before.st_ino) != (after.st_dev, after.st_ino):
+                raise BackupError(f"{source.name} was replaced during the snapshot")
+            verdict = copy.execute("PRAGMA integrity_check").fetchone()
+            if verdict != ("ok",):
+                raise BackupError(f"snapshot of {source.name} failed its integrity check: {verdict}")
         finally:
             copy.close()
     finally:
         reader.close()
-        memory.close()
+    leftovers = [name for name in (target.name + suffix for suffix in SIDE_SUFFIXES) if (target.parent / name).exists()]
+    if leftovers:
+        raise BackupError(f"snapshot of {source.name} left side files: {', '.join(leftovers)}")
 
 
 def _copy_plain(source: Path, target: Path) -> None:
