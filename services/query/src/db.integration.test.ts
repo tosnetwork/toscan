@@ -50,7 +50,7 @@ suite("PostgreSQL projection", () => {
     db = new ProjectionDb(databaseUrl!);
     await db.migrate();
     await db.migrate();
-    expect(await db.schemaVersion()).toBe(17);
+    expect(await db.schemaVersion()).toBe(18);
     await db.resetChain();
     await db.pool.query("TRUNCATE explorer_address_labels");
   });
@@ -136,7 +136,7 @@ suite("PostgreSQL projection", () => {
       await db.pool.query("TRUNCATE explorer_activity_hourly");
       await db.pool.query("DELETE FROM projection_schema_migrations WHERE version>=14");
       await db.migrate();
-      expect(await db.schemaVersion()).toBe(17);
+      expect(await db.schemaVersion()).toBe(18);
       expect(await kept()).toEqual(await direct());
       expect((await kept()).length).toBe(2);
       await db.resetChain();
@@ -525,6 +525,35 @@ suite("PostgreSQL projection", () => {
     await app.close();
   });
 
+  it("finds tokens by symbol or exact name, and offers shared symbols as candidates", async () => {
+    await db.pool.query("TRUNCATE explorer_assets, explorer_asset_positions, explorer_asset_position_events, explorer_asset_accounts");
+    const token = (byte: string, name: string | null, symbol: string | null) => ({
+      address: `0:${byte.repeat(32)}`, kind: "token" as const, updated_at: 1_700_001_000,
+      data: { token_name: name, token_symbol: symbol, total_supply: "1" },
+    });
+    const alpha = token("a1", "Explorer Test Token Alpha", "XTA");
+    const dupOne = token("a2", "Copy One", "DUP"), dupTwo = token("a3", "Copy Two", "DUP");
+    const unnamed = token("a4", null, "SOLO");
+    await db.replaceAssetSnapshot(`0:${"0e".repeat(32)}`, [], [], [alpha, dupOne, dupTwo, unnamed]);
+    const app = buildServer(db, new Metrics());
+    const search = async (q: string) => (await app.inject(`/explorer/search?q=${encodeURIComponent(q)}`)).json().result;
+    const suggest = async (q: string) => (await app.inject(`/explorer/search/suggest?q=${encodeURIComponent(q)}`)).json().result
+      .filter((item: { kind: string }) => item.kind === "asset");
+    // A unique symbol or name, in any case, is an exact hit.
+    expect(await search("xta")).toMatchObject({ kind: "asset", result: { address: alpha.address } });
+    expect(await search("Explorer Test Token Alpha")).toMatchObject({ kind: "asset", result: { address: alpha.address } });
+    expect(await search("SOLO")).toMatchObject({ kind: "asset", result: { address: unnamed.address } });
+    // A symbol two tokens share picks neither; both are suggested.
+    expect(await search("DUP")).toBeNull();
+    expect((await suggest("DUP")).map((item: { value: string }) => item.value).sort()).toEqual([dupOne.address, dupTwo.address]);
+    // A named token is found by its symbol prefix and titled with both.
+    expect(await suggest("XT")).toEqual([expect.objectContaining({ title: "Explorer Test Token Alpha (XTA)", value: alpha.address, route: `/token/${alpha.address}` })]);
+    expect(await suggest("SO")).toEqual([expect.objectContaining({ title: "SOLO" })]);
+    // LIKE wildcards in the query are literal.
+    expect(await suggest("X%")).toEqual([]);
+    await app.close();
+  });
+
   it("retries an unread balance after the node recovers, with no new transaction", async () => {
     await db.pool.query("TRUNCATE explorer_assets, explorer_asset_positions, explorer_asset_position_events, explorer_asset_accounts");
     const owner = `0:${"c1".repeat(32)}`, master = `0:${"c2".repeat(32)}`, wallet = `0:${"c3".repeat(32)}`;
@@ -626,7 +655,7 @@ suite("PostgreSQL projection", () => {
 
     await db.migrate();
     await db.migrate();
-    expect(await db.schemaVersion()).toBe(17);
+    expect(await db.schemaVersion()).toBe(18);
     const assets = await db.pool.query("SELECT address,data->>'token_name' name FROM explorer_assets ORDER BY address COLLATE \"C\"");
     expect(assets.rows).toEqual([
       { address: TWICE.toLowerCase(), name: "Newer spelling" },
@@ -702,7 +731,7 @@ suite("PostgreSQL projection", () => {
 
     await db.migrate();
     await db.migrate();
-    expect(await db.schemaVersion()).toBe(17);
+    expect(await db.schemaVersion()).toBe(18);
     for (const [table] of tables) {
       const kinds = await db.pool.query(`SELECT DISTINCT kind FROM ${table} ORDER BY kind`);
       expect(kinds.rows.map((row) => row.kind), table).not.toContain("jetton");
@@ -723,7 +752,7 @@ suite("PostgreSQL projection", () => {
     const app = buildServer(db, new Metrics());
     expect((await app.inject("/explorer/assets?kind=token")).json().result).toEqual([expect.objectContaining({ address: master, kind: "token" })]);
     expect((await app.inject("/explorer/assets?kind=jetton")).statusCode).toBe(400);
-    expect((await app.inject("/explorer/search/suggest?q=legacy")).json().result).toEqual(expect.arrayContaining([expect.objectContaining({ title: "Legacy Credit", subtitle: "token", value: master })]));
+    expect((await app.inject("/explorer/search/suggest?q=legacy")).json().result).toEqual(expect.arrayContaining([expect.objectContaining({ title: "Legacy Credit (LC)", subtitle: "token", value: master })]));
     await app.close();
     await db.pool.query("TRUNCATE explorer_assets, explorer_asset_positions, explorer_asset_position_events");
   });

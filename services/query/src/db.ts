@@ -2,7 +2,7 @@ import pg from "pg";
 import type { DnsDomainHistoryItem, ExplorerAsset, ExplorerContract, ExplorerStakingResponse, GovernanceSnapshot, TokenPosition, MasterchainBundle, NftPosition, ValidatorSetSnapshot } from "./types.js";
 
 const { Pool } = pg;
-const SCHEMA_VERSION = 17;
+const SCHEMA_VERSION = 18;
 
 /** Queues the owners of known token wallets that appear in a transaction batch. */
 export const WALLET_OWNER_REQUEUE_SQL = `INSERT INTO explorer_asset_accounts(address,last_seen_at)
@@ -450,6 +450,12 @@ export class ProjectionDb {
         await client.query("CREATE INDEX IF NOT EXISTS explorer_asset_positions_wallet ON explorer_asset_positions(position_address) WHERE kind='token'");
         await client.query("UPDATE explorer_asset_accounts SET scanned_at=0 WHERE address IN (SELECT owner_address FROM explorer_asset_positions WHERE kind='token')");
         await client.query("INSERT INTO projection_schema_migrations(version) VALUES(17)");
+      }
+      if (version < 18) {
+        // Token symbols are searched on their own, not only when a token has
+        // no name.
+        await client.query("CREATE INDEX IF NOT EXISTS explorer_assets_symbol_prefix ON explorer_assets(lower(COALESCE(data->>'token_symbol','')) text_pattern_ops)");
+        await client.query("INSERT INTO projection_schema_migrations(version) VALUES(18)");
       }
       await client.query("COMMIT");
     } catch (error) {
