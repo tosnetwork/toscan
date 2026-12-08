@@ -413,6 +413,11 @@ suite("PostgreSQL projection", () => {
     const app = buildServer(db, new Metrics());
     const label = await app.inject(`/explorer/labels/${encodeURIComponent(address)}`);
     expect(label.json().result).toMatchObject({ label: "Genesis Treasury", verified: true });
+    // An unlabeled address is a normal answer, not a 404; bad input stays 400.
+    const none = await app.inject(`/explorer/labels/${encodeURIComponent(`0:${"83".repeat(32)}`)}`);
+    expect(none.statusCode).toBe(200);
+    expect(none.json()).toEqual({ ok: true, result: null });
+    expect((await app.inject("/explorer/labels/not-an-address")).statusCode).toBe(400);
     const search = await app.inject("/explorer/search?q=Genesis%20Treasury");
     expect(search.json().result).toMatchObject({ kind: "label", result: { address } });
     await app.close();
