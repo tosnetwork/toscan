@@ -151,8 +151,27 @@ do not alert.
   actually receive the incident, then close that drill issue by hand. A drill
   incident is keyed to its own origin: it never opens, suppresses or closes
   the public site's incident.
-- **Limits.** GitHub can start scheduled runs late or skip them, so this is a
-  backstop rather than an uptime measurement.
+- **Scheduling.** GitHub has not run this workflow on its own cron schedule;
+  every run so far was dispatched. An always-on machine with an authenticated
+  `gh` (the token needs to start workflows in this repository) therefore
+  starts it with `deploy/monitor/dispatch.sh` from cron:
+  `2-59/10 * * * * /path/to/dispatch.sh`. The script appends `ok` or `FAIL`
+  with the error to `~/toscan-monitor/dispatch.log`.
+  - Check it: the last log lines should be recent `ok` entries, and
+    `gh run list --workflow monitor.yml` should show a run about every
+    10 minutes.
+  - If that machine is off or its `gh` login expires, the monitor stops
+    silently. Nothing alerts on a missing run, so check the log after any
+    change to that machine.
+  - The workflow runs one check at a time and keeps at most one waiting; a
+    new dispatch replaces a waiting one. Repeated checks of the public site
+    are harmless, but a waiting drill can be replaced before it runs, so
+    confirm a drill by its run, not by the log.
+  - An `ok` line means GitHub accepted the dispatch, not that the check ran
+    or passed. The script exits non-zero when the dispatch or the log write
+    fails.
+- **Limits.** Runs can start late, so this is a backstop rather than an
+  uptime measurement.
 
 Run the same check locally:
 
