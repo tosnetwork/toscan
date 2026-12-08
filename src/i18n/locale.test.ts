@@ -1,8 +1,13 @@
-import { expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { initialLocale } from "./index";
 
+afterEach(() => { vi.unstubAllGlobals(); });
+
 it("starts in English whatever the browser language, and keeps a language the visitor picked", () => {
-  expect(initialLocale(null)).toBe("en");
+  for (const language of ["ja-JP", "zh-CN", "zh-TW", "fr-FR"]) {
+    vi.stubGlobal("navigator", { language });
+    expect(initialLocale(null), language).toBe("en");
+  }
   expect(initialLocale("ja")).toBe("ja");
   expect(initialLocale("zh-CN")).toBe("zh-CN");
   expect(initialLocale("fr")).toBe("en");
