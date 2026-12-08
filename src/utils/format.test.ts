@@ -20,7 +20,14 @@ describe("format helpers", () => {
   });
 
   it("names the time zone of a timestamp", () => {
-    expect(formatDate(1796719457)).toMatch(/2026, \d\d:\d\d:17 [AP]M (UTC|GMT[+-]\d+|[A-Z]{2,5})$/);
+    // Whatever the runner's zone (including offsets such as GMT+5:30), the
+    // formatted time ends with that zone's name for the same instant.
+    const instant = 1796719457;
+    const zone = new Intl.DateTimeFormat("en-US", { timeZoneName: "short" })
+      .formatToParts(new Date(instant * 1000)).find((part) => part.type === "timeZoneName")?.value;
+    expect(zone).toBeTruthy();
+    expect(formatDate(instant)).toMatch(/2026, \d\d:\d\d:17 [AP]M /);
+    expect(formatDate(instant).endsWith(` ${zone}`)).toBe(true);
   });
 
   it("keeps short identities intact and compacts long ones", () => {
