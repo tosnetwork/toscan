@@ -163,7 +163,13 @@ do not alert.
   - If that machine is off or its `gh` login expires, the monitor stops
     silently. Nothing alerts on a missing run, so check the log after any
     change to that machine.
-  - If GitHub's schedule starts working, the extra runs are harmless.
+  - The workflow runs one check at a time and keeps at most one waiting; a
+    new dispatch replaces a waiting one. Repeated checks of the public site
+    are harmless, but a waiting drill can be replaced before it runs, so
+    confirm a drill by its run, not by the log.
+  - An `ok` line means GitHub accepted the dispatch, not that the check ran
+    or passed. The script exits non-zero when the dispatch or the log write
+    fails.
 - **Limits.** Runs can start late, so this is a backstop rather than an
   uptime measurement.
 
