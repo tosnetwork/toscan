@@ -26,6 +26,8 @@ describe("format helpers", () => {
     expect(formatTokenUnits("1083", "0")).toBe("1,083");
     expect(formatTokenUnits("0", 9)).toBe("0");
     expect(formatTokenUnits("5", 18)).toBe("0.000000000000000005");
+    // Far above Number.MAX_SAFE_INTEGER: every digit must survive.
+    expect(formatTokenUnits("9007199254740993000000001", "9")).toBe("9,007,199,254,740,993.000000001");
     for (const decimals of [undefined, "", "x", "-1", "256", "1.5", 256]) expect(formatTokenUnits("1", decimals)).toBeNull();
     for (const raw of [undefined, "", "-1", "1.5", "abc"]) expect(formatTokenUnits(raw, "9")).toBeNull();
   });
