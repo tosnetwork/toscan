@@ -22,6 +22,22 @@ export function formatTos(value: string | number | bigint | undefined, maximumFr
   }
 }
 
+/**
+ * An exact token amount in whole units: grouped integer part, every
+ * significant fractional digit. Null when the inputs are not a non-negative
+ * integer amount and a decimals count of 0-255.
+ */
+export function formatTokenUnits(raw: string | number | bigint | undefined, decimals: string | number | undefined): string | null {
+  const places = typeof decimals === "number" ? decimals : /^\d{1,3}$/.test(String(decimals ?? "")) ? Number(decimals) : NaN;
+  if (!Number.isInteger(places) || places < 0 || places > 255) return null;
+  let amount: bigint;
+  try { amount = BigInt(raw ?? ""); } catch { return null; }
+  if (amount < 0n || raw === "" || raw === undefined) return null;
+  const divisor = 10n ** BigInt(places);
+  const fraction = places ? (amount % divisor).toString().padStart(places, "0").replace(/0+$/, "") : "";
+  return `${(amount / divisor).toLocaleString("en-US")}${fraction ? `.${fraction}` : ""}`;
+}
+
 export function formatInteger(value: number | string | undefined): string {
   if (value === undefined || value === null || value === "") return "—";
   const number = Number(value);

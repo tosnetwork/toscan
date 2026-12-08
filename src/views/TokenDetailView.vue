@@ -10,7 +10,7 @@ import PaginationBar from "@/components/PaginationBar.vue";
 import WatchButton from "@/components/WatchButton.vue";
 import { getAssetActivityPage, getAssetHoldersPage, getCollectionItemsPage, getIndexedAsset, getToken } from "@/api/explorer";
 import { useAsyncData } from "@/composables/useAsyncData";
-import { compact, formatInteger } from "@/utils/format";
+import { compact, formatInteger, formatTokenUnits } from "@/utils/format";
 
 const route = useRoute();
 const address = computed(() => String(route.params.address));
@@ -29,6 +29,8 @@ const { data: holders } = useAsyncData(() => getAssetHoldersPage(address.value, 
 const { data: items } = useAsyncData(() => getCollectionItemsPage(address.value, itemOffset.value, pageLimit), [address, itemOffset]);
 const { data: activity } = useAsyncData(() => getAssetActivityPage(activityOffset.value, pageLimit, address.value), [address, activityOffset]);
 const token = computed(() => data.value?.["@type"] === "ext.tokens.tokenMasterData" ? data.value : null);
+// Supply in whole token units, only when the contract committed its decimals.
+const supply = computed(() => token.value ? formatTokenUnits(token.value.total_supply, token.value.token_decimals) : null);
 const nft = computed(() => data.value?.["@type"] === "ext.tokens.nftItemData" ? data.value : null);
 const collection = computed(() => data.value?.["@type"] === "ext.tokens.nftCollectionData" ? data.value : null);
 // Until the node has said what the contract is, do not guess a kind.
@@ -54,6 +56,7 @@ const fingerprint = computed(() => indexed.value ? JSON.stringify([indexed.value
           <div class="surface detail-summary"><h2>Supply and control</h2><dl class="detail-list">
             <div><dt>Symbol</dt><dd>{{ token.token_symbol || 'Not committed' }}</dd></div>
             <div><dt>Decimals</dt><dd>{{ token.token_decimals || 'Not committed' }}</dd></div>
+            <div v-if="supply !== null"><dt>Total supply</dt><dd>{{ token.token_symbol ? `${supply} ${token.token_symbol}` : supply }}</dd></div>
             <div><dt>Total supply (raw)</dt><dd class="mono">{{ token.total_supply }}</dd></div>
             <div><dt>Mintable</dt><dd>{{ token.mintable ? 'Yes' : 'No' }}</dd></div>
             <div><dt>Administrator</dt><dd><RouterLink v-if="token.admin_address" class="mono detail-link" :to="{ name: 'address', params: { address: token.admin_address } }">{{ compact(token.admin_address, 12, 10) }}</RouterLink><span v-else>None</span></dd></div>

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { compact, formatAnnualRate, formatDate, formatTos, ratioPercent, statusTone } from "./format";
+import { compact, formatAnnualRate, formatDate, formatTokenUnits, formatTos, ratioPercent, statusTone } from "./format";
 
 describe("format helpers", () => {
   it("formats base units without losing bigint precision", () => {
@@ -17,6 +17,17 @@ describe("format helpers", () => {
     expect(formatTos("0")).toBe("0");
     expect(formatTos("1000000000", 0)).toBe("1");
     expect(formatTos("5", 0)).toBe("<1");
+  });
+
+  it("states token supplies exactly in whole units", () => {
+    // Supplies of the testnet's test tokens (9, 6 and 0 decimals).
+    expect(formatTokenUnits("1242500000001", "9")).toBe("1,242.500000001");
+    expect(formatTokenUnits("6344550000", "6")).toBe("6,344.55");
+    expect(formatTokenUnits("1083", "0")).toBe("1,083");
+    expect(formatTokenUnits("0", 9)).toBe("0");
+    expect(formatTokenUnits("5", 18)).toBe("0.000000000000000005");
+    for (const decimals of [undefined, "", "x", "-1", "256", "1.5", 256]) expect(formatTokenUnits("1", decimals)).toBeNull();
+    for (const raw of [undefined, "", "-1", "1.5", "abc"]) expect(formatTokenUnits(raw, "9")).toBeNull();
   });
 
   it("names the time zone of a timestamp", () => {
