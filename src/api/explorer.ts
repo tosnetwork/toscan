@@ -105,8 +105,9 @@ async function withPreview<T>(live: () => Promise<T>, preview: () => T | Promise
 }
 
 /**
- * The node returns account lists as a bare array; older builds wrapped them
- * as { key: [...] }. Anything else is no list.
+ * Account lists come in endpoint-specific shapes: getAccountAgents returns a
+ * bare array, getAccountEvents and getAccountNfts wrap theirs as { key: [...] }.
+ * Either is read; anything else is no list.
  */
 export function listResult<T>(value: unknown, key: string): T[] {
   const list = Array.isArray(value) ? value

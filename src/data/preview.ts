@@ -274,7 +274,7 @@ export function getPreviewAccount(address: string): AccountDetail {
       revision: 3,
       delegation_count: 2,
       session_count: 1,
-      agent_count: 1,
+      agent_count: 2,
     },
     agents: [1, 2].map((owner) => ({
       agent_id: `${agentAddress}:multisig-owner:${owner - 1}`,

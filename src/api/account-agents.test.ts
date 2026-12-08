@@ -4,6 +4,7 @@ const { call } = vi.hoisted(() => ({ call: vi.fn() }));
 vi.mock("./jsonRpc", async (original) => ({ ...await original<typeof import("./jsonRpc")>(), JsonRpcClient: class { call = call; } }));
 vi.mock("./http", () => ({ HttpClient: class { async get() { return { result: { items: [], total: 0, offset: 0, limit: 50, complete: true } }; } } }));
 import { getAccount, listResult } from "./explorer";
+import { getPreviewAccount, previewAddress } from "@/data/preview";
 
 const address = "0:a42381f14ff866b8a9bfa6caf9f6d8464f3ccb44c96f6a86a59324d47ace7a0d";
 
@@ -29,4 +30,9 @@ it("turns anything that is not a list into an empty one", () => {
   expect(listResult([{ a: 1 }, null, 3], "agents")).toEqual([{ a: 1 }]);
   expect(listResult({ agents: [{ a: 1 }] }, "agents")).toEqual([{ a: 1 }]);
   for (const value of [undefined, null, {}, { agents: "x" }, "x", 1]) expect(listResult(value, "agents")).toEqual([]);
+});
+
+it("keeps the preview's agent count in step with its principal entries", () => {
+  const account = getPreviewAccount(previewAddress);
+  expect(account.capability?.agent_count).toBe(account.agents.length);
 });
