@@ -74,6 +74,9 @@ export function isWalletIndexDisabled(error: unknown): boolean {
 const HOLDINGS_RETRY_MIN_MS = 30_000;
 const HOLDINGS_RETRY_MAX_MS = 300_000;
 
+/** Seconds before an unread token balance is tried again. */
+export const BALANCE_RETRY_SECONDS = 300;
+
 export class Projector {
   private lastContractSync = 0;
   private pendingStatistics?: {snapshot:ValidatorSetSnapshot;target:BlockId;config:{validator_set?:ValidatorSetConfig;config?:{bytes:string}}};
@@ -463,7 +466,24 @@ export class Projector {
     console.warn(`asset projection paused: ${detail}`);
   }
 
+  /**
+   * Retries token balances that could not be read, a bounded batch per cycle,
+   * each at most once per BALANCE_RETRY_SECONDS. The node answers these, so
+   * a paused wallet index does not hold them back.
+   */
+  private async retryUnreadBalances(): Promise<void> {
+    const now = Math.floor(Date.now() / 1000);
+    const unread = await this.db.unreadBalances(this.options.assetScanBatch ?? 16, now - BALANCE_RETRY_SECONDS);
+    for (let index = 0; index < unread.length; index += 8) {
+      await Promise.all(unread.slice(index, index + 8).map(async (position) => {
+        const balance = await this.rpc.tokenWalletBalance(position.position_address, position.owner_address, position.asset_address).catch(() => null);
+        await this.db.recordBalance(position.owner_address, position.asset_address, position.position_address, balance, now);
+      }));
+    }
+  }
+
   private async syncAssets(): Promise<void> {
+    await this.retryUnreadBalances();
     if (Date.now() < this.holdingsRetryAt) return;
     const accounts = await this.db.pendingAssetAccounts(this.options.assetScanBatch ?? 16);
     for (const owner of accounts) {

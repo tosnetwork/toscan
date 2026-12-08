@@ -4,6 +4,12 @@ import type { DnsDomainHistoryItem, ExplorerAsset, ExplorerContract, ExplorerSta
 const { Pool } = pg;
 const SCHEMA_VERSION = 17;
 
+/** Queues the owners of known token wallets that appear in a transaction batch. */
+export const WALLET_OWNER_REQUEUE_SQL = `INSERT INTO explorer_asset_accounts(address,last_seen_at)
+  SELECT DISTINCT p.owner_address,$2::bigint FROM jsonb_to_recordset($1::jsonb) AS x(account text)
+    JOIN explorer_asset_positions p ON p.position_address=lower(x.account) AND p.kind='token'
+  ON CONFLICT(address) DO UPDATE SET last_seen_at=GREATEST(explorer_asset_accounts.last_seen_at,EXCLUDED.last_seen_at)`;
+
 /** The newest due attribution block of one queue, given the parameter numbers of the time and of the retry flag. */
 /** Source prefix of labels taken from chain configuration. */
 export const CHAIN_CONFIG_SOURCE = "chain: config param ";
@@ -437,6 +443,11 @@ export class ProjectionDb {
         // owner's next scan.
         await client.query("ALTER TABLE explorer_asset_positions ADD COLUMN IF NOT EXISTS balance numeric(78,0) CHECK (balance >= 0)");
         await client.query("CREATE INDEX IF NOT EXISTS explorer_asset_positions_balance ON explorer_asset_positions(asset_address,balance DESC NULLS LAST,owner_address)");
+        // When an unread balance was last tried, so it is retried later.
+        await client.query("ALTER TABLE explorer_asset_positions ADD COLUMN IF NOT EXISTS balance_read_at bigint NOT NULL DEFAULT 0");
+        await client.query("CREATE INDEX IF NOT EXISTS explorer_asset_positions_unread ON explorer_asset_positions(balance_read_at,owner_address,asset_address) WHERE kind='token' AND balance IS NULL");
+        // Finds the owner of a token wallet that transacted.
+        await client.query("CREATE INDEX IF NOT EXISTS explorer_asset_positions_wallet ON explorer_asset_positions(position_address) WHERE kind='token'");
         await client.query("UPDATE explorer_asset_accounts SET scanned_at=0 WHERE address IN (SELECT owner_address FROM explorer_asset_positions WHERE kind='token')");
         await client.query("INSERT INTO projection_schema_migrations(version) VALUES(17)");
       }
@@ -754,10 +765,7 @@ export class ProjectionDb {
         // A transfer changes the token wallets' balances, and the receiving
         // owner may not transact at all; rescan the owners of known wallets.
         await client.query(
-          `INSERT INTO explorer_asset_accounts(address,last_seen_at)
-           SELECT DISTINCT p.owner_address,$2::bigint FROM jsonb_to_recordset($1::jsonb) AS x(account text)
-             JOIN explorer_asset_positions p ON p.position_address=lower(x.account) AND p.kind='token'
-           ON CONFLICT(address) DO UPDATE SET last_seen_at=GREATEST(explorer_asset_accounts.last_seen_at,EXCLUDED.last_seen_at)`,
+          WALLET_OWNER_REQUEUE_SQL,
           [JSON.stringify(transactionRows), indexedAt],
         );
       }
@@ -1002,6 +1010,29 @@ export class ProjectionDb {
     return result.rows.map((row) => row.address);
   }
 
+  /** Token positions whose balance is unread and was last tried before `before`. */
+  async unreadBalances(limit: number, before: number): Promise<{ owner_address: string; asset_address: string; position_address: string }[]> {
+    const result = await this.pool.query<{ owner_address: string; asset_address: string; position_address: string }>(
+      `SELECT owner_address,asset_address,position_address FROM explorer_asset_positions
+       WHERE kind='token' AND balance IS NULL AND balance_read_at<$1 AND position_address IS NOT NULL
+       ORDER BY balance_read_at,owner_address,asset_address LIMIT $2`,
+      [before, limit],
+    );
+    return result.rows;
+  }
+
+  /**
+   * Records a retried balance read. Applies only while the position is the same
+   * wallet and still unread, so a newer snapshot is never overwritten.
+   */
+  async recordBalance(owner: string, asset: string, wallet: string, balance: string | null, readAt: number): Promise<void> {
+    await this.pool.query(
+      `UPDATE explorer_asset_positions SET balance=$4,balance_read_at=$5
+       WHERE owner_address=$1 AND asset_address=$2 AND kind='token' AND position_address=$3 AND balance IS NULL`,
+      [owner, asset, wallet, balance, readAt],
+    );
+  }
+
   async replaceAssetSnapshot(
     owner: string,
     tokens: TokenPosition[],
@@ -1060,9 +1091,9 @@ export class ProjectionDb {
       await client.query("DELETE FROM explorer_asset_positions WHERE owner_address=$1", [owner]);
       for (const position of tokens) {
         await client.query(
-          `INSERT INTO explorer_asset_positions(owner_address,asset_address,position_address,kind,last_lt,balance)
-           VALUES($1,$2,$3,'token',$4,$5)`,
-          [owner, position.token_master, position.token_wallet, position.last_lt, position.balance ?? null],
+          `INSERT INTO explorer_asset_positions(owner_address,asset_address,position_address,kind,last_lt,balance,balance_read_at)
+           VALUES($1,$2,$3,'token',$4,$5,$6)`,
+          [owner, position.token_master, position.token_wallet, position.last_lt, position.balance ?? null, observedAt],
         );
       }
       for (const position of nfts) {

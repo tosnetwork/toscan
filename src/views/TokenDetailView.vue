@@ -51,7 +51,11 @@ function supplyShare(balance: string | null | undefined): string | null {
 const coverage = computed(() => {
   const page = holders.value;
   if (!token.value || !page?.balanceTotal || page.balanceUnknown > 0) return null;
-  return { matches: page.balanceTotal === token.value.total_supply, total: holderAmount(page.balanceTotal) };
+  return {
+    matches: page.balanceTotal === token.value.total_supply,
+    total: holderAmount(page.balanceTotal),
+    supply: holderAmount(token.value.total_supply),
+  };
 });
 const nft = computed(() => data.value?.["@type"] === "ext.tokens.nftItemData" ? data.value : null);
 const collection = computed(() => data.value?.["@type"] === "ext.tokens.nftCollectionData" ? data.value : null);
@@ -118,7 +122,7 @@ const fingerprint = computed(() => indexed.value ? JSON.stringify([indexed.value
             </RouterLink>
             <p v-if="!holders.items.length" class="inline-empty">No owner positions are currently indexed.</p>
           </div>
-          <p v-if="coverage" class="panel-copy">Recorded balances total {{ coverage.total }}<template v-if="coverage.matches">, equal to the total supply.</template><template v-else>; the master reports {{ supply }}{{ unit }}. They were read at different times, so a recent mint, burn or transfer can make them differ until the next scan.</template></p>
+          <p v-if="coverage" class="panel-copy">Recorded balances total {{ coverage.total }}<template v-if="coverage.matches">, equal to the total supply.</template><template v-else>; the master reports {{ coverage.supply }}. They were read at different times, so a recent mint, burn or transfer can make them differ until the next scan.</template></p>
           <p v-else-if="token && holders.balanceUnknown > 0" class="panel-copy">{{ holders.balanceUnknown }} holder balance{{ holders.balanceUnknown === 1 ? " is" : "s are" }} not read yet.</p>
           <PaginationBar :total="holders.total" :offset="holders.offset" :limit="holders.limit" :complete="holders.complete" @change="holderOffset = $event" />
         </section>

@@ -88,7 +88,7 @@ describe("node token boundary", () => {
       return new Response(JSON.stringify({ result }), { headers: { "content-type": "application/json" } });
     }));
     const replaceAssetSnapshot = vi.fn();
-    const db = { pendingAssetAccounts: async () => ["0:owner"], replaceAssetSnapshot } as unknown as ProjectionDb;
+    const db = { pendingAssetAccounts: async () => ["0:owner"], unreadBalances: async () => [], replaceAssetSnapshot } as unknown as ProjectionDb;
     const rpc = new TosRpc({ baseUrl: "http://offline-node" });
     const projector = new Projector(db, rpc, new Metrics(), { sourceUrl: "http://offline-source", pollMs: 1000, batchSize: 16, contractSyncMs: 1000 });
     await (projector as unknown as { syncAssets(): Promise<void> }).syncAssets();
@@ -105,7 +105,7 @@ describe("node token boundary", () => {
       return new Response(JSON.stringify({ result }));
     }));
     const replaceAssetSnapshot = vi.fn();
-    const db = { pendingAssetAccounts: async () => ["0:owner"], replaceAssetSnapshot } as unknown as ProjectionDb;
+    const db = { pendingAssetAccounts: async () => ["0:owner"], unreadBalances: async () => [], replaceAssetSnapshot } as unknown as ProjectionDb;
     const projector = new Projector(db, new TosRpc({ baseUrl: "http://offline-node" }), new Metrics(), { sourceUrl: "http://offline-source", pollMs: 1000, batchSize: 16, contractSyncMs: 1000 });
     await expect((projector as unknown as { syncAssets(): Promise<void> }).syncAssets()).rejects.toThrow("tokens is required");
     expect(replaceAssetSnapshot).not.toHaveBeenCalled();
@@ -118,7 +118,7 @@ describe("node token boundary", () => {
       return new Response(JSON.stringify({ result }));
     }));
     const replaceAssetSnapshot = vi.fn();
-    const db = { pendingAssetAccounts: async () => ["0:owner"], replaceAssetSnapshot } as unknown as ProjectionDb;
+    const db = { pendingAssetAccounts: async () => ["0:owner"], unreadBalances: async () => [], replaceAssetSnapshot } as unknown as ProjectionDb;
     const projector = new Projector(db, new TosRpc({ baseUrl: "http://offline-node" }), new Metrics(), { sourceUrl: "http://offline-source", pollMs: 1000, batchSize: 16, contractSyncMs: 1000 });
     await expect((projector as unknown as { syncAssets(): Promise<void> }).syncAssets()).rejects.toThrow("discriminator");
     expect(replaceAssetSnapshot).not.toHaveBeenCalled();

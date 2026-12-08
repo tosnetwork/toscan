@@ -59,4 +59,5 @@ it("says when the recorded balances differ from the supply or are not all read",
   // one basis point reads 0.00%.
   const raw = await render({ ...XTA, token_decimals: "" }, { ...empty, total: 1, balanceTotal: "7", balanceUnknown: 0, items: [holder("0:a1", "7")] });
   expect(raw).toContain("Balance · 0.00% of supply7 (raw)");
+  expect(raw).toContain("Recorded balances total 7 (raw); the master reports 1000000000000 (raw).");
 });
