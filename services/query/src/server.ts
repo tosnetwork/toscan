@@ -850,7 +850,7 @@ export function buildServer(
     };
   });
 
-  app.get<{ Params: { address: string } }>("/explorer/labels/:address", async (request, reply) => {
+  app.get<{ Params: { address: string } }>("/explorer/labels/:address", async (request) => {
     const address = request.params.address.toLowerCase();
     if (!ADDRESS.test(address)) throw Object.assign(new Error("invalid TOS address"), { statusCode: 400 });
     const [curated, indexed] = await Promise.all([
@@ -879,7 +879,9 @@ export function buildServer(
         updated_at: 0,
       } };
     }
-    return reply.code(404).send({ ok: false, error: { message: "address has no public label" } });
+    // Most addresses have no label: that is an answer, not a missing route,
+    // so every address page does not log a failed request.
+    return { ok: true, result: null };
   });
 
   app.get("/explorer/assets", async (request) => {
