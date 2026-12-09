@@ -198,7 +198,7 @@ suite("PostgreSQL projection", () => {
     await db.setContractIndex(null);
     // The source's .tos zone status is served as recorded, and forgotten with it.
     const statusApp = buildServer(db, new Metrics());
-    const zone = { state: "unavailable" as const, code: "dns_root_not_configured", reason: "absent", root: null, collection: null, mc_seqno: 12, observed_at: 34 };
+    const zone = { state: "unavailable" as const, code: "dns_root_not_configured", reason: "absent", root: null, root_source: "config_param_4" as const, collection: null, mc_seqno: 12, observed_at: 34 };
     await db.setDnsZone(zone);
     expect((await statusApp.inject("/explorer/status")).json().result.dns_zone).toEqual(zone);
     await db.setDnsZone(null);

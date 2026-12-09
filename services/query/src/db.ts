@@ -78,6 +78,8 @@ export interface DnsZoneStatus {
   code: string | null;
   reason: string | null;
   root: string | null;
+  /** Where the indexer took the root from; null when the source does not say. */
+  root_source: "config_param_4" | "configured" | null;
   collection: string | null;
   mc_seqno: number;
   observed_at: number;
@@ -105,7 +107,10 @@ export function parseDnsZone(value: unknown, observedAt: number): DnsZoneStatus 
   if (zone.state === "resolved" ? collection === null : code === null) return null;
   return {
     state: zone.state, code, reason,
-    root: root?.toLowerCase() ?? null, collection: collection?.toLowerCase() ?? null,
+    root: root?.toLowerCase() ?? null,
+    // Older sources omit it; an unrecognised value is not shown as either.
+    root_source: zone.root_source === "config_param_4" || zone.root_source === "configured" ? zone.root_source : null,
+    collection: collection?.toLowerCase() ?? null,
     mc_seqno: zone.mc_seqno as number, observed_at: observedAt,
   };
 }

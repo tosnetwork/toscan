@@ -569,6 +569,8 @@ export interface DnsZoneStatus {
   code: string | null;
   reason: string | null;
   root: string | null;
+  /** Where the indexer took the root from; null when the source does not say. */
+  root_source: "config_param_4" | "configured" | null;
   collection: string | null;
   mc_seqno: number;
   observed_at: number;

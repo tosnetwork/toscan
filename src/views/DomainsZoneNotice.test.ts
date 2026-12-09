@@ -58,3 +58,18 @@ it("keeps already indexed domains listed beside the notice", async () => {
   expect(wrapper.find("[data-dns-zone]").text()).not.toMatch(/cannot exist|no domains can/i);
   wrapper.unmount();
 });
+
+it("names where an undeployed root was set", async () => {
+  const base = { state: "unavailable", code: "dns_root_not_deployed", reason: null, root: `-1:${"a".repeat(64)}`, collection: null, mc_seqno: 9, observed_at: 1 };
+  api.zone.mockResolvedValue({ ...base, root_source: "configured" });
+  const configured = await render();
+  expect(configured).toContain("set in this explorer's indexer configuration is not deployed");
+  expect(configured).not.toContain("network configuration");
+  api.zone.mockResolvedValue({ ...base, root_source: "config_param_4" });
+  expect(await render()).toContain("named in the network configuration is not deployed");
+  // A status that does not say where the root came from claims neither.
+  api.zone.mockResolvedValue({ ...base, root_source: null });
+  const unknown = await render();
+  expect(unknown).toContain("the indexer uses is not deployed");
+  expect(unknown).not.toMatch(/network configuration|indexer configuration/);
+});
