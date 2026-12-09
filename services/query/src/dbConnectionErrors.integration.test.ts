@@ -194,9 +194,15 @@ suite("database connections ended by the server", () => {
       held = null;
       expect(await staleResult).toMatch(/projection lease (lost|superseded)/);
       expect(await storedSeqno()).toBe(11);
+      const successorRelease = peerRelease!;
+      peerRelease = null;
+      await successorRelease();
+      // The error event and the unlock may arrive in either order: release
+      // rejects either way, and the lock is gone.
       const ownRelease = release!;
       release = null;
-      await expect(ownRelease()).rejects.toThrow(/projection lease lost/);
+      await expect(ownRelease()).rejects.toThrow();
+      await until(async () => (await leaseHolders()) === 0, "the lock to be gone");
     } finally {
       held?.release(true);
       await release?.().catch(() => undefined);
