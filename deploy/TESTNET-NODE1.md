@@ -113,7 +113,9 @@ only removes attribution, not transactions. The required source must work.
 `tosctl` and the archive importer must come from the same TOS commit, at or after
 `afca526d` (archive replay). An older `tosctl` refuses the `indexer_scan.archive_db`
 key in `explorer.json` and the source does not start; upgrade the binary before
-adding the key.
+adding the key. From TOS `c8e7690c` on, the source also reports in `/explorer/status`
+where it finds the `.tos` zone (`dns_zone`), which the domains page explains to readers;
+an older `tosctl` omits it and the page simply shows no notice.
 
 ```bash
 install -m 0755 <APPROVED_TOS_TOOLS_DIR>/tosctl /opt/toscan/tools/tosctl
@@ -234,7 +236,7 @@ Create `/var/lib/toscan-source/explorer.json` (toscan-source, 0600):
   "chain_rpc": {"urls": ["http://127.0.0.1:8081/"], "api_key": "<READ_ONLY_NODE_KEY_OR_NULL>"},
   "http": {"bind": "127.0.0.1:18081", "enable_swagger": false},
   "indexer_enabled": true, "indexer_retention_blocks": 345600,
-  "indexer_scan": {"archive_db": "/var/lib/toscan-archive/blocks.sqlite"},
+  "indexer_scan": {"archive_db": "/var/lib/toscan-archive/blocks.sqlite", "max_requests_per_second": 30},
   "tick_interval": 10, "elections": null, "voting": null,
   "master_wallet": null, "log": null
 }
@@ -250,6 +252,17 @@ packages instead of reading every old block over RPC (measured on the testnet
 explorer host: 7.3 heights/s, against 0.8–3 over RPC). `toscan-archive.service` maintains that cache; see section 8.
 Without the cache, or for heights it does not hold yet, the source reads over RPC
 as before. Omit the key to turn replay off.
+
+`indexer_scan.max_requests_per_second` paces the source's node reads. The node
+allows each source IP 600 JSON-RPC requests per 10 s by default, and the source
+and Query both call it from loopback, so they share that budget. At the source's
+default of 40/s, Query's own reads (about 220 per 10 s at peak on the testnet
+explorer host) pushed the total past 600; the node then answered 429 and the
+source logged `rpc_error_category=rate_limit` about 90 times an hour, mostly when
+re-reading the system accounts that change every block. At 30/s there were none,
+and the source still kept within about 50 blocks of the head. A node build with
+`--json-rpc-source-budget` can instead give loopback its own budget; raise this
+value only together with that budget.
 
 Nominator Pool figures need a proof verifier. The source records a pool only
 from a snapshot it has proven; without a `proof_verifier` section it recognises
