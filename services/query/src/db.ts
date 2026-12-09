@@ -551,7 +551,7 @@ export class ProjectionDb {
     try {
       await client.query("BEGIN");
       await client.query("TRUNCATE explorer_validator_rewards, explorer_validator_statistics, explorer_dns_domains, explorer_dns_domain_history, explorer_governance_snapshots, explorer_asset_position_events, explorer_pool_snapshots, explorer_validator_sets, explorer_staking_cycles, explorer_staking_overview, explorer_asset_positions, explorer_asset_accounts, explorer_assets, explorer_messages, explorer_transactions, explorer_blocks, explorer_activity_hourly, explorer_contracts RESTART IDENTITY");
-      await client.query("DELETE FROM projection_meta WHERE key IN ('master_seqno', 'master_root', 'dns_mc_seqno', 'dns_address', 'contract_index')");
+      await client.query("DELETE FROM projection_meta WHERE key IN ('master_seqno', 'master_root', 'dns_mc_seqno', 'dns_address', 'contract_index', 'dns_zone')");
       await client.query("COMMIT");
     } catch (error) {
       await client.query("ROLLBACK");

@@ -206,6 +206,12 @@ suite("PostgreSQL projection", () => {
     const cleared = buildServer(db, new Metrics());
     expect((await cleared.inject("/explorer/status")).json().result.dns_zone).toBeNull();
     await cleared.close();
+    // A chain reset forgets it too, with no later source sync to clear it.
+    await db.setDnsZone(zone);
+    await db.resetChain();
+    const reset = buildServer(db, new Metrics());
+    expect((await reset.inject("/explorer/status")).json().result.dns_zone).toBeNull();
+    await reset.close();
     expect(await db.contractIndex()).toBeNull();
   });
 

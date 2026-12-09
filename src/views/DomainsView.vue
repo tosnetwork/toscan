@@ -24,20 +24,22 @@ watch([status, safe], () => { offset.value = 0; });
 // Why no domains are indexed, as the indexer reports it. Advisory: a failed
 // read shows no notice and never hides the list.
 const { data: zone } = useAsyncData(() => getDnsZoneStatus().catch(() => null), []);
+// Each says what the indexer could establish at the reported checkpoint, not
+// whether domain contracts exist anywhere on the chain.
 const ZONE_REASONS: Record<string, string> = {
-  dns_root_not_configured: "This network's configuration names no .tos root yet, so no domains can exist here.",
-  dns_root_config_invalid: "The .tos root entry in this network's configuration is not a valid address.",
-  dns_root_not_deployed: "The .tos root named in this network's configuration is not deployed.",
-  dns_root_answer_invalid: "The .tos root did not name a valid domain Collection.",
-  dns_zone_read_failed: "The indexer could not read the .tos zone at its latest checkpoint and will try again.",
+  dns_root_not_configured: "At this checkpoint the network configuration names no .tos root, so the indexer cannot identify a canonical .tos Collection and indexes no new domains.",
+  dns_root_config_invalid: "At this checkpoint the .tos root entry in the network configuration is not a valid address, so the indexer cannot identify a canonical .tos Collection.",
+  dns_root_not_deployed: "At this checkpoint the .tos root named in the network configuration is not deployed, so the indexer cannot identify a canonical .tos Collection.",
+  dns_root_answer_invalid: "At this checkpoint the .tos root did not name a domain Collection the indexer could recognise.",
+  dns_zone_read_failed: "The indexer could not read the .tos zone at the reported checkpoint and will try again.",
 };
 const zoneNotice = computed(() => {
   const value = zone.value;
   if (!value || value.state !== "unavailable") return null;
   return {
     // A failed read is temporary; the other codes describe the network.
-    title: value.code === "dns_zone_read_failed" ? "The .tos zone could not be read" : "No .tos zone on this network",
-    text: (value.code && ZONE_REASONS[value.code]) ?? "The .tos zone is unavailable to the indexer.",
+    title: value.code === "dns_zone_read_failed" ? "The .tos zone could not be read" : "The indexer recognises no .tos zone at this checkpoint",
+    text: `${(value.code && ZONE_REASONS[value.code]) ?? "The .tos zone is unavailable to the indexer."} Domains indexed earlier stay listed.`,
     code: value.code,
     checkpoint: value.mc_seqno,
   };
