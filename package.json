@@ -33,7 +33,7 @@
     "labels:import": "tsx scripts/import-address-labels.ts",
     "lint": "eslint . --max-warnings 0",
     "test": "vitest run",
-    "test:query:integration": "vitest run services/query/src/db.integration.test.ts",
+    "test:query:integration": "vitest run --no-file-parallelism services/query/src/db.integration.test.ts services/query/src/dbConnectionErrors.integration.test.ts",
     "test:query:scale": "vitest run services/query/src/scale.integration.test.ts",
     "test:query:recovery": "vitest run services/query/src/recovery.integration.test.ts",
     "test:watch": "vitest",

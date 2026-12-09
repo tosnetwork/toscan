@@ -167,11 +167,30 @@ CREATE INDEX IF NOT EXISTS explorer_contracts_kind ON explorer_contracts(kind, u
 CREATE INDEX IF NOT EXISTS explorer_contracts_filters ON explorer_contracts(kind, creator, status, deadline);
 `;
 
+/** The projection_meta row that numbers writer leases, so a writer can tell it was superseded. */
+const LEASE_EPOCH_KEY = "lease_epoch";
+
 export class ProjectionDb {
   readonly pool: pg.Pool;
+  /** The lease epoch this instance holds while it writes; null when it holds none. */
+  private leaseEpoch: string | null = null;
+  /** Why the lease's connection ended, once it has. */
+  private leaseLost: Error | null = null;
 
   constructor(connectionString: string) {
     this.pool = new Pool({ connectionString, max: Number(process.env.QUERY_DB_POOL_SIZE ?? 20) });
+    // A connection the server ends (a database restart, an administrator)
+    // emits 'error'. Unheard, that event ends the process; heard, the pool
+    // drops the connection and the next query opens a new one. An idle
+    // connection reports through the pool, one in use through itself.
+    this.pool.on("error", (error) => {
+      console.error("idle database connection ended", error.message);
+    });
+    this.pool.on("connect", (client) => {
+      client.on("error", (error) => {
+        console.error("database connection ended", error.message);
+      });
+    });
   }
 
   async migrate(): Promise<void> {
@@ -515,26 +534,110 @@ export class ProjectionDb {
     await this.pool.end();
   }
 
+  /**
+   * The writer lease: a session advisory lock held by one connection, and a
+   * new epoch in projection_meta. If that connection ends, so does the lock,
+   * and another instance may take the lease. Writes under the lease are
+   * fenced: the transactions that move the checkpoint confirm, under a row
+   * lock, that the epoch is still this one, and every other write first
+   * checks that the lease's connection has not ended. Releasing a lost lease
+   * discards the connection and rejects, so the cycle is not reported as done.
+   */
   async acquireProjectionLease(): Promise<(() => Promise<void>) | null> {
     const client = await this.pool.connect();
+    const onError = (error: Error) => { this.leaseLost ??= error; };
+    client.on("error", onError);
+    const discard = (error: Error) => {
+      client.off("error", onError);
+      client.release(error);
+    };
     try {
       const result = await client.query<{ acquired: boolean }>(
         "SELECT pg_try_advisory_lock(1414480718) acquired",
       );
       if (!result.rows[0]?.acquired) {
+        client.off("error", onError);
         client.release();
         return null;
       }
-      return async () => {
-        try {
-          await client.query("SELECT pg_advisory_unlock(1414480718)");
-        } finally {
-          client.release();
-        }
-      };
+      // Taking the epoch row's lock waits for any write a superseded holder
+      // still has in flight, which then commits before this lease begins.
+      const epoch = await client.query<{ value: string }>(
+        `INSERT INTO projection_meta(key,value) VALUES ($1,'1')
+         ON CONFLICT (key) DO UPDATE SET value = (projection_meta.value::bigint + 1)::text
+         RETURNING value`,
+        [LEASE_EPOCH_KEY],
+      );
+      this.leaseEpoch = epoch.rows[0]!.value;
+      this.leaseLost = null;
     } catch (error) {
-      client.release();
+      discard(error instanceof Error ? error : new Error(String(error)));
       throw error;
+    }
+    return async () => {
+      const lost = this.leaseLost;
+      this.leaseEpoch = null;
+      this.leaseLost = null;
+      if (lost !== null) {
+        discard(lost);
+        throw new Error(`projection lease lost: ${lost.message}`);
+      }
+      try {
+        await client.query("SELECT pg_advisory_unlock(1414480718)");
+      } catch (error) {
+        discard(error instanceof Error ? error : new Error(String(error)));
+        throw error;
+      }
+      client.off("error", onError);
+      client.release();
+    };
+  }
+
+  /** Refuses a write once the lease's connection has ended. */
+  private assertLease(): void {
+    if (this.leaseLost !== null) {
+      throw new Error(`projection lease lost: ${this.leaseLost.message}`);
+    }
+  }
+
+  /**
+   * Inside a write transaction: refuses to commit unless this instance still
+   * holds the current lease epoch. The row lock keeps a new lease from being
+   * taken until this transaction ends. Writes made without a lease (tools,
+   * tests) are not fenced.
+   */
+  private async fence(client: pg.PoolClient): Promise<void> {
+    if (this.leaseEpoch === null) return;
+    this.assertLease();
+    const current = await client.query<{ value: string }>(
+      "SELECT value FROM projection_meta WHERE key = $1 FOR SHARE",
+      [LEASE_EPOCH_KEY],
+    );
+    if (current.rows[0]?.value !== this.leaseEpoch) {
+      throw new Error(`projection lease superseded (held epoch ${this.leaseEpoch}, current ${current.rows[0]?.value ?? "none"})`);
+    }
+  }
+
+  /**
+   * Runs one write statement. Under a lease it runs in a transaction fenced
+   * by the lease epoch, so a superseded writer cannot commit it.
+   */
+  private async fencedQuery(text: string, values?: unknown[]): Promise<void> {
+    if (this.leaseEpoch === null) {
+      await this.pool.query(text, values);
+      return;
+    }
+    const client = await this.pool.connect();
+    try {
+      await client.query("BEGIN");
+      await this.fence(client);
+      await client.query(text, values);
+      await client.query("COMMIT");
+    } catch (error) {
+      await client.query("ROLLBACK").catch(() => undefined);
+      throw error;
+    } finally {
+      client.release();
     }
   }
 
@@ -552,6 +655,7 @@ export class ProjectionDb {
       await client.query("BEGIN");
       await client.query("TRUNCATE explorer_validator_rewards, explorer_validator_statistics, explorer_dns_domains, explorer_dns_domain_history, explorer_governance_snapshots, explorer_asset_position_events, explorer_pool_snapshots, explorer_validator_sets, explorer_staking_cycles, explorer_staking_overview, explorer_asset_positions, explorer_asset_accounts, explorer_assets, explorer_messages, explorer_transactions, explorer_blocks, explorer_activity_hourly, explorer_contracts RESTART IDENTITY");
       await client.query("DELETE FROM projection_meta WHERE key IN ('master_seqno', 'master_root', 'dns_mc_seqno', 'dns_address', 'contract_index', 'dns_zone')");
+      await this.fence(client);
       await client.query("COMMIT");
     } catch (error) {
       await client.query("ROLLBACK");
@@ -571,11 +675,12 @@ export class ProjectionDb {
   }
 
   async setContractIndex(progress: ContractIndexProgress | null): Promise<void> {
+    this.assertLease();
     if (progress === null) {
-      await this.pool.query("DELETE FROM projection_meta WHERE key = 'contract_index'");
+      await this.fencedQuery("DELETE FROM projection_meta WHERE key = 'contract_index'");
       return;
     }
-    await this.pool.query(
+    await this.fencedQuery(
       "INSERT INTO projection_meta(key,value) VALUES('contract_index',$1) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value",
       [JSON.stringify(progress)],
     );
@@ -583,11 +688,12 @@ export class ProjectionDb {
 
   /** Records the source's zone status, or forgets it when the source has none. */
   async setDnsZone(zone: DnsZoneStatus | null): Promise<void> {
+    this.assertLease();
     if (zone === null) {
-      await this.pool.query("DELETE FROM projection_meta WHERE key = 'dns_zone'");
+      await this.fencedQuery("DELETE FROM projection_meta WHERE key = 'dns_zone'");
       return;
     }
-    await this.pool.query(
+    await this.fencedQuery(
       "INSERT INTO projection_meta(key,value) VALUES('dns_zone',$1) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value",
       [JSON.stringify(zone)],
     );
@@ -670,6 +776,7 @@ export class ProjectionDb {
          ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value`,
         [String(last.observed_mc_seqno), last.address],
       );
+      await this.fence(client);
       await client.query("COMMIT");
     } catch (error) {
       await client.query("ROLLBACK");
@@ -847,6 +954,7 @@ export class ProjectionDb {
          ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value`,
         [String(lastBundle.seqno), lastBundle.rootHash],
       );
+      await this.fence(client);
       await client.query("COMMIT");
     } catch (error) {
       await client.query("ROLLBACK");
@@ -884,6 +992,7 @@ export class ProjectionDb {
         }
       }
       await client.query("DELETE FROM explorer_contracts WHERE kind=$1 AND sync_epoch<>$2", [kind, epoch]);
+      await this.fence(client);
       await client.query("COMMIT");
     } catch (error) {
       await client.query("ROLLBACK");
@@ -900,6 +1009,7 @@ export class ProjectionDb {
    * longer names is removed.
    */
   async replaceSystemLabels(labels: import("./systemLabels.js").SystemLabel[], now = Math.floor(Date.now() / 1000)): Promise<void> {
+    this.assertLease();
     if (!labels.length) throw new Error("No system labels");
     if (labels.some((entry) => !entry.source.startsWith(CHAIN_CONFIG_SOURCE))) throw new Error("System labels must come from chain configuration");
     const client = await this.pool.connect();
@@ -912,6 +1022,7 @@ export class ProjectionDb {
           ON CONFLICT (address) DO UPDATE SET label=EXCLUDED.label,source=EXCLUDED.source,verified=true,updated_at=EXCLUDED.updated_at
           WHERE explorer_address_labels.source LIKE $5`, [entry.address, entry.label, entry.source, now, `${CHAIN_CONFIG_SOURCE}%`]);
       }
+      await this.fence(client);
       await client.query("COMMIT");
     } catch (error) {
       await client.query("ROLLBACK").catch(() => undefined);
@@ -947,6 +1058,7 @@ export class ProjectionDb {
             cycle.validator_count, cycle.vset_hash, snapshot.result.updated_at],
         );
       }
+      await this.fence(client);
       await client.query("COMMIT");
     } catch (error) {
       await client.query("ROLLBACK");
@@ -957,7 +1069,8 @@ export class ProjectionDb {
   }
 
   async recordValidatorSet(snapshot: ValidatorSetSnapshot): Promise<void> {
-    await this.pool.query(
+    this.assertLease();
+    await this.fencedQuery(
       `INSERT INTO explorer_validator_sets(observed_mc_seqno,observed_at,data)
        VALUES($1,$2,$3)
        ON CONFLICT(observed_mc_seqno) DO UPDATE SET observed_at=EXCLUDED.observed_at,data=EXCLUDED.data`,
@@ -1011,7 +1124,8 @@ export class ProjectionDb {
     return result.rows[0]?.data ?? null;
   }
   async recordValidatorRewardState(data:import("./validatorRewards.js").RewardState):Promise<void> {
-    await this.pool.query("INSERT INTO explorer_validator_rewards(singleton,data) VALUES(true,$1) ON CONFLICT(singleton) DO UPDATE SET data=EXCLUDED.data WHERE (explorer_validator_rewards.data->>'seqno')::bigint<=(EXCLUDED.data->>'seqno')::bigint",[data]);
+    this.assertLease();
+    await this.fencedQuery("INSERT INTO explorer_validator_rewards(singleton,data) VALUES(true,$1) ON CONFLICT(singleton) DO UPDATE SET data=EXCLUDED.data WHERE (explorer_validator_rewards.data->>'seqno')::bigint<=(EXCLUDED.data->>'seqno')::bigint",[data]);
   }
   /**
    * Validator locations from the newest published statistics, so a restart
@@ -1044,13 +1158,15 @@ export class ProjectionDb {
         WHERE explorer_validator_statistics.observed_mc_seqno<=EXCLUDED.observed_mc_seqno`,
         [data.term.since,data.observed_mc_seqno,data.observed_at,data]);
       await client.query("DELETE FROM explorer_validator_statistics WHERE term_since NOT IN (SELECT term_since FROM explorer_validator_statistics ORDER BY term_since DESC LIMIT 64)");
+      await this.fence(client);
       await client.query("COMMIT");
     } catch (error) { await client.query("ROLLBACK"); throw error; }
     finally { client.release(); }
   }
 
   async recordGovernanceSnapshot(snapshot: GovernanceSnapshot): Promise<void> {
-    await this.pool.query(
+    this.assertLease();
+    await this.fencedQuery(
       `INSERT INTO explorer_governance_snapshots(observed_mc_seqno,observed_at,data)
        VALUES($1,$2,$3)
        ON CONFLICT(observed_mc_seqno) DO UPDATE SET observed_at=EXCLUDED.observed_at,data=EXCLUDED.data`,
@@ -1082,7 +1198,8 @@ export class ProjectionDb {
    * wallet and still unread, so a newer snapshot is never overwritten.
    */
   async recordBalance(owner: string, asset: string, wallet: string, balance: string | null, readAt: number): Promise<void> {
-    await this.pool.query(
+    this.assertLease();
+    await this.fencedQuery(
       `UPDATE explorer_asset_positions SET balance=$4,balance_read_at=$5
        WHERE owner_address=$1 AND asset_address=$2 AND kind='token' AND position_address=$3 AND balance IS NULL`,
       [owner, asset, wallet, balance, readAt],
@@ -1173,6 +1290,7 @@ export class ProjectionDb {
         "UPDATE explorer_asset_accounts SET scanned_at=last_seen_at WHERE address=$1",
         [owner],
       );
+      await this.fence(client);
       await client.query("COMMIT");
     } catch (error) {
       await client.query("ROLLBACK");
