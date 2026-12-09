@@ -1,6 +1,6 @@
 import Fastify, { type FastifyError, type FastifyInstance } from "fastify";
 import type { QueryResultRow } from "pg";
-import { BLOCK_HASH_SUGGEST_SQL, ProjectionDb, parseContractIndex } from "./db.js";
+import { BLOCK_HASH_SUGGEST_SQL, ProjectionDb, parseContractIndex, parseDnsZone, type DnsZoneStatus } from "./db.js";
 import { Metrics } from "./metrics.js";
 import { CONTRACT_KINDS } from "./projector.js";
 
@@ -282,6 +282,17 @@ interface ReadinessOptions {
   maxStaleSeconds: number;
 }
 
+/** The recorded zone status, re-checked on the way out; null when none is recorded. */
+function storedDnsZone(value: string | undefined): DnsZoneStatus | null {
+  if (value === undefined) return null;
+  try {
+    const parsed = JSON.parse(value) as Record<string, unknown>;
+    return Number.isSafeInteger(parsed.observed_at) ? parseDnsZone(parsed, parsed.observed_at as number) : null;
+  } catch {
+    return null;
+  }
+}
+
 /** Most tokens sharing one exact symbol or name that a search returns. */
 const SEARCH_CANDIDATE_LIMIT = 20;
 
@@ -349,6 +360,7 @@ export function buildServer(
         (SELECT count(*) FROM explorer_assets)::int assets,
         (SELECT max(indexed_at) FROM explorer_blocks) latest_indexed_at,
         (SELECT value FROM projection_meta WHERE key = 'contract_index') contract_index,
+        (SELECT value FROM projection_meta WHERE key = 'dns_zone') dns_zone,
         (SELECT value FROM projection_meta WHERE key = 'master_seqno') master_seqno`)).rows),
       statusCounts("checkpoints", async () => (await db.pool.query("SELECT workchain, shard::text, max(seqno)::int seqno FROM explorer_blocks GROUP BY workchain,shard ORDER BY workchain,shard")).rows),
     ]);
@@ -370,6 +382,7 @@ export function buildServer(
       masterchain_indexed: metrics.indexed || null,
       masterchain_lag: metrics.head ? Math.max(0, metrics.head - metrics.indexed) : null,
       checkpoints: checkpoints.map((row) => ({ shard: `${row.workchain}:${row.shard}`, seqno: row.seqno })),
+      dns_zone: storedDnsZone(count.dns_zone ?? undefined),
       contract_index: progress === null ? null : {
         masterchain_indexed: progress.indexed,
         masterchain_head: head,

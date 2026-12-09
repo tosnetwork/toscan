@@ -72,6 +72,44 @@ export function parseContractIndex(value: string | undefined): ContractIndexProg
     return null;
   }
 }
+/** Where the source's indexer finds `.tos` on this network, as it last reported. */
+export interface DnsZoneStatus {
+  state: "resolved" | "unavailable";
+  code: string | null;
+  reason: string | null;
+  root: string | null;
+  collection: string | null;
+  mc_seqno: number;
+  observed_at: number;
+}
+
+const DNS_ZONE_TEXT = 512;
+const optionalText = (value: unknown, max: number): string | null | undefined =>
+  value === null || value === undefined ? null : typeof value === "string" && value.length <= max ? value : undefined;
+
+/**
+ * Accepts the source's `dns_zone` only in its documented shape: a resolved
+ * zone names its Collection, an unavailable one carries a code. Anything else
+ * reads as unknown (null) rather than as a reason shown to readers.
+ */
+export function parseDnsZone(value: unknown, observedAt: number): DnsZoneStatus | null {
+  if (typeof value !== "object" || value === null) return null;
+  const zone = value as Record<string, unknown>;
+  if (zone.state !== "resolved" && zone.state !== "unavailable") return null;
+  const code = optionalText(zone.code, 64), reason = optionalText(zone.reason, DNS_ZONE_TEXT);
+  const root = optionalText(zone.root, 80), collection = optionalText(zone.collection, 80);
+  if (code === undefined || reason === undefined || root === undefined || collection === undefined) return null;
+  if (code !== null && !/^[a-z_]+$/.test(code)) return null;
+  for (const address of [root, collection]) if (address !== null && !/^-?\d+:[0-9a-fA-F]{64}$/.test(address)) return null;
+  if (!Number.isSafeInteger(zone.mc_seqno) || (zone.mc_seqno as number) < 0) return null;
+  if (zone.state === "resolved" ? collection === null : code === null) return null;
+  return {
+    state: zone.state, code, reason,
+    root: root?.toLowerCase() ?? null, collection: collection?.toLowerCase() ?? null,
+    mc_seqno: zone.mc_seqno as number, observed_at: observedAt,
+  };
+}
+
 const RAW_ADDRESS = /^-?\d+:[0-9a-f]{64}$/;
 const HEX_HASH = /^[0-9a-f]{64}$/;
 const DNS_LEASE_SECONDS = 31_622_400;
@@ -513,7 +551,7 @@ export class ProjectionDb {
     try {
       await client.query("BEGIN");
       await client.query("TRUNCATE explorer_validator_rewards, explorer_validator_statistics, explorer_dns_domains, explorer_dns_domain_history, explorer_governance_snapshots, explorer_asset_position_events, explorer_pool_snapshots, explorer_validator_sets, explorer_staking_cycles, explorer_staking_overview, explorer_asset_positions, explorer_asset_accounts, explorer_assets, explorer_messages, explorer_transactions, explorer_blocks, explorer_activity_hourly, explorer_contracts RESTART IDENTITY");
-      await client.query("DELETE FROM projection_meta WHERE key IN ('master_seqno', 'master_root', 'dns_mc_seqno', 'dns_address', 'contract_index')");
+      await client.query("DELETE FROM projection_meta WHERE key IN ('master_seqno', 'master_root', 'dns_mc_seqno', 'dns_address', 'contract_index', 'dns_zone')");
       await client.query("COMMIT");
     } catch (error) {
       await client.query("ROLLBACK");
@@ -540,6 +578,18 @@ export class ProjectionDb {
     await this.pool.query(
       "INSERT INTO projection_meta(key,value) VALUES('contract_index',$1) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value",
       [JSON.stringify(progress)],
+    );
+  }
+
+  /** Records the source's zone status, or forgets it when the source has none. */
+  async setDnsZone(zone: DnsZoneStatus | null): Promise<void> {
+    if (zone === null) {
+      await this.pool.query("DELETE FROM projection_meta WHERE key = 'dns_zone'");
+      return;
+    }
+    await this.pool.query(
+      "INSERT INTO projection_meta(key,value) VALUES('dns_zone',$1) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value",
+      [JSON.stringify(zone)],
     );
   }
 

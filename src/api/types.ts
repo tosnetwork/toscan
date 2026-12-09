@@ -536,6 +536,8 @@ export interface ExplorerIndexStatus {
   checkpoints: Array<{ shard: string; seqno: number }>;
   /** Progress of the contract index behind agents, tasks, services, disputes, staking and domains. */
   contract_index?: { masterchain_indexed: number; masterchain_head: number; masterchain_lag: number; observed_at: number } | null;
+  /** Where the indexer finds `.tos` on this network; null until it reports. */
+  dns_zone?: DnsZoneStatus | null;
 }
 
 export interface ExplorerAsset {
@@ -560,6 +562,16 @@ export interface DnsDomainData {
   safe_to_resolve: boolean;
   content_boc_base64: string;
   content_hash: string;
+}
+
+export interface DnsZoneStatus {
+  state: "resolved" | "unavailable";
+  code: string | null;
+  reason: string | null;
+  root: string | null;
+  collection: string | null;
+  mc_seqno: number;
+  observed_at: number;
 }
 
 export interface DnsDomain {

@@ -196,6 +196,22 @@ suite("PostgreSQL projection", () => {
     expect(await db.contractIndex()).toBeNull();
     await db.setContractIndex({ indexed: 1, head: 2, observedAt: 3 });
     await db.setContractIndex(null);
+    // The source's .tos zone status is served as recorded, and forgotten with it.
+    const statusApp = buildServer(db, new Metrics());
+    const zone = { state: "unavailable" as const, code: "dns_root_not_configured", reason: "absent", root: null, collection: null, mc_seqno: 12, observed_at: 34 };
+    await db.setDnsZone(zone);
+    expect((await statusApp.inject("/explorer/status")).json().result.dns_zone).toEqual(zone);
+    await db.setDnsZone(null);
+    await statusApp.close();
+    const cleared = buildServer(db, new Metrics());
+    expect((await cleared.inject("/explorer/status")).json().result.dns_zone).toBeNull();
+    await cleared.close();
+    // A chain reset forgets it too, with no later source sync to clear it.
+    await db.setDnsZone(zone);
+    await db.resetChain();
+    const reset = buildServer(db, new Metrics());
+    expect((await reset.inject("/explorer/status")).json().result.dns_zone).toBeNull();
+    await reset.close();
     expect(await db.contractIndex()).toBeNull();
   });
 

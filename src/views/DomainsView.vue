@@ -5,7 +5,7 @@ import LoadState from "@/components/LoadState.vue";
 import PageHeading from "@/components/PageHeading.vue";
 import PaginationBar from "@/components/PaginationBar.vue";
 import StatusBadge from "@/components/StatusBadge.vue";
-import { getDnsDomainsPage } from "@/api/explorer";
+import { getDnsDomainsPage, getDnsZoneStatus } from "@/api/explorer";
 import { useAsyncData } from "@/composables/useAsyncData";
 import { compact, formatDate, formatInteger } from "@/utils/format";
 
@@ -20,6 +20,30 @@ const { data, loading, error, refresh } = useAsyncData(
   [dependency],
 );
 watch([status, safe], () => { offset.value = 0; });
+
+// Why no domains are indexed, as the indexer reports it. Advisory: a failed
+// read shows no notice and never hides the list.
+const { data: zone } = useAsyncData(() => getDnsZoneStatus().catch(() => null), []);
+// Each says what the indexer could establish at the reported checkpoint, not
+// whether domain contracts exist anywhere on the chain.
+const ZONE_REASONS: Record<string, string> = {
+  dns_root_not_configured: "At this checkpoint the network configuration names no .tos root, so the indexer cannot identify a canonical .tos Collection and indexes no new domains.",
+  dns_root_config_invalid: "At this checkpoint the .tos root entry in the network configuration is not a valid address, so the indexer cannot identify a canonical .tos Collection.",
+  dns_root_not_deployed: "At this checkpoint the .tos root named in the network configuration is not deployed, so the indexer cannot identify a canonical .tos Collection.",
+  dns_root_answer_invalid: "At this checkpoint the .tos root did not name a domain Collection the indexer could recognise.",
+  dns_zone_read_failed: "The indexer could not read the .tos zone at the reported checkpoint and will try again.",
+};
+const zoneNotice = computed(() => {
+  const value = zone.value;
+  if (!value || value.state !== "unavailable") return null;
+  return {
+    // A failed read is temporary; the other codes describe the network.
+    title: value.code === "dns_zone_read_failed" ? "The .tos zone could not be read" : "The indexer recognises no .tos zone at this checkpoint",
+    text: `${(value.code && ZONE_REASONS[value.code]) ?? "The .tos zone is unavailable to the indexer."} Domains indexed earlier stay listed.`,
+    code: value.code,
+    checkpoint: value.mc_seqno,
+  };
+});
 </script>
 
 <template>
@@ -31,6 +55,11 @@ watch([status, safe], () => { offset.value = 0; });
       </div>
     </PageHeading>
     <ContractIndexNotice sticky />
+    <div v-if="zoneNotice" class="dns-zone-notice" role="status" data-dns-zone>
+      <strong>{{ zoneNotice.title }}</strong>
+      <span>{{ zoneNotice.text }}</span>
+      <small class="mono">{{ zoneNotice.code }} · checkpoint #{{ formatInteger(zoneNotice.checkpoint) }}</small>
+    </div>
     <section class="surface page-surface">
       <LoadState :loading="loading" :error="error" :empty="Boolean(data && !data.items.length)" empty-title="No .tos domains indexed yet" @retry="refresh">
         <template v-if="data?.items.length">
@@ -51,3 +80,9 @@ watch([status, safe], () => { offset.value = 0; });
     <aside class="truth-note"><strong>Authority boundary</strong><p>A name is discovery metadata, never identity or authorization. “Safe to resolve” means only that the Domain Item is finalized and within its inherited 366-day renewal window at the displayed checkpoint.</p></aside>
   </div>
 </template>
+
+<style scoped>
+/* The same advisory look as the contract index notice. */
+.dns-zone-notice { display: flex; flex-wrap: wrap; gap: 4px 10px; margin: 0 0 16px; padding: 10px 14px; color: #754a05; background: #fff0c9; border: 1px solid #ecd9ab; border-radius: 8px; font-size: 13px; line-height: 1.5; overflow-wrap: anywhere; }
+:root[data-theme="dark"] .dns-zone-notice { color: #f3c472; background: #35270f; border-color: #4d3917; }
+</style>

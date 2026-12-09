@@ -26,6 +26,7 @@ import type {
   ExplorerAsset,
   ExplorerAssetDetail,
   ExplorerAssetHolder,
+  DnsZoneStatus,
   HolderPage,
   ExplorerAssetPositionEvent,
   ExplorerContract,
@@ -1325,6 +1326,14 @@ export async function getContractIndexProgress(): Promise<ExplorerIndexStatus["c
   if (runtime.mode.value === "preview") return null;
   const value = await serviceApi.get<{ ok: boolean; result: ExplorerIndexStatus }>("/explorer/status");
   return value.result.contract_index ?? null;
+}
+
+/** The `.tos` zone status, read live only; preview data has no zone. */
+export async function getDnsZoneStatus(): Promise<DnsZoneStatus | null> {
+  if (runtime.mode.value === "preview") return null;
+  const value = await serviceApi.get<{ ok: boolean; result: ExplorerIndexStatus }>("/explorer/status");
+  const zone = value.result.dns_zone;
+  return zone && (zone.state === "resolved" || zone.state === "unavailable") ? zone : null;
 }
 
 export async function getExplorerStatus(): Promise<ExplorerIndexStatus | null> {
