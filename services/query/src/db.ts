@@ -172,6 +172,18 @@ export class ProjectionDb {
 
   constructor(connectionString: string) {
     this.pool = new Pool({ connectionString, max: Number(process.env.QUERY_DB_POOL_SIZE ?? 20) });
+    // A connection the server ends (a database restart, an administrator)
+    // emits 'error'. Unheard, that event ends the process; heard, the pool
+    // drops the connection and the next query opens a new one. An idle
+    // connection reports through the pool, one in use through itself.
+    this.pool.on("error", (error) => {
+      console.error("idle database connection ended", error.message);
+    });
+    this.pool.on("connect", (client) => {
+      client.on("error", (error) => {
+        console.error("database connection ended", error.message);
+      });
+    });
   }
 
   async migrate(): Promise<void> {
@@ -515,25 +527,47 @@ export class ProjectionDb {
     await this.pool.end();
   }
 
+  /**
+   * The writer lease: a session advisory lock held by one connection. If that
+   * connection ends, so does the lock; releasing then discards the connection
+   * and rejects, so the cycle that held it is not reported as done under a
+   * lease it no longer had. The next cycle acquires the lease again.
+   */
   async acquireProjectionLease(): Promise<(() => Promise<void>) | null> {
     const client = await this.pool.connect();
+    let lost: Error | null = null;
+    const onError = (error: Error) => { lost = error; };
+    client.on("error", onError);
+    const discard = (error: Error) => {
+      client.off("error", onError);
+      client.release(error);
+    };
     try {
       const result = await client.query<{ acquired: boolean }>(
         "SELECT pg_try_advisory_lock(1414480718) acquired",
       );
       if (!result.rows[0]?.acquired) {
+        client.off("error", onError);
         client.release();
         return null;
       }
       return async () => {
+        if (lost !== null) {
+          const reason = (lost as Error).message;
+          discard(lost);
+          throw new Error(`projection lease lost: ${reason}`);
+        }
         try {
           await client.query("SELECT pg_advisory_unlock(1414480718)");
-        } finally {
-          client.release();
+        } catch (error) {
+          discard(error instanceof Error ? error : new Error(String(error)));
+          throw error;
         }
+        client.off("error", onError);
+        client.release();
       };
     } catch (error) {
-      client.release();
+      discard(error instanceof Error ? error : new Error(String(error)));
       throw error;
     }
   }
