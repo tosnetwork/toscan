@@ -7,6 +7,7 @@ const suite = databaseUrl ? describe : describe.skip;
 const LEASE_KEY = 1414480718;
 const APP = "toscan-connection-errors-test";
 const PEER = "toscan-connection-errors-peer";
+const SMALL = "toscan-connection-errors-small";
 
 /** The database URL with an application name, so only the sessions under test are ended. */
 function taggedUrl(url: string, name: string): string {
@@ -156,6 +157,53 @@ suite("database connections ended by the server", () => {
     expect(await sentinel()).toBeUndefined();
     await release!();
     expect(await leaseHolders()).toBe(0);
+  });
+
+  it("refuses a write that was waiting for a connection when its lease was taken over", async () => {
+    // A writer with a two-connection pool: the lease holds one, the test the other.
+    const previous = process.env.QUERY_DB_POOL_SIZE;
+    process.env.QUERY_DB_POOL_SIZE = "2";
+    const small = new ProjectionDb(taggedUrl(databaseUrl!, SMALL));
+    if (previous === undefined) delete process.env.QUERY_DB_POOL_SIZE;
+    else process.env.QUERY_DB_POOL_SIZE = previous;
+    const address = `0:${"5a".repeat(32)}`;
+    const contract = (seqno: number) => ({
+      address, kind: "test.fence", creator: null, counterparty: null,
+      status: "active", deadline: null, last_seqno: seqno, updated_at: 1_700_000_000 + seqno, data: {},
+    });
+    const storedSeqno = async () => (await admin.query<{ last_seqno: number }>(
+      "SELECT last_seqno FROM explorer_contracts WHERE address = $1", [address])).rows[0]?.last_seqno;
+    // Connections still checked out when an assertion fails would keep close() waiting.
+    let release: (() => Promise<void>) | null = null;
+    let held: pg.PoolClient | null = null;
+    let peerRelease: (() => Promise<void>) | null = null;
+    try {
+      release = await small.acquireProjectionLease();
+      expect(release).not.toBeNull();
+      held = await small.pool.connect();
+      // The older snapshot queues for a connection.
+      const stale = small.replaceContracts("test.fence", [contract(10)]);
+      const staleResult = stale.then(() => "committed", (error: Error) => error.message);
+      await until(() => small.pool.waitingCount === 1, "the write to wait for a connection");
+      await terminateLease(SMALL);
+      await until(async () => (peerRelease = await peer.acquireProjectionLease()) !== null, "the peer to take the lease");
+      await peer.replaceContracts("test.fence", [contract(11)]);
+      expect(await storedSeqno()).toBe(11);
+      // The queued write now gets a connection, and must not commit.
+      held.release();
+      held = null;
+      expect(await staleResult).toMatch(/projection lease (lost|superseded)/);
+      expect(await storedSeqno()).toBe(11);
+      const ownRelease = release!;
+      release = null;
+      await expect(ownRelease()).rejects.toThrow(/projection lease lost/);
+    } finally {
+      held?.release(true);
+      await release?.().catch(() => undefined);
+      await (peerRelease as (() => Promise<void>) | null)?.().catch(() => undefined);
+      await admin.query("DELETE FROM explorer_contracts WHERE kind = 'test.fence'");
+      await small.close();
+    }
   });
 
   it("reports a lease whose connection ends while it is being released", async () => {
