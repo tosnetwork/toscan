@@ -7,7 +7,7 @@ import { NodeTokenResponseError } from "./nodeTokens.js";
 import { setTimeout as delay } from "node:timers/promises";
 import { ProjectionDb } from "./db.js";
 import { Metrics } from "./metrics.js";
-import type { ContractIndexProgress } from "./db.js";
+import { parseDnsZone, type ContractIndexProgress, type DnsZoneStatus } from "./db.js";
 import { pqSignatures } from "./pq.js";
 import type { PqSignatures } from "./pq.js";
 import { TosRpc, TosRpcError, WalletIndexUnavailable } from "./rpc.js";
@@ -159,8 +159,12 @@ export class Projector {
       // DNS history is applied only up to Query's own checkpoint.
       if (scanned !== null && dnsSynced) {
         // Advisory: failing to record it must not fail the projection.
-        await this.db.setContractIndex({ ...scanned, indexed: Math.min(scanned.indexed, dnsHeight) })
+        await this.db.setContractIndex({ ...scanned.progress, indexed: Math.min(scanned.progress.indexed, dnsHeight) })
           .catch((error: unknown) => console.error("contract index progress not recorded", error));
+        // Why there are (or are no) domains: advisory like the progress, and
+        // forgotten when the source stops reporting it.
+        await this.db.setDnsZone(scanned.dnsZone)
+          .catch((error: unknown) => console.error("DNS zone status not recorded", error));
       }
       await this.syncValidators(headSeqno);
       await this.syncGovernance(headSeqno);
@@ -192,7 +196,7 @@ export class Projector {
     }
   }
 
-  private async sampleContractIndex(): Promise<ContractIndexProgress | null> {
+  private async sampleContractIndex(): Promise<{ progress: ContractIndexProgress; dnsZone: DnsZoneStatus | null } | null> {
     try {
       // Advisory and under the writer lease: never let it hold up projection.
       const response = await fetch(new URL("/explorer/status", this.options.sourceUrl), {
@@ -200,13 +204,17 @@ export class Projector {
         signal: AbortSignal.timeout(this.options.contractIndexTimeoutMs ?? CONTRACT_INDEX_STATUS_TIMEOUT_MS),
       });
       if (!response.ok) throw new Error(`source status failed (${response.status})`);
-      const body = await response.json() as { result?: { masterchain_indexed?: unknown; masterchain_head?: unknown } };
+      const body = await response.json() as { result?: { masterchain_indexed?: unknown; masterchain_head?: unknown; dns_zone?: unknown } };
       const indexed = body.result?.masterchain_indexed;
       const head = body.result?.masterchain_head;
       if (!Number.isSafeInteger(indexed) || !Number.isSafeInteger(head) || (indexed as number) < 0 || (head as number) < 0) {
         throw new Error("source status lacks its masterchain progress");
       }
-      return { indexed: indexed as number, head: head as number, observedAt: Math.floor(Date.now() / 1000) };
+      const observedAt = Math.floor(Date.now() / 1000);
+      return {
+        progress: { indexed: indexed as number, head: head as number, observedAt },
+        dnsZone: parseDnsZone(body.result?.dns_zone, observedAt),
+      };
     } catch (error) {
       // Without progress the pages show no notice; the records themselves
       // are still synced, and fail the cycle on error.

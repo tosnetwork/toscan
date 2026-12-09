@@ -10,7 +10,7 @@ afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
 const options = { sourceUrl: "http://source", batchSize: 1, pollMs: 1, contractSyncMs: 1 };
 type Internals = {
-  sampleContractIndex(): Promise<ContractIndexProgress | null>;
+  sampleContractIndex(): Promise<{ progress: ContractIndexProgress; dnsZone: unknown } | null>;
   projectUnderLease(shard: string, head: number): Promise<void>;
   syncDnsHistory: (height: number) => Promise<boolean>;
   syncContracts: () => Promise<void>;
@@ -23,9 +23,11 @@ type Internals = {
 /** A projector whose projection steps are stubs, over a DB that records committed progress. */
 function cycleHarness(checkpoint: number) {
   const committed: Array<ContractIndexProgress | null> = [];
+  const zones: unknown[] = [];
   const db = {
     checkpoint: async () => ({ seqno: checkpoint, rootHash: null }),
     setContractIndex: async (progress: ContractIndexProgress | null) => { committed.push(progress); },
+    setDnsZone: async (zone: unknown) => { zones.push(zone); },
   } as unknown as ProjectionDb;
   const metrics = new Metrics();
   const projector = new Projector(db, {} as TosRpc, metrics, options);
@@ -40,7 +42,7 @@ function cycleHarness(checkpoint: number) {
   internals.syncValidators = async () => undefined;
   internals.syncGovernance = async () => undefined;
   internals.syncAssets = async () => undefined;
-  return { internals, metrics, committed, dnsHeights, order };
+  return { internals, metrics, committed, zones, dnsHeights, order };
 }
 
 describe("sampling the source's progress", () => {
@@ -50,9 +52,25 @@ describe("sampling the source's progress", () => {
       calls.push(String(input));
       return json({ ok: true, result: { masterchain_indexed: 59379, masterchain_head: 184370 } });
     });
-    const progress = await (new Projector({} as ProjectionDb, {} as TosRpc, new Metrics(), options) as unknown as Internals).sampleContractIndex();
-    expect(progress).toMatchObject({ indexed: 59379, head: 184370 });
+    const sampled = await (new Projector({} as ProjectionDb, {} as TosRpc, new Metrics(), options) as unknown as Internals).sampleContractIndex();
+    expect(sampled).toMatchObject({ progress: { indexed: 59379, head: 184370 }, dnsZone: null });
     expect(calls).toEqual(["http://source/explorer/status"]);
+  });
+
+  it("carries the source's .tos zone status, and records it with the progress", async () => {
+    const zone = { state: "unavailable", code: "dns_root_not_configured", reason: "ConfigParam 4 is absent", root: null, collection: null, mc_seqno: 59379 };
+    vi.stubGlobal("fetch", async () => json({ ok: true, result: { masterchain_indexed: 59379, masterchain_head: 184370, dns_zone: zone } }));
+    const { internals, zones } = cycleHarness(59379);
+    const sampled = await internals.sampleContractIndex();
+    expect(sampled).toMatchObject({ dnsZone: { ...zone, observed_at: expect.any(Number) } });
+    await internals.projectUnderLease("-9223372036854775808", 59379);
+    expect(zones).toEqual([expect.objectContaining({ state: "unavailable", code: "dns_root_not_configured", mc_seqno: 59379 })]);
+    // A source that stops reporting it has it forgotten, not kept stale.
+    vi.stubGlobal("fetch", async () => json({ ok: true, result: { masterchain_indexed: 59379, masterchain_head: 184370 } }));
+    (internals as unknown as { lastContractSync: number }).lastContractSync = 0;
+    await internals.projectUnderLease("-9223372036854775808", 59379);
+    expect(zones).toHaveLength(2);
+    expect(zones.at(-1)).toBeNull();
   });
 
   it("gives up on a source that does not answer in time", async () => {

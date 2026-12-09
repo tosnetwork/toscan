@@ -339,7 +339,7 @@ it("continues governance and assets when optional validator statistics cannot be
  const current=validatorSet("key",100);
  const block={...nativeFixture.signature.id,seqno:10};
  const rpc={masterchainInfo:async()=>({last:block}),blockId:async()=>block,call:async(method:string,params:{param?:number})=>method==="getConfigParam"?{validator_set:params.param===34?current:null}:{signatures:[]}} as unknown as TosRpc;
- const db={setContractIndex:async()=>{},checkpoint:async()=>({seqno:10,rootHash:null}),acquireProjectionLease:async()=>async()=>{},recordValidatorSet:async()=>{},productionCounts:async()=>{throw new Error("optional statistics unavailable");}} as unknown as ProjectionDb;
+ const db={setContractIndex:async()=>{}, setDnsZone: async () => {},checkpoint:async()=>({seqno:10,rootHash:null}),acquireProjectionLease:async()=>async()=>{},recordValidatorSet:async()=>{},productionCounts:async()=>{throw new Error("optional statistics unavailable");}} as unknown as ProjectionDb;
  const projector=new Projector(db,rpc,new Metrics(),{sourceUrl:"http://source",batchSize:1,pollMs:1,contractSyncMs:1});
  const stages=projector as unknown as {syncDnsHistory(n:number):Promise<void>;syncContracts():Promise<void>;syncStaking():Promise<void>;syncGovernance(n:number):Promise<void>;syncAssets():Promise<void>};
  const spies=[vi.spyOn(stages,"syncDnsHistory").mockResolvedValue(),vi.spyOn(stages,"syncContracts").mockResolvedValue(),vi.spyOn(stages,"syncStaking").mockResolvedValue(),vi.spyOn(stages,"syncGovernance").mockResolvedValue(),vi.spyOn(stages,"syncAssets").mockResolvedValue(),vi.spyOn(console,"warn").mockImplementation(()=>{})];
@@ -383,7 +383,7 @@ for(const failure of ["missing binary","timeout","repeated network error","inval
    return new Response(JSON.stringify({ok:true,result}),{status:200});
   }));
   const indexed:number[]=[];
-  const db={setContractIndex:async()=>{},checkpoint:async()=>checkpoint,acquireProjectionLease:async()=>async()=>{},applyBundles:async(bundles:import("./types.js").MasterchainBundle[])=>{
+  const db={setContractIndex:async()=>{}, setDnsZone: async () => {},checkpoint:async()=>checkpoint,acquireProjectionLease:async()=>async()=>{},applyBundles:async(bundles:import("./types.js").MasterchainBundle[])=>{
    for(const b of bundles){indexed.push(b.seqno);expect(b.blocks[0]!.transactions).toHaveLength(1);expect(b.blocks[0]!.attribution_status).toBe("unavailable");checkpoint={seqno:b.seqno,rootHash:b.rootHash};}
   }} as unknown as ProjectionDb;
   const rpc=new Rpc({baseUrl:"http://node",blockReader:reader});
@@ -405,7 +405,7 @@ it("does not let a pending DHT/statistics lookup delay subsequent core indexing"
  const observer=vi.fn(()=>new Promise<null>(resolve=>{finish=resolve;}));
  const id=(seqno:number)=>({...nativeFixture.signature.id,seqno});
  const rpc={masterchainInfo:async()=>({last:id(head)}),blockId:async(_w:number,_s:string,n:number)=>id(n),masterchainBundle:async(_s:string,n:number)=>({seqno:n,rootHash:id(n).root_hash,blocks:[]}),call:async(method:string,params:{param?:number})=>method==="getConfigParam"?{validator_set:params.param===34?current:null}:{signatures:[]}} as unknown as TosRpc;
- const db={setContractIndex:async()=>{},checkpoint:async()=>checkpoint,acquireProjectionLease:async()=>async()=>{},applyBundles:async(bundles:import("./types.js").MasterchainBundle[])=>{const last=bundles.at(-1)!;checkpoint={seqno:last.seqno,rootHash:last.rootHash};},recordValidatorSet:async()=>{},productionCounts:async()=>[],recordValidatorStatistics:async()=>{}} as unknown as ProjectionDb;
+ const db={setContractIndex:async()=>{}, setDnsZone: async () => {},checkpoint:async()=>checkpoint,acquireProjectionLease:async()=>async()=>{},applyBundles:async(bundles:import("./types.js").MasterchainBundle[])=>{const last=bundles.at(-1)!;checkpoint={seqno:last.seqno,rootHash:last.rootHash};},recordValidatorSet:async()=>{},productionCounts:async()=>[],recordValidatorStatistics:async()=>{}} as unknown as ProjectionDb;
  const projector=new Projector(db,rpc,new Metrics(),{sourceUrl:"http://source",batchSize:1,pollMs:1,contractSyncMs:1,networkObserver:observer});
  const stages=projector as unknown as {syncDnsHistory(n:number):Promise<void>;syncContracts():Promise<void>;syncStaking():Promise<void>;syncGovernance(n:number):Promise<void>;syncAssets():Promise<void>};
  const spies=[vi.spyOn(stages,"syncDnsHistory").mockResolvedValue(),vi.spyOn(stages,"syncContracts").mockResolvedValue(),vi.spyOn(stages,"syncStaking").mockResolvedValue(),vi.spyOn(stages,"syncGovernance").mockResolvedValue(),vi.spyOn(stages,"syncAssets").mockResolvedValue()];
@@ -672,7 +672,7 @@ describe("asset projection with a separate wallet upstream", () => {
     }));
     let checkpoint = { seqno: 9, rootHash: "m9" as string | null };
     const replaceAssetSnapshot = vi.fn();
-    const db = { setContractIndex: async () => {}, checkpoint: async () => checkpoint, acquireProjectionLease: async () => async () => {},
+    const db = { setContractIndex: async () => {}, setDnsZone: async () => {}, checkpoint: async () => checkpoint, acquireProjectionLease: async () => async () => {},
       applyBundles: async (bundles: import("./types.js").MasterchainBundle[]) => { for (const b of bundles) checkpoint = { seqno: b.seqno, rootHash: b.rootHash }; },
       pendingAssetAccounts: async () => ["0:aa"], unreadBalances: async () => [], replaceAssetSnapshot } as unknown as ProjectionDb;
     const metrics = new Metrics();
@@ -706,7 +706,7 @@ it("keeps its checkpoint when a shard walk is refused, and indexes every block o
   }));
   let checkpoint = { seqno: 9, rootHash: "m9" as string | null };
   const applied: number[][] = [];
-  const db = { setContractIndex: async () => {}, checkpoint: async () => checkpoint, acquireProjectionLease: async () => async () => {},
+  const db = { setContractIndex: async () => {}, setDnsZone: async () => {}, checkpoint: async () => checkpoint, acquireProjectionLease: async () => async () => {},
     applyBundles: async (bundles: import("./types.js").MasterchainBundle[]) => {
       for (const b of bundles) { applied.push(b.blocks.filter((x) => x.workchain === 0).map((x) => x.seqno)); checkpoint = { seqno: b.seqno, rootHash: b.rootHash }; }
     } } as unknown as ProjectionDb;
