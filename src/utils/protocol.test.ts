@@ -2,12 +2,18 @@ import "./buffer";
 import { describe, expect, it } from "vitest";
 import { beginCell, Dictionary } from "@ton/core";
 import { CellBuffer as Buffer } from "./buffer";
-import { AUTH_POLICY_SPEC_HASH, decodeAuthPolicy, decodeGlobalVersion, ordinaryCell } from "./protocol";
+import { AUTH_POLICY_SPEC_HASH, PQ_VM_SUITES, decodeAuthPolicy, decodeGlobalVersion, ordinaryCell } from "./protocol";
 const encoded = (version: number) => beginCell().storeUint(0xc4, 8).storeUint(version, 32).storeUint(0xffffffffffffffffn, 64).endCell().toBoc().toString("base64");
 describe("chain-committed PQ configuration", () => {
   it("decodes the VM gate without losing uint64 capabilities", () => {
     expect(decodeGlobalVersion(encoded(16))).toEqual({ version: 16, capabilities: "18446744073709551615" });
     expect(decodeGlobalVersion(encoded(19)).version).toBe(19);
+  });
+  it("shows ML-DSA-87 as a v17 verifier", () => {
+    expect(PQ_VM_SUITES.find((suite) => Number(suite.id) === 5)).toMatchObject({
+      name: "ML-DSA-87",
+      minimumVersion: 17,
+    });
   });
   it("rejects wrong version tags and unexpected storage", () => {
     expect(() => decodeGlobalVersion(beginCell().storeUint(0xc5, 8).storeUint(19, 32).storeUint(0, 64).endCell().toBoc().toString("base64"))).toThrow("ConfigParam 8");
