@@ -5,12 +5,14 @@ import type { ProjectionDb } from "./db.js";
 import { Metrics } from "./metrics.js";
 import { CONTRACT_KINDS, Projector, isMissingConfigParam, isWalletIndexDisabled, unavailablePqSignatures } from "./projector.js";
 import { TosRpc as NodeRpc, TosRpcError, WalletIndexUnavailable, type TosRpc } from "./rpc.js";
-import type { DnsDomainHistoryItem, GovernanceSnapshot, ValidatorSetConfig, ValidatorSetSnapshot } from "./types.js";
+import type { BlockId, DnsDomainHistoryItem, GovernanceSnapshot, ValidatorSetConfig, ValidatorSetSnapshot } from "./types.js";
 
 // Typed node errors as the TosRpc adapter raises them from a JSON-RPC error object.
 const rpcError = (method: string, message: string, code: number, reason: string, status = 200, retryable = false) =>
   new TosRpcError(`${method} failed (${status}): ${message}`, status, code, { schema_version: 1, reason, retryable });
 const absentParam = (id: number) => rpcError("getConfigParam", `config param ${id} not found`, -32004, "CONFIG_PARAM_ABSENT");
+
+const projectionBlock = (seqno: number): BlockId => ({ ...nativeFixture.signature.id, seqno });
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -86,6 +88,29 @@ function validatorSet(key: string, start: number): ValidatorSetConfig {
 }
 
 describe("validator projection", () => {
+  it.each([34, 36])("refuses validator config %i from another block at the same height", async (wrongParam) => {
+    const { id, ...proof } = nativeFixture.signature;
+    const requested = vi.fn(async (method: string, params: { param?: number; block_id?: BlockId }) => {
+      if (method === "getMasterchainBlockSignatures") return { ...proof, id };
+      const wrongId = { ...id, file_hash: btoa("x".repeat(32)) };
+      return { block_id: params.param === wrongParam ? wrongId : id, validator_set: validatorSet("key", 100) };
+    });
+    const rpc = { blockId: async () => id, call: requested } as unknown as TosRpc;
+    const recordValidatorSet = vi.fn();
+    const db = { recordValidatorSet } as unknown as ProjectionDb;
+    const projector = new Projector(db, rpc, new Metrics(), {
+      sourceUrl: "http://source", batchSize: 1, pollMs: 1, contractSyncMs: 1,
+    });
+    const sync = (projector as unknown as { syncValidators(block: BlockId): Promise<void> }).syncValidators.bind(projector);
+    await expect(sync(id)).rejects.toThrow("Invalid PQ response evidence");
+    expect(recordValidatorSet).not.toHaveBeenCalled();
+    expect(requested.mock.calls).toEqual(
+      (wrongParam === 34 ? [34] : [34, 36]).map((param) => [
+        "getConfigParam", { param, block_id: id, include_decoded: true },
+      ]),
+    );
+  });
+
   it("retains current and next proved sets beside the latest proof signatures", async () => {
     const snapshots: ValidatorSetSnapshot[] = [];
     const current = validatorSet("current-key", 100);
@@ -93,8 +118,8 @@ describe("validator projection", () => {
     const rpc = {
       masterchainInfo: async () => ({last: nativeFixture.signature.id}),
       blockId: async (_wc: number, _shard: string, seqno: number) => ({ ...nativeFixture.signature.id, seqno }),
-      call: async (method: string, params: { param?: number }) => {
-        if (method === "getConfigParam") return { validator_set: params.param === 34 ? current : next };
+      call: async (method: string, params: { param?: number; block_id?: BlockId }) => {
+        if (method === "getConfigParam") return { block_id: params.block_id, validator_set: params.param === 34 ? current : next };
         return { signatures: [{ node_id_short: "proof-node", signature: "proof-signature" }] };
       },
     } as unknown as TosRpc;
@@ -103,7 +128,7 @@ describe("validator projection", () => {
       sourceUrl: "http://source", batchSize: 1, pollMs: 1, contractSyncMs: 1,
     });
 
-    await (projector as unknown as { syncValidators(seqno: number): Promise<void> }).syncValidators(77);
+    await (projector as unknown as { syncValidators(block: BlockId): Promise<void> }).syncValidators(projectionBlock(77));
 
     expect(snapshots).toHaveLength(1);
     expect(snapshots[0]).toMatchObject({
@@ -114,15 +139,15 @@ describe("validator projection", () => {
     });
   });
 
-  it("keeps the current set available when the chain has no committed successor", async () => {
+  it.each(["config param 36 not found", "CONFIG_PARAM_ABSENT"])("keeps the current set when the chain reports %s", async (reason) => {
     const snapshots: ValidatorSetSnapshot[] = [];
     const current = validatorSet("current-key", 100);
     const rpc = {
       masterchainInfo: async () => ({last: nativeFixture.signature.id}),
       blockId: async (_wc: number, _shard: string, seqno: number) => ({ ...nativeFixture.signature.id, seqno }),
-      call: async (method: string, params: { param?: number }) => {
-        if (method === "getConfigParam" && params.param === 36) throw absentParam(36);
-        if (method === "getConfigParam") return { validator_set: current };
+      call: async (method: string, params: { param?: number; block_id?: BlockId }) => {
+        if (method === "getConfigParam" && params.param === 36) throw rpcError(method, reason, -32004, "CONFIG_PARAM_ABSENT");
+        if (method === "getConfigParam") return { block_id: params.block_id, validator_set: current };
         return { signatures: [] };
       },
     } as unknown as TosRpc;
@@ -131,20 +156,65 @@ describe("validator projection", () => {
       sourceUrl: "http://source", batchSize: 1, pollMs: 1, contractSyncMs: 1,
     });
 
-    await (projector as unknown as { syncValidators(seqno: number): Promise<void> }).syncValidators(78);
+    await (projector as unknown as { syncValidators(block: BlockId): Promise<void> }).syncValidators(projectionBlock(78));
 
     expect(snapshots[0]).toMatchObject({ observed_mc_seqno: 78, next_validator_set: null });
   });
 });
 
 describe("governance projection", () => {
+  it.each(["syncValidators", "syncGovernance"] as const)("%s stays within the native verified-view capacity", async (sync) => {
+    const block = nativeFixture.signature.id;
+    let inflight = 0;
+    const call = vi.fn(async (method: string, params: { param?: number; block_id?: BlockId }) => {
+      if (inflight === 2) throw rpcError(method, "Server busy: verified-view capacity exhausted", -32005, "RATE_LIMITED", 200, true);
+      inflight++;
+      try {
+        await Promise.resolve();
+        expect(params.block_id).toEqual(block);
+        if (method === "getMasterchainBlockSignatures") return nativeFixture.signature;
+        return { block_id: block, config: { bytes: `cell-${params.param}` } };
+      } finally {
+        inflight--;
+      }
+    });
+    const rpc = { call } as unknown as TosRpc;
+    const recordValidatorSet = vi.fn();
+    const recordGovernanceSnapshot = vi.fn();
+    const db = { recordValidatorSet, recordGovernanceSnapshot } as unknown as ProjectionDb;
+    const projector = new Projector(db, rpc, new Metrics(), {
+      sourceUrl: "http://source", batchSize: 1, pollMs: 1, contractSyncMs: 1,
+    }) as unknown as { syncValidators(block: BlockId): Promise<void>; syncGovernance(block: BlockId): Promise<void> };
+    await projector[sync](block);
+    expect(sync === "syncValidators" ? recordValidatorSet : recordGovernanceSnapshot).toHaveBeenCalledTimes(1);
+  });
+
+  it("refuses a bundle when governance includes a CP34 answer for another block", async () => {
+    const block = nativeFixture.signature.id;
+    const rpc = {
+      blockId: async () => block,
+      call: async (_method: string, params: { param?: number }) => ({
+        block_id: params.param === 34 ? { ...block, root_hash: btoa("z".repeat(32)) } : block,
+        config: { bytes: `cell-${params.param}` },
+      }),
+    } as unknown as TosRpc;
+    const recordGovernanceSnapshot = vi.fn();
+    const db = { recordGovernanceSnapshot } as unknown as ProjectionDb;
+    const projector = new Projector(db, rpc, new Metrics(), {
+      sourceUrl: "http://source", batchSize: 1, pollMs: 1, contractSyncMs: 1,
+    });
+    const sync = (projector as unknown as { syncGovernance(block: BlockId): Promise<void> }).syncGovernance.bind(projector);
+    await expect(sync(block)).rejects.toThrow("Invalid PQ response evidence");
+    expect(recordGovernanceSnapshot).not.toHaveBeenCalled();
+  });
+
   it("retains only the raw proof-backed configuration commitments exposed by the node", async () => {
     const snapshots: GovernanceSnapshot[] = [];
     const rpc = {
-      call: async (_method: string, params: { param?: number }) => {
+      call: async (_method: string, params: { param?: number; block_id?: BlockId }) => {
         // The node reports an absent parameter as a typed JSON-RPC error inside HTTP 200.
         if (params.param === 36) throw absentParam(36);
-        return { config: { bytes: `cell-${params.param}` } };
+        return { block_id: params.block_id, config: { bytes: `cell-${params.param}` } };
       },
     } as unknown as TosRpc;
     const db = { recordGovernanceSnapshot: async (snapshot: GovernanceSnapshot) => { snapshots.push(snapshot); } } as unknown as ProjectionDb;
@@ -152,7 +222,7 @@ describe("governance projection", () => {
       sourceUrl: "http://source", batchSize: 1, pollMs: 1, contractSyncMs: 1,
     });
 
-    await (projector as unknown as { syncGovernance(seqno: number): Promise<void> }).syncGovernance(79);
+    await (projector as unknown as { syncGovernance(block: BlockId): Promise<void> }).syncGovernance(projectionBlock(79));
 
     expect(snapshots).toHaveLength(1);
     expect(snapshots[0]).toMatchObject({
@@ -172,9 +242,9 @@ describe("governance projection", () => {
   it("does not persist a partial snapshot when a required configuration cell fails", async () => {
     const snapshots: GovernanceSnapshot[] = [];
     const rpc = {
-      call: async (_method: string, params: { param?: number }) => {
+      call: async (_method: string, params: { param?: number; block_id?: BlockId }) => {
         if (params.param === 8) throw new Error("proof unavailable");
-        return { config: { bytes: `cell-${params.param}` } };
+        return { block_id: params.block_id, config: { bytes: `cell-${params.param}` } };
       },
     } as unknown as TosRpc;
     const db = { recordGovernanceSnapshot: async (snapshot: GovernanceSnapshot) => { snapshots.push(snapshot); } } as unknown as ProjectionDb;
@@ -182,7 +252,7 @@ describe("governance projection", () => {
       sourceUrl: "http://source", batchSize: 1, pollMs: 1, contractSyncMs: 1,
     });
 
-    await expect((projector as unknown as { syncGovernance(seqno: number): Promise<void> }).syncGovernance(80))
+    await expect((projector as unknown as { syncGovernance(block: BlockId): Promise<void> }).syncGovernance(projectionBlock(80)))
       .rejects.toThrow("proof unavailable");
     expect(snapshots).toHaveLength(0);
   });
@@ -202,11 +272,11 @@ describe("PQ signature carrier projection", () => {
     const member = { public_key: null, validator_id: "a".repeat(64), key_id: "b".repeat(64), algorithm_id: 1, pq_public_key: "bytes", weight: "10" };
     const rpc = { masterchainInfo: async () => ({last:nativeFixture.signature.id}), blockId: async (_wc: number, _shard: string, seqno: number) => ({ ...nativeFixture.signature.id, seqno }), call: async (method: string) => {
       if (method === "getMasterchainBlockSignatures") throw new Error(failure);
-      return { validator_set: { ...validatorSet("old", 100), total_weight: "10", validators: [member] } };
+      return { block_id: projectionBlock(100), validator_set: { ...validatorSet("old", 100), total_weight: "10", validators: [member] } };
     } } as unknown as TosRpc;
     const db = { productionCounts: async () => [], recordValidatorStatistics: async () => {}, recordValidatorSet: async (snapshot: ValidatorSetSnapshot) => { snapshots.push(snapshot); } } as unknown as ProjectionDb;
     const projector = new Projector(db, rpc, new Metrics(), { sourceUrl: "http://source", batchSize: 1, pollMs: 1, contractSyncMs: 1 });
-    const sync = () => (projector as unknown as { syncValidators(seqno: number): Promise<void> }).syncValidators(100);
+    const sync = () => (projector as unknown as { syncValidators(block: BlockId): Promise<void> }).syncValidators(projectionBlock(100));
     await sync();
     expect(snapshots[0]).toMatchObject({ validator_set: { validators: [member] }, signatures_available: false });
     failure = "getMasterchainBlockSignatures failed (503): timeout";
@@ -221,11 +291,11 @@ describe("versioned native PQ projection", () => {
     const rpc = {
       masterchainInfo: async () => ({last:nativeFixture.signature.id}),
       blockId: async () => nativeFixture.signature.id,
-      call: async (method: string) => method === "getMasterchainBlockSignatures" ? proof : { validator_set: validatorSet("unrelated-latest-key", 100) },
+      call: async (method: string) => method === "getMasterchainBlockSignatures" ? proof : { block_id: nativeFixture.signature.id, validator_set: validatorSet("unrelated-latest-key", 100) },
     } as unknown as TosRpc;
     const db = { productionCounts: async () => [], recordValidatorStatistics: async () => {}, recordValidatorSet: async (snapshot: ValidatorSetSnapshot) => snapshots.push(snapshot) } as unknown as ProjectionDb;
     const projector = new Projector(db, rpc, new Metrics(), { sourceUrl: "http://source", batchSize: 1, pollMs: 1, contractSyncMs: 1 });
-    const sync = () => (projector as unknown as { syncValidators(seqno: number): Promise<void> }).syncValidators(proof.id.seqno);
+    const sync = () => (projector as unknown as { syncValidators(block: BlockId): Promise<void> }).syncValidators(proof.id);
     await sync();
     expect(snapshots[0]!.signature_evidence?.verification).toEqual(proof.verification);
     expect(snapshots[0]!.signatures).toEqual([]);
@@ -244,12 +314,12 @@ describe("network observation isolation",()=>{
   it("does not let one rejected peer address stop other validators or import intake metadata",async()=>{
     const current=validatorSet("current-key",100);current.validators[0]!.adnl_address="a".repeat(64);
     const rpc={masterchainInfo:async()=>({last:nativeFixture.signature.id}),blockId:async()=>nativeFixture.signature.id,
-      call:async(method:string)=>method==="getMasterchainBlockSignatures"?{signatures:[]}:{validator_set:current}} as unknown as TosRpc;
+      call:async(method:string,params:{block_id?:BlockId})=>method==="getMasterchainBlockSignatures"?{signatures:[]}:{block_id:params.block_id,validator_set:current}} as unknown as TosRpc;
     const saved:Record<string,unknown>[]=[];
     const db={recordValidatorSet:async()=>{},productionCounts:async()=>[],recordValidatorStatistics:async(v:Record<string,unknown>)=>saved.push(v)} as unknown as ProjectionDb;
     const projector=new Projector(db,rpc,new Metrics(),{sourceUrl:"http://source",batchSize:1,pollMs:1,contractSyncMs:1,
       networkObserver:async()=>{throw new Error("untrusted peer content");},geo:{city:()=>null,asn:()=>null}});
-    await (projector as unknown as {syncValidators(n:number):Promise<void>}).syncValidators(1);
+    await (projector as unknown as {syncValidators(block: BlockId):Promise<void>}).syncValidators(projectionBlock(1));
     await projector.runOptionalOnce();
     expect(saved).toHaveLength(1);
     const rows=saved[0]!.validators as Record<string,unknown>[];
@@ -263,12 +333,12 @@ it("bounds DHT work per refresh and rotates through only current validator ADNL 
  current.total=9;current.main=9;current.total_weight="900";
  current.validators=Array.from({length:9},(_,i)=>({...current.validators[0]!,validator_id:(i+1).toString(16).padStart(64,"0"),adnl_address:(i+20).toString(16).padStart(64,"0")}));
  const observed:string[]=[];
- const rpc={masterchainInfo:async()=>({last:nativeFixture.signature.id}),blockId:async()=>nativeFixture.signature.id,call:async(method:string,params:{param?:number})=>method==="getConfigParam"?{validator_set:params.param===34?current:null}:{signatures:[]}} as unknown as TosRpc;
+ const rpc={masterchainInfo:async()=>({last:nativeFixture.signature.id}),blockId:async()=>nativeFixture.signature.id,call:async(method:string,params:{param?:number;block_id?:BlockId})=>method==="getConfigParam"?{block_id:params.block_id,validator_set:params.param===34?current:null}:{signatures:[]}} as unknown as TosRpc;
  const db={productionCounts:async()=>[],recordValidatorStatistics:async()=>{},recordValidatorSet:async()=>{}} as unknown as ProjectionDb;
  const projector=new Projector(db,rpc,new Metrics(),{sourceUrl:"http://source",batchSize:1,pollMs:1,contractSyncMs:1,networkObserver:async id=>{observed.push(id);return null;}});
- const sync=(projector as unknown as {syncValidators(seqno:number):Promise<void>}).syncValidators.bind(projector);
- await sync(10);await projector.runOptionalOnce();expect(observed).toEqual(current.validators.slice(0,4).map(v=>v.adnl_address));
- await sync(11);await projector.runOptionalOnce();expect(observed.slice(4)).toEqual(current.validators.slice(4,8).map(v=>v.adnl_address));
+ const sync=(projector as unknown as {syncValidators(block: BlockId):Promise<void>}).syncValidators.bind(projector);
+ await sync(projectionBlock(10));await projector.runOptionalOnce();expect(observed).toEqual(current.validators.slice(0,4).map(v=>v.adnl_address));
+ await sync(projectionBlock(11));await projector.runOptionalOnce();expect(observed.slice(4)).toEqual(current.validators.slice(4,8).map(v=>v.adnl_address));
 });
 
 it("starts from the last published locations after a restart, keeping only current, matching ones",async()=>{
@@ -282,30 +352,30 @@ it("starts from the last published locations after a restart, keeping only curre
   const geo=(i:number,adnl_id:string,expires_at=now+600)=>({adnl_id,public_address:`10.0.0.${i}`,public_port:null,country:"FI",city:null,asn:null,provider:null,data_center:null,observed_at:now-60,expires_at,database:"db",license:"l"});
   // 4 and 5 are outside the rotation's first four. 5's cached address belongs to another ADNL id.
   const published=new Map([[id(4),geo(4,adnl(4))],[id(5),geo(5,"f".repeat(64))],["9".repeat(64),geo(9,"9".repeat(64))]]);
-  const rpc={masterchainInfo:async()=>({last:nativeFixture.signature.id}),blockId:async()=>nativeFixture.signature.id,call:async(method:string,params:{param?:number})=>method==="getConfigParam"?{validator_set:params.param===34?current:null}:{signatures:[]}} as unknown as TosRpc;
+  const rpc={masterchainInfo:async()=>({last:nativeFixture.signature.id}),blockId:async()=>nativeFixture.signature.id,call:async(method:string,params:{param?:number;block_id?:BlockId})=>method==="getConfigParam"?{block_id:params.block_id,validator_set:params.param===34?current:null}:{signatures:[]}} as unknown as TosRpc;
   const saved:Record<string,unknown>[]=[];let loads=0;
   const db={productionCounts:async()=>[],recordValidatorSet:async()=>{},recordValidatorStatistics:async(v:Record<string,unknown>)=>saved.push(v),
    publishedValidatorLocations:async()=>{loads++;return published;}} as unknown as ProjectionDb;
   const projector=new Projector(db,rpc,new Metrics(),{sourceUrl:"http://source",batchSize:1,pollMs:1,contractSyncMs:1,networkObserver:async()=>null});
-  const sync=(projector as unknown as {syncValidators(seqno:number):Promise<void>}).syncValidators.bind(projector);
-  await sync(10);await projector.runOptionalOnce();
+  const sync=(projector as unknown as {syncValidators(block: BlockId):Promise<void>}).syncValidators.bind(projector);
+  await sync(projectionBlock(10));await projector.runOptionalOnce();
   const rows=saved[0]!.validators as {validator_id:string;location:{public_address:string}|null}[];
   expect(rows.find(r=>r.validator_id===id(4))?.location?.public_address).toBe("10.0.0.4");
   expect(rows.find(r=>r.validator_id===id(5))?.location).toBeNull();
   expect(rows.some(r=>r.validator_id==="9".repeat(64))).toBe(false);
-  await sync(11);await projector.runOptionalOnce();
+  await sync(projectionBlock(11));await projector.runOptionalOnce();
   expect(loads).toBe(1);
  }finally{vi.useRealTimers();}
 });
 
 it("projects validator statistics when the published locations cannot be read",async()=>{
  const current=validatorSet("key",100);
- const rpc={masterchainInfo:async()=>({last:nativeFixture.signature.id}),blockId:async()=>nativeFixture.signature.id,call:async(method:string,params:{param?:number})=>method==="getConfigParam"?{validator_set:params.param===34?current:null}:{signatures:[]}} as unknown as TosRpc;
+ const rpc={masterchainInfo:async()=>({last:nativeFixture.signature.id}),blockId:async()=>nativeFixture.signature.id,call:async(method:string,params:{param?:number;block_id?:BlockId})=>method==="getConfigParam"?{block_id:params.block_id,validator_set:params.param===34?current:null}:{signatures:[]}} as unknown as TosRpc;
  const saved:unknown[]=[];
  const db={productionCounts:async()=>[],recordValidatorSet:async()=>{},recordValidatorStatistics:async(v:unknown)=>saved.push(v),publishedValidatorLocations:async()=>{throw new Error("db down");}} as unknown as ProjectionDb;
  const warn=vi.spyOn(console,"warn").mockImplementation(()=>{});
  const projector=new Projector(db,rpc,new Metrics(),{sourceUrl:"http://source",batchSize:1,pollMs:1,contractSyncMs:1,networkObserver:async()=>null});
- await (projector as unknown as {syncValidators(seqno:number):Promise<void>}).syncValidators(10);await projector.runOptionalOnce();
+ await (projector as unknown as {syncValidators(block: BlockId):Promise<void>}).syncValidators(projectionBlock(10));await projector.runOptionalOnce();
  expect(saved).toHaveLength(1);
  expect(warn).toHaveBeenCalledWith("published validator locations not loaded","db down");
  warn.mockRestore();
@@ -317,7 +387,7 @@ it("keeps valid DHT locations when serialized lookups start after the chain snap
   const current=validatorSet("key",100);
   current.total=4;current.main=4;current.total_weight="400";
   current.validators=Array.from({length:4},(_,i)=>({...current.validators[0]!,validator_id:(i+1).toString(16).padStart(64,"0"),adnl_address:(i+20).toString(16).padStart(64,"0")}));
-  const rpc={masterchainInfo:async()=>({last:nativeFixture.signature.id}),blockId:async()=>nativeFixture.signature.id,call:async(method:string,params:{param?:number})=>method==="getConfigParam"?{validator_set:params.param===34?current:null}:{signatures:[]}} as unknown as TosRpc;
+  const rpc={masterchainInfo:async()=>({last:nativeFixture.signature.id}),blockId:async()=>nativeFixture.signature.id,call:async(method:string,params:{param?:number;block_id?:BlockId})=>method==="getConfigParam"?{block_id:params.block_id,validator_set:params.param===34?current:null}:{signatures:[]}} as unknown as TosRpc;
   const saved:Record<string,unknown>[]=[];
   const db={productionCounts:async()=>[],recordValidatorSet:async()=>{},recordValidatorStatistics:async(v:Record<string,unknown>)=>saved.push(v)} as unknown as ProjectionDb;
   const projector=new Projector(db,rpc,new Metrics(),{sourceUrl:"http://source",batchSize:1,pollMs:1,contractSyncMs:1,networkObserver:async adnl_id=>{
@@ -326,7 +396,7 @@ it("keeps valid DHT locations when serialized lookups start after the chain snap
    const observed_at=Math.floor(Date.now()/1000);
    return {adnl_id,address:[8,8,4,4].join("."),observed_at,expires_at:observed_at+300,source:"verified-dht"};
   }});
-  await (projector as unknown as {syncValidators(seqno:number):Promise<void>}).syncValidators(10);
+  await (projector as unknown as {syncValidators(block: BlockId):Promise<void>}).syncValidators(projectionBlock(10));
   await projector.runOptionalOnce();
   const rows=saved[0]!.validators as {location:{observed_at:number}|null;location_error:string|null}[];
   expect(rows).toHaveLength(4);
@@ -338,16 +408,16 @@ it("keeps valid DHT locations when serialized lookups start after the chain snap
 it("continues governance and assets when optional validator statistics cannot be projected",async()=>{
  const current=validatorSet("key",100);
  const block={...nativeFixture.signature.id,seqno:10};
- const rpc={masterchainInfo:async()=>({last:block}),blockId:async()=>block,call:async(method:string,params:{param?:number})=>method==="getConfigParam"?{validator_set:params.param===34?current:null}:{signatures:[]}} as unknown as TosRpc;
+ const rpc={masterchainInfo:async()=>({last:block}),blockId:async()=>block,call:async(method:string,params:{param?:number;block_id?:BlockId})=>method==="getConfigParam"?{block_id:params.block_id,validator_set:params.param===34?current:null}:{signatures:[]}} as unknown as TosRpc;
  const db={setContractIndex:async()=>{}, setDnsZone: async () => {},checkpoint:async()=>({seqno:10,rootHash:null}),acquireProjectionLease:async()=>async()=>{},recordValidatorSet:async()=>{},productionCounts:async()=>{throw new Error("optional statistics unavailable");}} as unknown as ProjectionDb;
  const projector=new Projector(db,rpc,new Metrics(),{sourceUrl:"http://source",batchSize:1,pollMs:1,contractSyncMs:1});
- const stages=projector as unknown as {syncDnsHistory(n:number):Promise<void>;syncContracts():Promise<void>;syncStaking():Promise<void>;syncGovernance(n:number):Promise<void>;syncAssets():Promise<void>};
+ const stages=projector as unknown as {syncDnsHistory(n:number):Promise<void>;syncContracts():Promise<void>;syncStaking():Promise<void>;syncGovernance(block: BlockId):Promise<void>;syncAssets():Promise<void>};
  const spies=[vi.spyOn(stages,"syncDnsHistory").mockResolvedValue(),vi.spyOn(stages,"syncContracts").mockResolvedValue(),vi.spyOn(stages,"syncStaking").mockResolvedValue(),vi.spyOn(stages,"syncGovernance").mockResolvedValue(),vi.spyOn(stages,"syncAssets").mockResolvedValue(),vi.spyOn(console,"warn").mockImplementation(()=>{})];
  try {
   await expect(projector.cycle()).resolves.toBeUndefined();
   await projector.runOptionalOnce();
   expect(spies[5]).toHaveBeenCalled();
-  expect(spies[3]).toHaveBeenCalledWith(10);expect(spies[4]).toHaveBeenCalledTimes(1);
+  expect(spies[3]).toHaveBeenCalledWith(block);expect(spies[4]).toHaveBeenCalledTimes(1);
  }finally{for(const spy of spies)spy.mockRestore();}
 });
 
@@ -358,11 +428,11 @@ it("publishes a fresh serving-set snapshot with over 256 retained historical ide
  const records=Array.from({length:300},(_,i)=>({validator_id:(10000+i).toString(16).padStart(64,"0"),owner:(20000+i).toString(16).padStart(64,"0"),election_id:1+Math.floor(i/5),stake:"100",allocated_bonus:"1",realized_reward:"1",credited_amount:"101",unfreeze_at:50,banned:false,estimated_apy:1,credit_block:null,source:"Elector unfreeze"}));
  const economy=vi.spyOn(economicsModule,"collectEconomics").mockResolvedValue({block,timing:{elected_for:100,begin_before:40,end_before:10,held_for:100},elector,current_set_hash:"hash"});
  const saved:Record<string,unknown>[]=[];
- const rpc={masterchainInfo:async()=>({last:block}),blockId:async()=>block,call:async(method:string,params:{param?:number})=>method==="getConfigParam"?{validator_set:params.param===34?current:null}:method==="getBlockHeader"?{global_id:2,gen_utime:150}:{signatures:[]}} as unknown as TosRpc;
+ const rpc={masterchainInfo:async()=>({last:block}),blockId:async()=>block,call:async(method:string,params:{param?:number;block_id?:BlockId})=>method==="getConfigParam"?{block_id:params.block_id,validator_set:params.param===34?current:null}:method==="getBlockHeader"?{global_id:2,gen_utime:150}:{signatures:[]}} as unknown as TosRpc;
  const db={recordValidatorSet:async()=>{},productionCounts:async()=>[],validatorRewardState:async()=>({seqno:9,elector,records}),recordValidatorRewardState:async()=>{},recordValidatorStatistics:async(v:Record<string,unknown>)=>saved.push(v)} as unknown as ProjectionDb;
  try{
   const projector=new Projector(db,rpc,new Metrics(),{sourceUrl:"http://source",batchSize:1,pollMs:1,contractSyncMs:1});
-  await (projector as unknown as {syncValidators(n:number):Promise<void>}).syncValidators(10);
+  await (projector as unknown as {syncValidators(block: BlockId):Promise<void>}).syncValidators(projectionBlock(10));
   await projector.runOptionalOnce();
   expect(saved).toHaveLength(1);
   expect(saved[0]).toMatchObject({observed_mc_seqno:10,elected_count:1,history_rows:{total:300,returned:255,omitted:45,truncated:true}});
@@ -388,7 +458,7 @@ for(const failure of ["missing binary","timeout","repeated network error","inval
   }} as unknown as ProjectionDb;
   const rpc=new Rpc({baseUrl:"http://node",blockReader:reader});
   const projector=new Projector(db,rpc,new Metrics(),{sourceUrl:"http://source",batchSize:1,pollMs:1,contractSyncMs:1});
-  const stages=projector as unknown as {syncDnsHistory(n:number):Promise<void>;syncContracts():Promise<void>;syncStaking():Promise<void>;syncValidators(n:number):Promise<void>;syncGovernance(n:number):Promise<void>;syncAssets():Promise<void>};
+  const stages=projector as unknown as {syncDnsHistory(n:number):Promise<void>;syncContracts():Promise<void>;syncStaking():Promise<void>;syncValidators(block: BlockId):Promise<void>;syncGovernance(block: BlockId):Promise<void>;syncAssets():Promise<void>};
   const spies=[vi.spyOn(stages,"syncDnsHistory").mockResolvedValue(),vi.spyOn(stages,"syncContracts").mockResolvedValue(),vi.spyOn(stages,"syncStaking").mockResolvedValue(),vi.spyOn(stages,"syncValidators").mockResolvedValue(),vi.spyOn(stages,"syncGovernance").mockResolvedValue(),vi.spyOn(stages,"syncAssets").mockResolvedValue()];
   try{
    for(head=1;head<=3;head++)await expect(projector.cycle()).resolves.toBeUndefined();
@@ -404,10 +474,10 @@ it("does not let a pending DHT/statistics lookup delay subsequent core indexing"
  let finish!:(value:null)=>void;
  const observer=vi.fn(()=>new Promise<null>(resolve=>{finish=resolve;}));
  const id=(seqno:number)=>({...nativeFixture.signature.id,seqno});
- const rpc={masterchainInfo:async()=>({last:id(head)}),blockId:async(_w:number,_s:string,n:number)=>id(n),masterchainBundle:async(_s:string,n:number)=>({seqno:n,rootHash:id(n).root_hash,blocks:[]}),call:async(method:string,params:{param?:number})=>method==="getConfigParam"?{validator_set:params.param===34?current:null}:{signatures:[]}} as unknown as TosRpc;
+ const rpc={masterchainInfo:async()=>({last:id(head)}),blockId:async(_w:number,_s:string,n:number)=>id(n),masterchainBundle:async(_s:string,n:number)=>({seqno:n,rootHash:id(n).root_hash,blocks:[]}),call:async(method:string,params:{param?:number;block_id?:BlockId})=>method==="getConfigParam"?{block_id:params.block_id,validator_set:params.param===34?current:null}:{signatures:[]}} as unknown as TosRpc;
  const db={setContractIndex:async()=>{}, setDnsZone: async () => {},checkpoint:async()=>checkpoint,acquireProjectionLease:async()=>async()=>{},applyBundles:async(bundles:import("./types.js").MasterchainBundle[])=>{const last=bundles.at(-1)!;checkpoint={seqno:last.seqno,rootHash:last.rootHash};},recordValidatorSet:async()=>{},productionCounts:async()=>[],recordValidatorStatistics:async()=>{}} as unknown as ProjectionDb;
  const projector=new Projector(db,rpc,new Metrics(),{sourceUrl:"http://source",batchSize:1,pollMs:1,contractSyncMs:1,networkObserver:observer});
- const stages=projector as unknown as {syncDnsHistory(n:number):Promise<void>;syncContracts():Promise<void>;syncStaking():Promise<void>;syncGovernance(n:number):Promise<void>;syncAssets():Promise<void>};
+ const stages=projector as unknown as {syncDnsHistory(n:number):Promise<void>;syncContracts():Promise<void>;syncStaking():Promise<void>;syncGovernance(block: BlockId):Promise<void>;syncAssets():Promise<void>};
  const spies=[vi.spyOn(stages,"syncDnsHistory").mockResolvedValue(),vi.spyOn(stages,"syncContracts").mockResolvedValue(),vi.spyOn(stages,"syncStaking").mockResolvedValue(),vi.spyOn(stages,"syncGovernance").mockResolvedValue(),vi.spyOn(stages,"syncAssets").mockResolvedValue()];
  let optional:Promise<void>|undefined;
  try{
