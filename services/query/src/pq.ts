@@ -34,7 +34,13 @@ export function masterBlock(value: unknown): BlockId {
   requireValue(id.workchain === -1 && id.shard === "-9223372036854775808");
   return id;
 }
-export interface PqSignature { "@type": "blocks.signature.pq"; validator_id: string; algorithm_id: 1; signature: string }
+const validatorSignatureBytes = { 1: 2420, 5: 4627 } as const;
+type ValidatorSignatureSuite = keyof typeof validatorSignatureBytes;
+function isValidatorSignatureSuite(value: unknown): value is ValidatorSignatureSuite {
+  return typeof value === "number" && Object.hasOwn(validatorSignatureBytes, value);
+}
+
+export interface PqSignature { "@type": "blocks.signature.pq"; validator_id: string; algorithm_id: ValidatorSignatureSuite; signature: string }
 export interface PqSignatures {
   "@type": "blocks.blockSignatures.simplexPq"; schema_version: 1; id: BlockId;
   cc_seqno: number; validator_set_hash: number; session_id: string; slot: number; candidate: string;
@@ -54,7 +60,10 @@ export function pqSignatures(value: unknown, expected: BlockId, withProof = fals
   const seen = new Set<string>();
   for (const record of v.signatures) {
     const s = object(record);
-    requireValue(s["@type"] === "blocks.signature.pq" && hash(s.validator_id) && s.algorithm_id === 1 && bytes(s.signature, 2420, 2420) && !seen.has(s.validator_id as string));
+    const suite = s.algorithm_id;
+    requireValue(isValidatorSignatureSuite(suite));
+    const length = validatorSignatureBytes[suite];
+    requireValue(s["@type"] === "blocks.signature.pq" && hash(s.validator_id) && bytes(s.signature, length, length) && !seen.has(s.validator_id as string));
     seen.add(s.validator_id as string);
   }
   if (v.proof !== undefined) {
