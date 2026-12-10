@@ -1,7 +1,7 @@
 import "../utils/buffer";
 import { Address } from "@ton/core";
 import { JsonRpcClient, RpcError } from "./jsonRpc";
-import { decodeConsensusAdmission } from "@/utils/protocol";
+import { decodeConsensusAdmission } from "../utils/protocol";
 import type { BlockId, MasterchainInfo } from "./types";
 import { bytes, decodedConfig, masterBlock, object, pqSignatures, publicAuthorization, sameBlock } from "./pq";
 import type { DecodedConfig, PqSignatures, PublicAuthorization } from "./pq";

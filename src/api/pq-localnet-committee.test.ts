@@ -1,0 +1,45 @@
+import { describe, expect, it } from "vitest";
+import { requireConsensusSuites } from "../../scripts/pq-localnet-committee.js";
+import type { ValidatorMember } from "../../services/query/src/types.js";
+
+function member(algorithmId: number, length: number, id = algorithmId): ValidatorMember {
+  return {
+    public_key: null,
+    validator_id: Buffer.alloc(32, id).toString("base64"),
+    key_id: Buffer.alloc(32, id + 20).toString("base64"),
+    algorithm_id: algorithmId,
+    pq_public_key: Buffer.alloc(length).toString("base64"),
+    adnl_address: Buffer.alloc(32, id + 40).toString("base64"),
+    weight: "1",
+    cumulative_weight: "0",
+  };
+}
+
+describe("native RPC committee acceptance", () => {
+  const mldsa44 = member(1, 1312);
+  const mixed = [mldsa44, member(6, 1952), member(5, 2592)];
+
+  it("keeps the original default and accepts an explicitly configured mixed set", () => {
+    expect(requireConsensusSuites([mldsa44])).toEqual([1]);
+    expect(requireConsensusSuites(mixed, "mldsa44,mldsa65,mldsa87")).toEqual([1, 5, 6]);
+  });
+
+  it("rejects a declared suite that is missing from the chain", () => {
+    expect(() => requireConsensusSuites([mldsa44], "mldsa44,mldsa65")).toThrow(/suite set/);
+  });
+
+  it("rejects an unsupported expected suite", () => {
+    expect(() => requireConsensusSuites([mldsa44], "mldsa44,mldsa56")).toThrow(/Unknown suite/);
+  });
+
+  it("rejects a key encoded with the wrong length for its registered suite", () => {
+    expect(() => requireConsensusSuites([member(1, 1952)])).toThrow(/public key/);
+  });
+
+  it("loads the RPC client through the standalone TypeScript runtime", () => {
+    expect(() => execFileSync(process.execPath, [
+      "--import", "tsx", "--input-type=module", "--eval", "await import('./src/api/pqExplorer.ts')",
+    ])).not.toThrow();
+  });
+});
+import { execFileSync } from "node:child_process";

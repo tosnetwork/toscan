@@ -96,6 +96,12 @@ The public address map can be produced by the pinned native
 `TOSCAN_QUERY_ORIGIN` also checks the query service readiness endpoint. The
 standalone native browser suite does not claim PostgreSQL-backed query readiness.
 
+The read-only probe defaults to a committee using ML-DSA-44. For a mixed local
+chain set `TOSCAN_EXPECT_CONSENSUS_SUITES=mldsa44,mldsa65,mldsa87`. The probe
+compares the complete ConfigParam 34 suite set to that expectation and records
+the suites that signed the observed block separately. A certificate can reach
+quorum with only some of the suites registered in the committee.
+
 The frozen public response fixture and manifest in `src/api/fixtures/` pin the
 original native receipt source. Guard-removal checks for full block binding and
 duplicate signers both fail at the intended assertion and pass after exact source
