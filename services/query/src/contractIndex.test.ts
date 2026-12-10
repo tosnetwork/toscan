@@ -146,6 +146,32 @@ describe("committing the progress in a projection cycle", () => {
     expect(committed).toEqual([]);
   });
 
+  it("refreshes every other stream when DNS history cannot be applied, then fails the cycle", async () => {
+    vi.stubGlobal("fetch", async () => json({ ok: true, result: { masterchain_indexed: 200, masterchain_head: 200 } }));
+    const { internals, committed, metrics } = cycleHarness(200);
+    const refreshed: string[] = [];
+    internals.syncDnsHistory = async () => { throw new Error("DNS history item violates the TIP-1 projection shape"); };
+    internals.syncContracts = async () => { refreshed.push("contracts"); };
+    internals.syncStaking = async () => { refreshed.push("staking"); };
+    internals.syncValidators = async () => { refreshed.push("validators"); };
+    internals.syncGovernance = async () => { refreshed.push("governance"); };
+    internals.syncAssets = async () => { refreshed.push("assets"); };
+    const cycles = metrics.projectionCycles;
+    await expect(internals.projectUnderLease("-9223372036854775808", 200)).rejects.toThrow("TIP-1 projection shape");
+    expect(refreshed).toEqual(["contracts", "staking", "validators", "governance", "assets"]);
+    // Not a successful cycle, and no progress past the DNS history that was not applied.
+    expect(metrics.projectionCycles).toBe(cycles);
+    expect(committed).toEqual([]);
+  });
+
+  it("does not hide a failure of another stream behind a DNS failure", async () => {
+    vi.stubGlobal("fetch", async () => json({ ok: true, result: { masterchain_indexed: 200, masterchain_head: 200 } }));
+    const { internals } = cycleHarness(200);
+    internals.syncDnsHistory = async () => { throw new Error("DNS history sync failed (502)"); };
+    internals.syncStaking = async () => { throw new Error("staking sync failed (502)"); };
+    await expect(internals.projectUnderLease("-9223372036854775808", 200)).rejects.toThrow("staking sync failed");
+  });
+
   it("keeps the previous progress when the source has no DNS history to sync", async () => {
     vi.stubGlobal("fetch", async () => json({ ok: true, result: { masterchain_indexed: 200, masterchain_head: 200 } }));
     const { internals, committed } = cycleHarness(200);

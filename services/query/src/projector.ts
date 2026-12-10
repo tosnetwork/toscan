@@ -151,7 +151,17 @@ export class Projector {
     // against the live head when served, it keeps growing.
     const scanned = contractSyncDue ? await this.sampleContractIndex() : null;
     const dnsHeight = this.metrics.indexed;
-    const dnsSynced = await this.syncDnsHistory(dnsHeight);
+    // DNS history is one record stream among several. A row it cannot apply
+    // stops that stream (its cursor stays where it was) and fails the cycle
+    // below, but only after contracts, staking, validators, governance and
+    // assets were refreshed: they do not depend on it.
+    let dnsSynced = false;
+    let dnsFailure: { error: unknown } | null = null;
+    try {
+      dnsSynced = await this.syncDnsHistory(dnsHeight);
+    } catch (error) {
+      dnsFailure = { error };
+    }
 
     if (contractSyncDue) {
       await this.syncContracts();
@@ -174,6 +184,7 @@ export class Projector {
       this.lastContractSync = Date.now();
     }
     await this.syncAssets();
+    if (dnsFailure) throw dnsFailure.error;
     this.metrics.projectionCycles += 1;
     this.metrics.lastProjectionSuccess = Math.floor(Date.now() / 1000);
     this.metrics.sourceHealthy = true;
