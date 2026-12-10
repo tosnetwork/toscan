@@ -73,4 +73,5 @@ export const PQ_VM_SUITES = [
   { id: 3, name: "SLH-DSA-SHA2-128s", role: "Rescue authorization verifier", minimumVersion: 16 },
   { id: 4, name: "HSS/LMS H20/W4", role: "Stateful fee verification", minimumVersion: 16 },
   { id: 5, name: "ML-DSA-87", role: "Consensus signature verifier", minimumVersion: 17 },
+  { id: 6, name: "ML-DSA-65", role: "Consensus signature verifier", minimumVersion: 17 },
 ] as const;
