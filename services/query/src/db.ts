@@ -122,7 +122,9 @@ export function blockHashHex(stored: string): string | null {
   if (HEX_HASH.test(stored)) return stored;
   if (!/^[A-Za-z0-9+/]{43}=$/.test(stored)) return null;
   const bytes = Buffer.from(stored, "base64");
-  return bytes.length === 32 ? bytes.toString("hex") : null;
+  // Only the canonical spelling: other padding bits would decode to the same
+  // bytes, and a hash is one value with one stored form.
+  return bytes.length === 32 && bytes.toString("base64") === stored ? bytes.toString("hex") : null;
 }
 const HEX_HASH = /^[0-9a-f]{64}$/;
 const DNS_LEASE_SECONDS = 31_622_400;
