@@ -724,7 +724,11 @@ export class ProjectionDb {
             !Number.isSafeInteger(item.account_seqno) || !Number.isSafeInteger(item.observed_mc_seqno) ||
             !Number.isSafeInteger(item.observed_at) || item.observed_mc_seqno <= 0 || item.observed_at <= 0 ||
             item.data.name !== `${item.data.label}.tos` || !/^[a-z0-9][a-z0-9-]{2,124}[a-z0-9]$/.test(item.data.label) ||
-            item.data.collection !== "0:cec242160fa821bc402586947649f25d4a0c1b02808d1dce93c893e98061bb8a" ||
+            // Which Collection is canonical is the source's verdict: it
+            // publishes an Item only when its Collection is the one the
+            // `.tos` zone resolves to at the observed checkpoint, and that
+            // Collection differs between networks and deployments.
+            !RAW_ADDRESS.test(item.data.collection) ||
             item.data.owner !== null && !RAW_ADDRESS.test(item.data.owner) ||
             item.data.max_bid_address !== null && !RAW_ADDRESS.test(item.data.max_bid_address) ||
             !/^\d+$/.test(item.data.index) || !/^\d+$/.test(item.data.max_bid_amount) ||
