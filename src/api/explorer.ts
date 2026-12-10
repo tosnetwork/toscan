@@ -961,6 +961,7 @@ export interface NetworkSecurity {
   capabilities: string;
   authPolicy: AuthPolicy | null;
   sizeLimits: DecodedConfig;
+  consensusAdmission: number;
 }
 
 export async function getNetworkSecurity(): Promise<NetworkSecurity> {
@@ -979,6 +980,7 @@ export async function getNetworkSecurity(): Promise<NetworkSecurity> {
     version: Number(value.version), capabilities: String(value.capabilities),
     authPolicy: auth ? { networkTag: String(auth.network_tag), sequence: String(auth.policy_sequence), retired: Number(auth.retired_flags), primaryDeadline: auth.primary_deadline as number | null, specHash: String(auth.policy_spec_hash) } : null,
     sizeLimits: limits,
+    consensusAdmission: Number(value.version) >= 17 ? await pqExplorer.consensusAdmission(block) : 1,
   };
 }
 
