@@ -1,5 +1,5 @@
-import { describe, expect, it } from "vitest";
-import { requireConsensusSuites } from "../../scripts/pq-localnet-committee.js";
+import { describe, expect, it, vi } from "vitest";
+import { readConsensusCommittee, requireConsensusSuites } from "../../scripts/pq-localnet-committee.js";
 import type { ValidatorMember } from "../../services/query/src/types.js";
 
 function member(algorithmId: number, length: number, id = algorithmId): ValidatorMember {
@@ -40,6 +40,19 @@ describe("native RPC committee acceptance", () => {
     expect(() => execFileSync(process.execPath, [
       "--import", "tsx", "--input-type=module", "--eval", "await import('./src/api/pqExplorer.ts')",
     ])).not.toThrow();
+  });
+
+  it("uses the native full-block ConfigParam route and refuses a different hash", async () => {
+    const block = {
+      workchain: -1, shard: "-9223372036854775808", seqno: 20,
+      root_hash: Buffer.alloc(32, 1).toString("base64"), file_hash: Buffer.alloc(32, 2).toString("base64"),
+    };
+    const committee = { validators: mixed };
+    const rpc = { call: vi.fn().mockResolvedValue({ block_id: block, validator_set: committee }) };
+    await expect(readConsensusCommittee(rpc, block)).resolves.toBe(committee);
+    expect(rpc.call).toHaveBeenCalledWith("getConfigParam", { param: 34, block_id: block, include_decoded: true });
+    rpc.call.mockResolvedValue({ block_id: { ...block, root_hash: block.file_hash }, validator_set: committee });
+    await expect(readConsensusCommittee(rpc, block)).rejects.toThrow("Invalid PQ response evidence");
   });
 });
 import { execFileSync } from "node:child_process";

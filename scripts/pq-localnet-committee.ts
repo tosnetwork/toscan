@@ -1,11 +1,20 @@
-import type { ValidatorMember } from "../services/query/src/types.js";
-import { bytes } from "../services/query/src/pq.js";
+import type { TosRpc } from "../services/query/src/rpc.js";
+import type { BlockId, ValidatorMember, ValidatorSetConfig } from "../services/query/src/types.js";
+import { bytes, sameBlock } from "../services/query/src/pq.js";
 
 const suites = [
   { name: "mldsa44", id: 1, publicKeyBytes: 1312 },
   { name: "mldsa65", id: 6, publicKeyBytes: 1952 },
   { name: "mldsa87", id: 5, publicKeyBytes: 2592 },
 ];
+
+export async function readConsensusCommittee(rpc: Pick<TosRpc, "call">, block: BlockId): Promise<ValidatorSetConfig> {
+  const result = await rpc.call<{ block_id: unknown; validator_set: ValidatorSetConfig }>(
+    "getConfigParam", { param: 34, block_id: block, include_decoded: true },
+  );
+  sameBlock(result.block_id, block);
+  return result.validator_set;
+}
 
 export function requireConsensusSuites(members: ValidatorMember[], expected = "mldsa44"): number[] {
   const required = new Set<number>();

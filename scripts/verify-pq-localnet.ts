@@ -2,11 +2,9 @@
 import { readFile, writeFile } from "node:fs/promises";
 import { Buffer } from "node:buffer";
 import { JsonRpcClient } from "../src/api/jsonRpc.js";
-import { sameBlock } from "../src/api/pq.js";
 import { PqExplorer } from "../src/api/pqExplorer.js";
 import { TosRpc } from "../services/query/src/rpc.js";
-import type { ValidatorSetConfig } from "../services/query/src/types.js";
-import { requireConsensusSuites } from "./pq-localnet-committee.js";
+import { readConsensusCommittee, requireConsensusSuites } from "./pq-localnet-committee.js";
 
 const endpoint = process.env.TOS_RPC_UPSTREAM ?? "http://127.0.0.1:19447";
 const api = new PqExplorer(new JsonRpcClient({ endpoint, transport: "rest", timeout: 30_000 }));
@@ -17,9 +15,8 @@ const limits = await api.config(43, block);
 const policy = await api.config(48, block);
 const signatures = await api.signatures(block, process.env.TOSCAN_EXPORT_PROOF === "true");
 if (!signatures) throw new Error("Expected a PQ finality carrier on this disposable fixture");
-const members = await rpc.call<{ block_id: unknown; validator_set: ValidatorSetConfig }>("getConfigParam", { param: 34, block_id: block });
-sameBlock(members.block_id, block);
-const memberSuites = requireConsensusSuites(members.validator_set.validators, process.env.TOSCAN_EXPECT_CONSENSUS_SUITES);
+const members = await readConsensusCommittee(rpc, block);
+const memberSuites = requireConsensusSuites(members.validators, process.env.TOSCAN_EXPECT_CONSENSUS_SUITES);
 if (global.observation.vm_version < 17 && memberSuites.some((suite) => suite !== 1)) {
   throw new Error("ML-DSA-65 and ML-DSA-87 consensus require global version 17");
 }
@@ -46,6 +43,6 @@ if (process.env.TOSCAN_QUERY_ORIGIN) {
   if (!ready.ok) throw new Error(`Query not ready (${ready.status})`);
   queryReady = await ready.json();
 }
-const evidence = { observedAt: new Date().toISOString(), block, configs: [global, limits, policy], signatures, relay, pqMembers: members.validator_set.validators.length, memberSuites, signatureSuites, queryReady, accounts, scope: "Node-verified public observations; not independent browser verification, account admission or production acceptance." };
+const evidence = { observedAt: new Date().toISOString(), block, configs: [global, limits, policy], signatures, relay, pqMembers: members.validators.length, memberSuites, signatureSuites, queryReady, accounts, scope: "Node-verified public observations; not independent browser verification, account admission or production acceptance." };
 const output = process.argv[2]; if (output) await writeFile(output, JSON.stringify(evidence, null, 2) + "\n");
 console.log(JSON.stringify({ block: block.seqno, version: global.observation.vm_version, pqMembers: evidence.pqMembers, memberSuites, signatureSuites, signatureEvidence: "node_verified", accounts: Object.keys(accounts), relayBytes: Buffer.from(relay.reply, "base64").length, output: output ?? null }));
