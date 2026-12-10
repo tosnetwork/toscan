@@ -7,6 +7,11 @@ import { PQ_VM_SUITES } from "@/utils/protocol";
 import { formatDate } from "@/utils/format";
 const { data, loading, error, refresh } = useAsyncData(getNetworkSecurity, [], { refreshInterval: 60_000, retry: false });
 const primaryRetired = computed(() => Boolean(data.value?.authPolicy && ((data.value.authPolicy.retired & 2) || (data.value.authPolicy.primaryDeadline !== null && data.value.chainTime >= data.value.authPolicy.primaryDeadline))));
+function admissionText(suite: number, mask: number): string {
+  const bit = suite === 1 ? 1 : suite === 5 ? 2 : suite === 6 ? 4 : 0;
+  if (!bit) return "—";
+  return mask & bit ? "Admitted" : "Not admitted";
+}
 </script>
 <template>
   <section class="surface page-surface" aria-label="Post-quantum protocol evidence">
@@ -14,7 +19,7 @@ const primaryRetired = computed(() => Boolean(data.value?.authPolicy && ((data.v
     <LoadState :loading="loading" :error="error" @retry="refresh">
       <template v-if="data">
         <dl class="detail-list detail-list--columns"><div><dt>VM protocol version</dt><dd>{{ data.version }}</dd></div><div><dt>Network global ID</dt><dd>{{ data.globalId }}</dd></div><div><dt>Observed block</dt><dd>{{ data.block.seqno }}</dd></div><div><dt>Capabilities bitmask</dt><dd class="mono">{{ data.capabilities }}</dd></div></dl>
-        <div class="data-table-wrap"><table class="data-table"><caption class="sr-only">PQ VM verifier availability</caption><thead><tr><th>Suite</th><th>Algorithm</th><th>Role</th><th>Minimum VM</th><th>VM verifier</th></tr></thead><tbody><tr v-for="suite in PQ_VM_SUITES" :key="suite.id"><td>{{ suite.id }}</td><td>{{ suite.name }}</td><td>{{ suite.role }}</td><td>{{ suite.minimumVersion }}</td><td>{{ data.version >= suite.minimumVersion ? 'Available' : 'Not enabled' }}</td></tr></tbody></table></div>
+        <div class="data-table-wrap"><table class="data-table"><caption class="sr-only">PQ VM verifier availability</caption><thead><tr><th>Suite</th><th>Algorithm</th><th>Role</th><th>Minimum VM</th><th>VM verifier</th><th>Consensus admission</th></tr></thead><tbody><tr v-for="suite in PQ_VM_SUITES" :key="suite.id"><td>{{ suite.id }}</td><td>{{ suite.name }}</td><td>{{ suite.role }}</td><td>{{ suite.minimumVersion }}</td><td>{{ data.version < suite.minimumVersion ? 'Not enabled' : suite.id === 6 ? 'Build support unverified' : 'Available' }}</td><td>{{ admissionText(suite.id, data.consensusAdmission) }}</td></tr></tbody></table></div>
         <p class="panel-copy">Verifier availability does not establish which algorithm an account uses. Consensus membership and account authority are shown from their own chain evidence. Stateful fee-hash verification is available from VM 16.</p>
         <h3>Quantum AUTH retirement policy</h3>
         <dl v-if="data.authPolicy" class="detail-list"><div><dt>Network namespace (base64)</dt><dd class="mono">{{ data.authPolicy.networkTag }}</dd></div><div><dt>Policy sequence</dt><dd>{{ data.authPolicy.sequence }}</dd></div><div><dt>Daily ML-DSA-44 authorization</dt><dd>{{ primaryRetired ? 'Retired at this block' : 'Not retired at this block' }}</dd></div><div><dt>Retirement deadline</dt><dd>{{ data.authPolicy.primaryDeadline === null ? 'No scheduled deadline' : formatDate(data.authPolicy.primaryDeadline) }}</dd></div></dl>

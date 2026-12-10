@@ -1,6 +1,7 @@
 import "../utils/buffer";
 import { Address } from "@ton/core";
-import { JsonRpcClient } from "./jsonRpc";
+import { JsonRpcClient, RpcError } from "./jsonRpc";
+import { decodeConsensusAdmission } from "@/utils/protocol";
 import type { BlockId, MasterchainInfo } from "./types";
 import { bytes, decodedConfig, masterBlock, object, pqSignatures, publicAuthorization, sameBlock } from "./pq";
 import type { DecodedConfig, PqSignatures, PublicAuthorization } from "./pq";
@@ -44,6 +45,22 @@ export class PqExplorer {
     if (!result.decoded) throw new UnsupportedPqRpcError();
     sameBlock(result.block_id, block);
     return decodedConfig(result.decoded, param, block);
+  }
+  async consensusAdmission(block: BlockId): Promise<number> {
+    block = masterBlock(block);
+    try {
+      const raw = await this.request<unknown>("getConfigParam", {
+        param: 49, block_id: block, include_decoded: true, with_proof: false,
+      });
+      const result = object(raw);
+      sameBlock(result.block_id, block);
+      const config = object(result.config);
+      if (!bytes(config.bytes, 128)) throw new Error("Invalid ConfigParam 49");
+      return decodeConsensusAdmission(config.bytes);
+    } catch (error) {
+      if (error instanceof RpcError && error.code === -32004 && error.errorInfo?.reason === "CONFIG_PARAM_ABSENT") return 1;
+      throw error;
+    }
   }
   async signatures(block: BlockId, withProof = false): Promise<PqSignatures | null> {
     block = masterBlock(block);

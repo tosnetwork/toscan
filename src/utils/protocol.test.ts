@@ -15,6 +15,12 @@ describe("chain-committed PQ configuration", () => {
       minimumVersion: 17,
     });
   });
+  it("shows ML-DSA-65 as a v17 verifier", () => {
+    expect(PQ_VM_SUITES.find((suite) => Number(suite.id) === 6)).toMatchObject({
+      name: "ML-DSA-65",
+      minimumVersion: 17,
+    });
+  });
   it("rejects wrong version tags and unexpected storage", () => {
     expect(() => decodeGlobalVersion(beginCell().storeUint(0xc5, 8).storeUint(19, 32).storeUint(0, 64).endCell().toBoc().toString("base64"))).toThrow("ConfigParam 8");
     expect(() => decodeGlobalVersion(beginCell().storeRef(beginCell().endCell()).endCell().toBoc().toString("base64"))).toThrow();

@@ -34,7 +34,7 @@ export function masterBlock(value: unknown): BlockId {
   requireValue(id.workchain === -1 && id.shard === "-9223372036854775808");
   return id;
 }
-const validatorSignatureBytes = { 1: 2420, 5: 4627 } as const;
+const validatorSignatureBytes = { 1: 2420, 5: 4627, 6: 3309 } as const;
 type ValidatorSignatureSuite = keyof typeof validatorSignatureBytes;
 function isValidatorSignatureSuite(value: unknown): value is ValidatorSignatureSuite {
   return typeof value === "number" && Object.hasOwn(validatorSignatureBytes, value);

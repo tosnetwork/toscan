@@ -67,10 +67,21 @@ export function decodeControllerPolicy(encoded: string): string[] {
   return [...codes.keys()].map((hash) => hash.toString(16).padStart(64, "0"));
 }
 
+export function decodeConsensusAdmission(encoded: string): number {
+  const cell = ordinaryCell(encoded).beginParse();
+  if (cell.remainingBits !== 16 || cell.remainingRefs !== 0 || cell.loadUint(8) !== 0xa2) {
+    throw new Error("Invalid ConfigParam 49");
+  }
+  const suites = cell.loadUint(8);
+  if (!suites || suites & ~7) throw new Error("Invalid ConfigParam 49");
+  return suites;
+}
+
 export const PQ_VM_SUITES = [
   { id: 1, name: "ML-DSA-44", role: "Consensus and daily authorization", minimumVersion: 16 },
   { id: 2, name: "Falcon-512 padded", role: "Candidate authorization verifier", minimumVersion: 16 },
   { id: 3, name: "SLH-DSA-SHA2-128s", role: "Rescue authorization verifier", minimumVersion: 16 },
   { id: 4, name: "HSS/LMS H20/W4", role: "Stateful fee verification", minimumVersion: 16 },
   { id: 5, name: "ML-DSA-87", role: "Consensus signature verifier", minimumVersion: 17 },
+  { id: 6, name: "ML-DSA-65", role: "Consensus signature verifier", minimumVersion: 17 },
 ] as const;

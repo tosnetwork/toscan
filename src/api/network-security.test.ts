@@ -1,4 +1,8 @@
 import { describe, it, expect, vi } from "vitest";
+import "@/utils/buffer";
+import { beginCell } from "@ton/core";
+import { PqExplorer } from "./pqExplorer";
+import type { JsonRpcClient } from "./jsonRpc";
 import { decodedConfig, masterBlock } from "./pq";
 import fixture from "./fixtures/pq-native.json";
 import historical from "./fixtures/pq-legacy-configs.json";
@@ -19,6 +23,22 @@ function node(index = 0, mismatched = false) {
   return block;
 }
 describe("pinned native protocol evidence", () => {
+  it("reads CP49 only from the requested block and distinguishes absence from refusal", async () => {
+    const block = node();
+    const client = new PqExplorer({ call } as unknown as JsonRpcClient);
+    const bytes = (mask: number) => beginCell().storeUint(0xa2, 8).storeUint(mask, 8).endCell().toBoc().toString("base64");
+    call.mockResolvedValueOnce({ block_id: block, config: { bytes: bytes(7) } });
+    await expect(client.consensusAdmission(block)).resolves.toBe(7);
+    call.mockResolvedValueOnce({ block_id: block, config: { bytes: bytes(8) } });
+    await expect(client.consensusAdmission(block)).rejects.toThrow("Invalid ConfigParam 49");
+    call.mockResolvedValueOnce({ block_id: { ...block, seqno: block.seqno + 1 }, config: { bytes: bytes(7) } });
+    await expect(client.consensusAdmission(block)).rejects.toThrow("Invalid PQ");
+    call.mockRejectedValueOnce(new RpcError("absent", -32004, undefined, { schema_version: 1, reason: "CONFIG_PARAM_ABSENT", retryable: false }));
+    await expect(client.consensusAdmission(block)).resolves.toBe(1);
+    call.mockRejectedValueOnce(new RpcError("upstream unavailable", -32603));
+    await expect(client.consensusAdmission(block)).rejects.toThrow("upstream unavailable");
+  });
+
   it("accepts both current VM16 policies and never requests retired CP47", async () => {
     for (const index of [0, 1]) {
       call.mockClear(); const block = node(index);
