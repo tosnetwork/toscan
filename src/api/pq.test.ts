@@ -17,12 +17,19 @@ function client(handler: (method: string, params: Record<string, unknown>) => un
 describe("native PQ wire evidence", () => {
   it("accepts mixed ML-DSA validator signatures with exact suite lengths", () => {
     const mixed = clone(signature);
-    const longer = { ...mixed.signatures[0]!, validator_id: btoa("z".repeat(32)), algorithm_id: 5, signature: btoa("s".repeat(4627)) };
-    mixed.signatures.push(longer);
-    expect(pqSignatures(mixed, block, true).signatures.at(-1)).toEqual(longer);
-    expect(() => pqSignatures({ ...mixed, signatures: [{ ...longer, signature: btoa("s".repeat(4626)) }] }, block)).toThrow();
-    expect(() => pqSignatures({ ...mixed, signatures: [{ ...longer, algorithm_id: 1 }] }, block)).toThrow();
-    expect(() => pqSignatures({ ...mixed, signatures: [{ ...longer, algorithm_id: 255 }] }, block)).toThrow();
+    for (const [algorithm_id, length] of [[5, 4627], [6, 3309]] as const) {
+      const member = {
+        ...mixed.signatures[0]!,
+        validator_id: btoa(String.fromCharCode(algorithm_id).repeat(32)),
+        algorithm_id,
+        signature: btoa("s".repeat(length)),
+      };
+      mixed.signatures.push(member);
+      expect(pqSignatures(mixed, block, true).signatures.at(-1)).toEqual(member);
+      expect(() => pqSignatures({ ...mixed, signatures: [{ ...member, signature: btoa("s".repeat(length - 1)) }] }, block)).toThrow();
+      expect(() => pqSignatures({ ...mixed, signatures: [{ ...member, algorithm_id: 1 }] }, block)).toThrow();
+      expect(() => pqSignatures({ ...mixed, signatures: [{ ...member, algorithm_id: 255 }] }, block)).toThrow();
+    }
   });
   it("accepts real native signatures, all seven account schemas and both networks' policies", () => {
     expect(pqSignatures(signature, block, true).signatures).toHaveLength(signature.signatures.length);

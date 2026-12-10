@@ -26,10 +26,11 @@ describe("PQ evidence presentation", () => {
   it("shows the verified suites in a mixed block and labels each signer", async () => {
     const suite44 = fixture.signature.signatures[0]!;
     const wide = { ...suite44, validator_id: btoa("W".repeat(32)), algorithm_id: 5, signature: btoa("s".repeat(4627)) };
-    signatures.mockResolvedValue({ ...fixture.signature, signatures: [suite44, wide] });
+    const suite65 = { ...suite44, validator_id: btoa("M".repeat(32)), algorithm_id: 6, signature: btoa("s".repeat(3309)) };
+    signatures.mockResolvedValue({ ...fixture.signature, signatures: [suite44, wide, suite65] });
     const wrapper = mount(BlockFinality, { props: { block: fixture.signature.id } }); await flushPromises();
-    expect(wrapper.findAll("dd")[0]?.text()).toBe("ML-DSA-44, ML-DSA-87");
-    expect(wrapper.findAll("tbody tr").map((row) => row.findAll("td")[1]?.text())).toEqual(["ML-DSA-44", "ML-DSA-87"]);
+    expect(wrapper.findAll("dd")[0]?.text()).toBe("ML-DSA-44, ML-DSA-65, ML-DSA-87");
+    expect(wrapper.findAll("tbody tr").map((row) => row.findAll("td")[1]?.text())).toEqual(["ML-DSA-44", "ML-DSA-87", "ML-DSA-65"]);
     wrapper.unmount();
   });
   it("exposes native Quantum roles and never falls back to local decoding on failure", async () => {

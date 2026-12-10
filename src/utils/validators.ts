@@ -10,6 +10,7 @@ export function signatureAlgorithm(id?: number): string {
   if (id === 0) return "Ed25519";
   if (id === 1) return "ML-DSA-44";
   if (id === 5) return "ML-DSA-87";
+  if (id === 6) return "ML-DSA-65";
   return id === undefined ? "Not reported" : `Unknown suite ${id}`;
 }
 
