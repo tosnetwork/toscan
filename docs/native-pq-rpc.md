@@ -102,6 +102,11 @@ compares the complete ConfigParam 34 suite set to that expectation and records
 the suites that signed the observed block separately. A certificate can reach
 quorum with only some of the suites registered in the committee.
 
+The query projector uses one full masterchain block ID for the validator
+certificate and both the validator and governance configuration snapshots. It
+checks every echoed configuration block ID before writing its snapshot.
+An optional ConfigParam 36 can be absent outside the handover window.
+
 The frozen public response fixture and manifest in `src/api/fixtures/` pin the
 original native receipt source. Guard-removal checks for full block binding and
 duplicate signers both fail at the intended assertion and pass after exact source

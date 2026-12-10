@@ -8,7 +8,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { ProjectionDb } from "./db.js";
 import { Metrics } from "./metrics.js";
 import { parseDnsZone, type ContractIndexProgress, type DnsZoneStatus } from "./db.js";
-import { pqSignatures } from "./pq.js";
+import { pqSignatures, sameBlock } from "./pq.js";
 import type { PqSignatures } from "./pq.js";
 import { TosRpc, TosRpcError, WalletIndexUnavailable } from "./rpc.js";
 import { readSystemLabels } from "./systemLabels.js";
@@ -43,11 +43,16 @@ interface ProjectorOptions {
   assetScanBatch?: number;
 }
 
+interface ConfigAtBlock {
+  block_id: unknown;
+  config?: { bytes?: string | null };
+  validator_set?: ValidatorSetConfig;
+}
 
 // An absent optional parameter (for example ConfigParam 36 outside an election's
-// handover window) is a typed method answer: JSON-RPC code -32004 with reason
-// CONFIG_PARAM_ABSENT inside HTTP 200. Only that exact answer for the requested
-// parameter is an absence; any other code, reason or status is a failure.
+// handover window) uses JSON-RPC code -32004 and reason CONFIG_PARAM_ABSENT.
+// The full-block route uses the reason as its message, while the raw route
+// includes the parameter number.
 // A definitive typed refusal: schema 1, not retryable. A retryable answer or an
 // unknown schema is never read as an absence or a missing capability.
 function definitive(error: TosRpcError, code: number, reason: string): boolean {
@@ -58,7 +63,8 @@ function definitive(error: TosRpcError, code: number, reason: string): boolean {
 export function isMissingConfigParam(error: unknown, id: number): boolean {
   return error instanceof TosRpcError
     && definitive(error, -32004, "CONFIG_PARAM_ABSENT")
-    && error.message === `getConfigParam failed (200): config param ${id} not found`;
+    && (error.message === `getConfigParam failed (200): config param ${id} not found`
+      || error.message === "getConfigParam failed (200): CONFIG_PARAM_ABSENT");
 }
 
 // Account holdings come from the wallet index, a separate service. A node
@@ -79,7 +85,7 @@ export const BALANCE_RETRY_SECONDS = 300;
 
 export class Projector {
   private lastContractSync = 0;
-  private pendingStatistics?: {snapshot:ValidatorSetSnapshot;target:BlockId;config:{validator_set?:ValidatorSetConfig;config?:{bytes:string}}};
+  private pendingStatistics?: {snapshot:ValidatorSetSnapshot;target:BlockId;config:ConfigAtBlock};
   private statisticsBusy=false;
   private readonly holdingsPauseWarned = new Set<string>();
   private holdingsRetryAt = 0;
@@ -109,13 +115,14 @@ export class Projector {
       return;
     }
     try {
-      await this.projectUnderLease(info.last.shard, info.last.seqno);
+      await this.projectUnderLease(info.last);
     } finally {
       await release();
     }
   }
 
-  private async projectUnderLease(masterShard: string, headSeqno: number): Promise<void> {
+  private async projectUnderLease(head: BlockId): Promise<void> {
+    const { shard: masterShard, seqno: headSeqno } = head;
     let checkpoint = await this.db.checkpoint();
     if (checkpoint.seqno > headSeqno) {
       await this.db.resetChain();
@@ -176,8 +183,8 @@ export class Projector {
         await this.db.setDnsZone(scanned.dnsZone)
           .catch((error: unknown) => console.error("DNS zone status not recorded", error));
       }
-      await this.syncValidators(headSeqno);
-      await this.syncGovernance(headSeqno);
+      await this.syncValidators(head);
+      await this.syncGovernance(head);
       // Advisory: names for system contracts must not fail the projection.
       await readSystemLabels(this.rpc, headSeqno).then((labels) => this.db.replaceSystemLabels(labels))
         .catch((error: unknown) => console.warn("system contract labels not refreshed", error instanceof Error ? error.message : error));
@@ -290,11 +297,19 @@ export class Projector {
     await this.db.replaceStaking(await response.json() as ExplorerStakingResponse);
   }
 
-  private async syncValidators(headSeqno: number): Promise<void> {
-    const target = await this.rpc.blockId(-1, "-9223372036854775808", headSeqno);
+  private async readConfigAtBlock(param: number, target: BlockId): Promise<ConfigAtBlock> {
+    const config = await this.rpc.call<ConfigAtBlock>(
+      "getConfigParam", { param, block_id: target, include_decoded: true },
+    );
+    sameBlock(config.block_id, target);
+    return config;
+  }
+
+  private async syncValidators(target: BlockId): Promise<void> {
+    const headSeqno = target.seqno;
     const [config, nextConfig, proof] = await Promise.all([
-      this.rpc.call<{ validator_set?: ValidatorSetConfig; config?: {bytes:string} }>("getConfigParam", { param: 34, seqno: headSeqno }),
-      this.rpc.call<{ validator_set?: ValidatorSetConfig }>("getConfigParam", { param: 36, seqno: headSeqno })
+      this.readConfigAtBlock(34, target),
+      this.readConfigAtBlock(36, target)
         .catch((error: unknown) => {
           if (isMissingConfigParam(error, 36)) return null;
           throw error;
@@ -339,7 +354,7 @@ export class Projector {
     }
   }
 
-  private async syncStatistics(snapshot:ValidatorSetSnapshot,target:BlockId,config:{validator_set?:ValidatorSetConfig;config?:{bytes:string}}):Promise<void>{
+  private async syncStatistics(snapshot:ValidatorSetSnapshot,target:BlockId,config:ConfigAtBlock):Promise<void>{
     const headSeqno=snapshot.observed_mc_seqno;
     if (snapshot.validator_set) {
      try {
@@ -426,12 +441,10 @@ export class Projector {
 
   }
 
-  private async syncGovernance(headSeqno: number): Promise<void> {
+  private async syncGovernance(target: BlockId): Promise<void> {
     const ids = [0, 8, 34, 36, 40, 43, 48];
     const parameters = await Promise.all(ids.map(async (id) => {
-      const request = this.rpc.call<{ config?: { bytes?: string } }>(
-        "getConfigParam", { param: id, seqno: headSeqno },
-      );
+      const request = this.readConfigAtBlock(id, target);
       const result = [36, 43, 48].includes(id) ? await request.catch((error: unknown) => {
         if (isMissingConfigParam(error, id)) return null;
         throw error;
@@ -439,7 +452,7 @@ export class Projector {
       return { id, bytes: result?.config?.bytes ?? null };
     }));
     const snapshot: GovernanceSnapshot = {
-      observed_mc_seqno: headSeqno,
+      observed_mc_seqno: target.seqno,
       observed_at: Math.floor(Date.now() / 1000),
       parameters,
     };
