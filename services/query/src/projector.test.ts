@@ -104,9 +104,11 @@ describe("validator projection", () => {
     const sync = (projector as unknown as { syncValidators(block: BlockId): Promise<void> }).syncValidators.bind(projector);
     await expect(sync(id)).rejects.toThrow("Invalid PQ response evidence");
     expect(recordValidatorSet).not.toHaveBeenCalled();
-    for (const param of [34, 36]) {
-      expect(requested).toHaveBeenCalledWith("getConfigParam", { param, block_id: id, include_decoded: true });
-    }
+    expect(requested.mock.calls).toEqual(
+      (wrongParam === 34 ? [34] : [34, 36]).map((param) => [
+        "getConfigParam", { param, block_id: id, include_decoded: true },
+      ]),
+    );
   });
 
   it("retains current and next proved sets beside the latest proof signatures", async () => {
@@ -161,6 +163,32 @@ describe("validator projection", () => {
 });
 
 describe("governance projection", () => {
+  it.each(["syncValidators", "syncGovernance"] as const)("%s stays within the native verified-view capacity", async (sync) => {
+    const block = nativeFixture.signature.id;
+    let inflight = 0;
+    const call = vi.fn(async (method: string, params: { param?: number; block_id?: BlockId }) => {
+      if (inflight === 2) throw rpcError(method, "Server busy: verified-view capacity exhausted", -32005, "RATE_LIMITED", 200, true);
+      inflight++;
+      try {
+        await Promise.resolve();
+        expect(params.block_id).toEqual(block);
+        if (method === "getMasterchainBlockSignatures") return nativeFixture.signature;
+        return { block_id: block, config: { bytes: `cell-${params.param}` } };
+      } finally {
+        inflight--;
+      }
+    });
+    const rpc = { call } as unknown as TosRpc;
+    const recordValidatorSet = vi.fn();
+    const recordGovernanceSnapshot = vi.fn();
+    const db = { recordValidatorSet, recordGovernanceSnapshot } as unknown as ProjectionDb;
+    const projector = new Projector(db, rpc, new Metrics(), {
+      sourceUrl: "http://source", batchSize: 1, pollMs: 1, contractSyncMs: 1,
+    }) as unknown as { syncValidators(block: BlockId): Promise<void>; syncGovernance(block: BlockId): Promise<void> };
+    await projector[sync](block);
+    expect(sync === "syncValidators" ? recordValidatorSet : recordGovernanceSnapshot).toHaveBeenCalledTimes(1);
+  });
+
   it("refuses a bundle when governance includes a CP34 answer for another block", async () => {
     const block = nativeFixture.signature.id;
     const rpc = {

@@ -307,18 +307,16 @@ export class Projector {
 
   private async syncValidators(target: BlockId): Promise<void> {
     const headSeqno = target.seqno;
-    const [config, nextConfig, proof] = await Promise.all([
-      this.readConfigAtBlock(34, target),
-      this.readConfigAtBlock(36, target)
-        .catch((error: unknown) => {
-          if (isMissingConfigParam(error, 36)) return null;
-          throw error;
-        }),
-      this.rpc.call<{ "@type"?: string; signatures?: ValidatorSetSnapshot["signatures"]; signatures_available?: boolean; signature_unavailable_reason?: string }>(
-        "getMasterchainBlockSignatures",
-        { block_id: target, with_proof: false },
-      ).catch(unavailablePqSignatures),
-    ]);
+    // Full-block config reads and finality share the node's verified-view permits.
+    const config = await this.readConfigAtBlock(34, target);
+    const nextConfig = await this.readConfigAtBlock(36, target).catch((error: unknown) => {
+      if (isMissingConfigParam(error, 36)) return null;
+      throw error;
+    });
+    const proof = await this.rpc.call<{ "@type"?: string; signatures?: ValidatorSetSnapshot["signatures"]; signatures_available?: boolean; signature_unavailable_reason?: string }>(
+      "getMasterchainBlockSignatures",
+      { block_id: target, with_proof: false },
+    ).catch(unavailablePqSignatures);
     let evidence: PqSignatures | undefined;
     if ("@type" in proof && proof["@type"] === "blocks.blockSignatures.simplexPq") evidence = pqSignatures(proof, target);
     const snapshot: ValidatorSetSnapshot = {
@@ -443,14 +441,14 @@ export class Projector {
 
   private async syncGovernance(target: BlockId): Promise<void> {
     const ids = [0, 8, 34, 36, 40, 43, 48];
-    const parameters = await Promise.all(ids.map(async (id) => {
-      const request = this.readConfigAtBlock(id, target);
-      const result = [36, 43, 48].includes(id) ? await request.catch((error: unknown) => {
-        if (isMissingConfigParam(error, id)) return null;
+    const parameters: GovernanceSnapshot["parameters"] = [];
+    for (const id of ids) {
+      const result = await this.readConfigAtBlock(id, target).catch((error: unknown) => {
+        if ([36, 43, 48].includes(id) && isMissingConfigParam(error, id)) return null;
         throw error;
-      }) : await request;
-      return { id, bytes: result?.config?.bytes ?? null };
-    }));
+      });
+      parameters.push({ id, bytes: result?.config?.bytes ?? null });
+    }
     const snapshot: GovernanceSnapshot = {
       observed_mc_seqno: target.seqno,
       observed_at: Math.floor(Date.now() / 1000),
