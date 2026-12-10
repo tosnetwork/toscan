@@ -15,6 +15,15 @@ function client(handler: (method: string, params: Record<string, unknown>) => un
   return { api: new PqExplorer(new JsonRpcClient({ endpoint: "/rpc", fetch: fetcher })), fetcher };
 }
 describe("native PQ wire evidence", () => {
+  it("accepts mixed ML-DSA validator signatures with exact suite lengths", () => {
+    const mixed = clone(signature);
+    const longer = { ...mixed.signatures[0]!, validator_id: btoa("z".repeat(32)), algorithm_id: 5, signature: btoa("s".repeat(4627)) };
+    mixed.signatures.push(longer);
+    expect(pqSignatures(mixed, block, true).signatures.at(-1)).toEqual(longer);
+    expect(() => pqSignatures({ ...mixed, signatures: [{ ...longer, signature: btoa("s".repeat(4626)) }] }, block)).toThrow();
+    expect(() => pqSignatures({ ...mixed, signatures: [{ ...longer, algorithm_id: 1 }] }, block)).toThrow();
+    expect(() => pqSignatures({ ...mixed, signatures: [{ ...longer, algorithm_id: 255 }] }, block)).toThrow();
+  });
   it("accepts real native signatures, all seven account schemas and both networks' policies", () => {
     expect(pqSignatures(signature, block, true).signatures).toHaveLength(signature.signatures.length);
     expect(fixture.accounts).toHaveLength(9);

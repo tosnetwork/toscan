@@ -23,6 +23,15 @@ describe("PQ evidence presentation", () => {
     expect(signatures).toHaveBeenCalledTimes(2);
     wrapper.unmount();
   });
+  it("shows the verified suites in a mixed block and labels each signer", async () => {
+    const suite44 = fixture.signature.signatures[0]!;
+    const wide = { ...suite44, validator_id: btoa("W".repeat(32)), algorithm_id: 5, signature: btoa("s".repeat(4627)) };
+    signatures.mockResolvedValue({ ...fixture.signature, signatures: [suite44, wide] });
+    const wrapper = mount(BlockFinality, { props: { block: fixture.signature.id } }); await flushPromises();
+    expect(wrapper.findAll("dd")[0]?.text()).toBe("ML-DSA-44, ML-DSA-87");
+    expect(wrapper.findAll("tbody tr").map((row) => row.findAll("td")[1]?.text())).toEqual(["ML-DSA-44", "ML-DSA-87"]);
+    wrapper.unmount();
+  });
   it("exposes native Quantum roles and never falls back to local decoding on failure", async () => {
     const auth = fixture.accounts.find((a) => a.code_family === "quantum_wallet_v4")!;
     account.mockResolvedValue(auth);
