@@ -901,16 +901,20 @@ suite("PostgreSQL projection", () => {
     const observedAt = Math.floor(Date.now() / 1_000);
     const lastFillUpTime = observedAt - 100;
     const master = block(450, "dns-master");
-    master.root_hash = "ab".repeat(32);
-    master.file_hash = "cd".repeat(32);
+    // As the node returns them, and as block 587002 is stored on the testnet:
+    // base64, while the source states DNS checkpoints in hex.
+    master.root_hash = "UQ9Kum4cORD/r4eVjt6AWHu+ExQMEJ1mw7+5AkFkxcw=";
+    master.file_hash = "Ba9qta5b2lG5YkymNujs920uH+ybbz3MLg0LTTEKY8w=";
     await db.applyBundle(bundle(450, [master]));
+    const rootHex = "510f4aba6e1c3910ffaf87958ede80587bbe13140c109d66c3bfb9024164c5cc";
+    const fileHex = "05af6ab5ae5bda51b9624ca636e8ecf76d2e1fec9b6f3dcc2e0d0b4d310a63cc";
     const item: DnsDomainHistoryItem = {
       address: `0:${"44".repeat(32)}`,
       account_seqno: 9,
       observed_mc_seqno: 450,
       observed_at: observedAt,
-      root_hash: master.root_hash,
-      file_hash: master.file_hash,
+      root_hash: rootHex,
+      file_hash: fileHex,
       data: {
         name: "alice.tos", label: "alice", index: "1",
         // The Collection the zone resolves to on the public testnet.
@@ -928,10 +932,12 @@ suite("PostgreSQL projection", () => {
     expect(response.statusCode).toBe(200);
     expect(response.json().result.current).toMatchObject({
       name: "alice.tos", status: "leased", safe_to_resolve: true,
-      observed_mc_seqno: 450, root_hash: master.root_hash,
+      observed_mc_seqno: 450, root_hash: rootHex,
     });
     await app.close();
     await expect(db.applyDnsHistory([{ ...item, address: `0:${"45".repeat(32)}`, root_hash: "ef".repeat(32) }]))
+      .rejects.toThrow("not canonical");
+    await expect(db.applyDnsHistory([{ ...item, address: `0:${"45".repeat(32)}`, file_hash: "ef".repeat(32) }]))
       .rejects.toThrow("not canonical");
     for (const collection of ["", "0:abc", `0:${"5".repeat(63)}`, `0:${"AB".repeat(32)}`, "-1:cec2"]) {
       await expect(db.applyDnsHistory([{

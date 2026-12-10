@@ -116,6 +116,14 @@ export function parseDnsZone(value: unknown, observedAt: number): DnsZoneStatus 
 }
 
 const RAW_ADDRESS = /^-?\d+:[0-9a-f]{64}$/;
+
+/** A stored 32-byte block hash as lower-case hex, or null if it is not one. */
+export function blockHashHex(stored: string): string | null {
+  if (HEX_HASH.test(stored)) return stored;
+  if (!/^[A-Za-z0-9+/]{43}=$/.test(stored)) return null;
+  const bytes = Buffer.from(stored, "base64");
+  return bytes.length === 32 ? bytes.toString("hex") : null;
+}
 const HEX_HASH = /^[0-9a-f]{64}$/;
 const DNS_LEASE_SECONDS = 31_622_400;
 
@@ -742,7 +750,9 @@ export class ProjectionDb {
           [item.observed_mc_seqno],
         );
         const block = canonical.rows[0];
-        if (!block || block.root_hash !== item.root_hash || block.file_hash !== item.file_hash) {
+        // Blocks keep the node's base64 hashes; the source states them in hex.
+        if (!block || blockHashHex(block.root_hash) !== item.root_hash ||
+            blockHashHex(block.file_hash) !== item.file_hash) {
           throw new Error(`DNS history checkpoint ${item.observed_mc_seqno} is not canonical`);
         }
         const status = item.data.auction_end_time !== 0
