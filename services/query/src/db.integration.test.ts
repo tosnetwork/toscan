@@ -913,7 +913,8 @@ suite("PostgreSQL projection", () => {
       file_hash: master.file_hash,
       data: {
         name: "alice.tos", label: "alice", index: "1",
-        collection: `0:cec242160fa821bc402586947649f25d4a0c1b02808d1dce93c893e98061bb8a`,
+        // The Collection the zone resolves to on the public testnet.
+        collection: `0:96c7add8dd2cecb5861e9a6c70f44e47a2884952264b97564fd57123b7070623`,
         owner: `0:${"55".repeat(32)}`, max_bid_address: null, max_bid_amount: "0",
         auction_end_time: 0, last_fill_up_time: lastFillUpTime,
         renewal_deadline: lastFillUpTime + 31_622_400, safe_to_resolve: true,
@@ -932,6 +933,12 @@ suite("PostgreSQL projection", () => {
     await app.close();
     await expect(db.applyDnsHistory([{ ...item, address: `0:${"45".repeat(32)}`, root_hash: "ef".repeat(32) }]))
       .rejects.toThrow("not canonical");
+    for (const collection of ["", "0:abc", `0:${"5".repeat(63)}`, `0:${"AB".repeat(32)}`, "-1:cec2"]) {
+      await expect(db.applyDnsHistory([{
+        ...item, address: `0:${"46".repeat(32)}`, data: { ...item.data, collection },
+      }])).rejects.toThrow("TIP-1 projection shape");
+    }
+    expect(await db.dnsCursor()).toEqual({ mcSeqno: 450, address: item.address });
   });
 
   it("rolls back a malformed projection without advancing its durable checkpoint", async () => {
