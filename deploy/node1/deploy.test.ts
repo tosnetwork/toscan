@@ -8,7 +8,7 @@ import { execFileSync } from 'node:child_process';
 import { Readable } from 'node:stream';
 import worker from '../cloudflare/worker.mjs';
 import { receive } from './receive-uptime.mjs';
-import { ACTIVE_READS, WAITING_READS, createEdgeServer, createReadQueue, walletUpstream } from './edge.mjs';
+import { ACTIVE_READS, VISITOR_IN_FLIGHT, VISITORS, VISITOR_BURST, VISITOR_PER_SECOND, WAITING_READS, createEdgeServer, createReadQueue, createVisitorLimiter, walletUpstream } from './edge.mjs';
 import { route, reads, walletReads } from './routes.mjs';
 
 const schema = JSON.parse(await readFile(new URL('../../src/data/uptime/validators-uptime.v1.schema.json', import.meta.url), 'utf8'));
@@ -352,6 +352,120 @@ it('expires queued waits, removes disconnected waiters, and reuses permits witho
     expect(typeof next).toBe('function');
     next?.();
   } finally { for (const release of busy) release?.(); vi.useRealTimers(); }
+});
+
+describe('per-visitor read limit', () => {
+  it('admits a burst, refills at the steady rate, keeps visitors apart and stays bounded', () => {
+    let clock = 1_000_000;
+    const limit = createVisitorLimiter(() => clock);
+    for (let i = 0; i < VISITOR_BURST; i++) expect(limit('203.0.113.7')).toBe(0);
+    expect(limit('203.0.113.7')).toBe(1);
+    // Another visitor is unaffected.
+    expect(limit('198.51.100.1')).toBe(0);
+    // One read's worth of refill admits exactly one more.
+    clock += 1000 / VISITOR_PER_SECOND;
+    expect(limit('203.0.113.7')).toBe(0);
+    expect(limit('203.0.113.7')).toBe(1);
+    // A long idle period refills to the burst, never beyond it.
+    clock += 3_600_000;
+    for (let i = 0; i < VISITOR_BURST; i++) expect(limit('203.0.113.7')).toBe(0);
+    expect(limit('203.0.113.7')).toBe(1);
+    // A clock that steps back neither refills nor breaks the bucket.
+    clock -= 60_000;
+    expect(limit('203.0.113.7')).toBe(1);
+    // Past VISITORS, the least recently seen visitor (.8, since .7 was seen
+    // last) is forgotten and starts again from a full bucket.
+    clock += 120_000;
+    const fresh = createVisitorLimiter(() => clock);
+    for (let i = 0; i < VISITOR_BURST; i++) fresh('203.0.113.7');
+    for (let i = 0; i < VISITOR_BURST; i++) fresh('203.0.113.8');
+    expect(fresh('203.0.113.7')).toBe(1);
+    for (let i = 0; i < VISITORS - 1; i++) fresh(`v${i}`);
+    // Checked kept-first: re-adding the forgotten one evicts the next oldest.
+    expect(fresh('203.0.113.7')).toBe(1);
+    expect(fresh('203.0.113.8')).toBe(0);
+  });
+
+  it('answers 429 with Retry-After before queueing or reading upstream, and leaves unnamed requests alone', async () => {
+    const upstream = vi.fn(async () => new Response('{}'));
+    vi.stubGlobal('fetch', upstream);
+    // A clock that never moves, so no read is refilled while the test runs.
+    const server = createEdgeServer({}, () => 1_000_000);
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+    const address = server.address();
+    if (!address || typeof address === 'string') throw new Error('missing listener');
+    const { request } = await import('node:http');
+    const call = (visitor: string | null) => new Promise<{ status: number; retry: string | undefined }>((resolve, reject) => {
+      const headers: Record<string, string> = visitor === null ? {} : { 'x-toscan-client-ip': visitor };
+      const req = request({ hostname: '127.0.0.1', port: address.port, path: '/tos-service-api/explorer/status', method: 'GET', headers }, res => {
+        res.resume(); res.on('end', () => resolve({ status: res.statusCode ?? 0, retry: res.headers['retry-after'] as string | undefined }));
+      });
+      req.on('error', reject); req.end();
+    });
+    try {
+      for (let i = 0; i < VISITOR_BURST; i++) expect((await call('203.0.113.7')).status).toBe(200);
+      expect(await call('203.0.113.7')).toEqual({ status: 429, retry: '1' });
+      expect(upstream).toHaveBeenCalledTimes(VISITOR_BURST);
+      expect((await call('198.51.100.1')).status).toBe(200);
+      // Without a well-formed visitor address nobody is charged.
+      for (const unnamed of [null, 'not-an-ip']) {
+        for (let i = 0; i < VISITOR_BURST + 5; i++) expect((await call(unnamed)).status).toBe(200);
+      }
+    } finally {
+      vi.unstubAllGlobals(); server.closeAllConnections();
+      await new Promise<void>(resolve => server.close(() => resolve()));
+    }
+  });
+
+  it('caps the outstanding reads of one visitor below the shared queue, and frees them when reads finish', async () => {
+    // Upstream reads wait until released, so they stay outstanding.
+    const pending: Array<() => void> = [];
+    const upstream = vi.fn(() => new Promise<Response>(resolve => { pending.push(() => resolve(new Response('{}'))); }));
+    vi.stubGlobal('fetch', upstream);
+    const server = createEdgeServer({}, () => 1_000_000);
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+    const address = server.address();
+    if (!address || typeof address === 'string') throw new Error('missing listener');
+    const { request, Agent } = await import('node:http');
+    const agent = new Agent({ keepAlive: false, maxSockets: 100 });
+    const call = (visitor: string) => new Promise<number>((resolve, reject) => {
+      const req = request({ hostname: '127.0.0.1', port: address.port, agent, path: '/tos-service-api/explorer/status', method: 'GET', headers: { 'x-toscan-client-ip': visitor } }, res => {
+        res.resume(); res.on('end', () => resolve(res.statusCode ?? 0));
+      });
+      req.on('error', reject); req.end();
+    });
+    const settled = (p: Promise<number>) => Promise.race([p, new Promise<string>(resolve => setTimeout(() => resolve('pending'), 50))]);
+    try {
+      expect(VISITOR_IN_FLIGHT).toBeLessThan((ACTIVE_READS + WAITING_READS) / 2);
+      const held = Array.from({ length: VISITOR_IN_FLIGHT }, () => call('203.0.113.7'));
+      await vi.waitFor(() => expect(upstream).toHaveBeenCalledTimes(ACTIVE_READS));
+      expect(await call('203.0.113.7')).toBe(429);
+      // Another visitor still gets a place in the queue.
+      const other = call('198.51.100.1');
+      expect(await settled(other)).toBe('pending');
+      // Finished reads free their places again.
+      while (pending.length) { pending.shift()?.(); await new Promise(resolve => setTimeout(resolve, 5)); }
+      for (const status of await Promise.all([...held, other])) expect(status).toBe(200);
+      const again = call('203.0.113.7');
+      await vi.waitFor(() => expect(pending.length).toBe(1));
+      pending.shift()?.();
+      expect(await again).toBe(200);
+    } finally {
+      for (const release of pending) release();
+      vi.unstubAllGlobals(); agent.destroy(); server.closeAllConnections();
+      await new Promise<void>(resolve => server.close(() => resolve()));
+    }
+  });
+
+  it('Worker relays a well-formed Retry-After only with a 429', async () => {
+    const env = (status: number, retry: string) => ({ ORIGIN_VPC: { fetch: vi.fn().mockResolvedValue(new Response('{}', { status, headers: { 'Retry-After': retry } })) }, ASSETS: { fetch: vi.fn() } });
+    const get = (e: object) => worker.fetch(new Request('https://scan.example/tos-service-api/explorer/status', { headers: { 'CF-Connecting-IP': '203.0.113.7' } }), e);
+    const limited = await get(env(429, '1'));
+    expect(limited.status).toBe(429);
+    expect(limited.headers.get('Retry-After')).toBe('1');
+    expect((await get(env(429, 'Wed, 21 Oct 2015 07:28:00 GMT'))).headers.get('Retry-After')).toBeNull();
+    expect((await get(env(503, '5'))).headers.get('Retry-After')).toBeNull();
+  });
 });
 
 describe('visitor attribution for the node read budget', () => {
