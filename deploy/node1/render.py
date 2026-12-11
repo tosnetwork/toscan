@@ -106,7 +106,7 @@ UMask=0077
     (output / "toscan-archive.service").write_text(
         "[Unit]\nDescription=TOSCAN archive block cache\nAfter=local-fs.target\nStartLimitIntervalSec=300\nStartLimitBurst=10\n\n"
         f"[Service]\nUser={node_user}\nGroup=toscan-source\n"
-        "StateDirectory=toscan-archive\nStateDirectoryMode=0750\nUMask=0027\n"
+        "StateDirectory=toscan-archive\nStateDirectoryMode=0751\nUMask=0027\n"
         f"ExecStartPre=/bin/rm -f {ARCHIVE_CACHE} {ARCHIVE_CACHE}-journal\n"
         f"ExecStart=/usr/bin/python3 -I {tools}/import-indexer-archive.py {ARCHIVE_CACHE} --watch {node_dir}/archive/packages\n"
         f"Restart=always\nRestartSec=60\nRuntimeMaxSec={ARCHIVE_REBUILD}\nTimeoutStopSec=30\n"

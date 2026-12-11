@@ -41,6 +41,16 @@ RESTART_EXEMPT = ("toscan-archive",)
 BACKUP = "toscan-backup"
 BACKUP_MAX_AGE_SECONDS = 26 * 3600
 
+# The block cache the indexer reads before falling back to the slower live
+# scan. Its importer polls the node's archive every 30 seconds and the chain
+# never stops producing blocks, so a running importer rewrites the file within
+# a minute. A stalled one leaves the service active and the explorer correct
+# but slow to catch up, which no other check shows. Only the file's time is
+# read; its directory allows traversal, not listing or reading.
+ARCHIVE = "toscan-archive"
+ARCHIVE_CACHE = "/var/lib/toscan-archive/blocks.sqlite"
+ARCHIVE_MAX_AGE_SECONDS = 10 * 60
+
 
 def disk_status(mount, statvfs=os.statvfs):
     stats = statvfs(mount)
@@ -162,7 +172,16 @@ def restart_problems(run, now, state_path):
     return problems
 
 
-def collect(mounts, min_free_percent, min_free_gib, statvfs=os.statvfs, run=subprocess.run, now=time.time, state_path=None):
+def collect(
+    mounts,
+    min_free_percent,
+    min_free_gib,
+    statvfs=os.statvfs,
+    run=subprocess.run,
+    now=time.time,
+    state_path=None,
+    stat=os.stat,
+):
     problems = []
     disks = []
     for mount in mounts:
@@ -185,6 +204,7 @@ def collect(mounts, min_free_percent, min_free_gib, statvfs=os.statvfs, run=subp
             problems.append(f"{unit}: {state}")
     problems.extend(restart_problems(run, now, state_path))
     problems.extend(backup_problems(units, run, now))
+    problems.extend(archive_problems(units, now, stat))
     return {
         "schema": 1,
         "generated_at": int(now()),
@@ -216,6 +236,23 @@ def backup_problems(units, run, now):
     if state == "failed" or (state != "activating" and result != "success"):
         problems.append(f"{BACKUP}: last run {result}")
     return problems
+
+
+def archive_problems(units, now, stat):
+    # A stopped importer is already reported by its unit state.
+    if units.get(ARCHIVE) != "active":
+        return []
+    try:
+        updated = int(stat(ARCHIVE_CACHE).st_mtime)
+    except FileNotFoundError:
+        return [f"{ARCHIVE}: block cache missing"]
+    except OSError:
+        return [f"{ARCHIVE}: block cache unreadable"]
+    age = max(int(now()) - updated, 0)
+    units[f"{ARCHIVE}.cache_age_minutes"] = age // 60
+    if age > ARCHIVE_MAX_AGE_SECONDS:
+        return [f"{ARCHIVE}: block cache not updated for {age // 60} min (limit {ARCHIVE_MAX_AGE_SECONDS // 60} min)"]
+    return []
 
 
 def write_atomic(path, document, mode=0o644):
