@@ -202,6 +202,9 @@ describe('native deployment boundaries', () => {
     expect(archive).toContain('ExecStart=/usr/bin/python3 -I /opt/toscan/tools/import-indexer-archive.py /var/lib/toscan-archive/blocks.sqlite --watch /var/lib/tos/fullnode/archive/packages');
     expect(archive).toContain('ExecStartPre=/bin/rm -f /var/lib/toscan-archive/blocks.sqlite /var/lib/toscan-archive/blocks.sqlite-journal');
     expect(archive).toContain('UMask=0027');
+    // The host health check reads only the cache file's time: others may
+    // traverse the directory but not list it, and the file stays 0640.
+    expect(archive).toContain('StateDirectory=toscan-archive\nStateDirectoryMode=0751\n');
     expect(archive).toContain('RuntimeMaxSec=3d');
     expect(archive).toContain('PrivateNetwork=true');
     expect(archive).toContain('ProtectSystem=strict');

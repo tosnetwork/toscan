@@ -30,6 +30,11 @@ def inv(tag):
     return tag.encode().hex().ljust(32, "0")[:32]
 
 
+def cache(age_seconds):
+    """A stat that reports the block cache as rewritten age_seconds before NOW."""
+    return lambda _path: SimpleNamespace(st_mtime=NOW - age_seconds)
+
+
 def systemctl(states):
     def run(args, **_kwargs):
         if args[0] == "busctl":
@@ -60,8 +65,10 @@ def systemctl(states):
 
 
 class Collect(unittest.TestCase):
-    def collect(self, statvfs=disk(60), states=None):
-        return host_health.collect(["/"], 10, 5, statvfs=statvfs, run=systemctl(states or {}), now=lambda: NOW)
+    def collect(self, statvfs=disk(60), states=None, stat=cache(30)):
+        return host_health.collect(
+            ["/"], 10, 5, statvfs=statvfs, run=systemctl(states or {}), now=lambda: NOW, stat=stat
+        )
 
     def test_healthy_host(self):
         report = self.collect()
@@ -120,6 +127,36 @@ class Collect(unittest.TestCase):
         failed = self.collect(states={("toscan-backup", "ActiveState"): "failed", ("toscan-backup", "Result"): "timeout"})
         self.assertIn("toscan-backup: last run timeout", failed["problems"])
 
+    def test_block_cache_fresh_stale_missing_and_unreadable(self):
+        fresh = self.collect()
+        self.assertTrue(fresh["ok"])
+        self.assertEqual(fresh["units"]["toscan-archive.cache_age_minutes"], 0)
+        self.assertTrue(self.collect(stat=cache(10 * 60))["ok"])
+        stale = self.collect(stat=cache(11 * 60))
+        self.assertEqual(stale["problems"], ["toscan-archive: block cache not updated for 11 min (limit 10 min)"])
+        self.assertEqual(stale["units"]["toscan-archive.cache_age_minutes"], 11)
+
+        def raising(error):
+            def stat(_path):
+                raise error
+
+            return stat
+
+        missing = self.collect(stat=raising(FileNotFoundError()))
+        self.assertEqual(missing["problems"], ["toscan-archive: block cache missing"])
+        unreadable = self.collect(stat=raising(PermissionError()))
+        self.assertEqual(unreadable["problems"], ["toscan-archive: block cache unreadable"])
+        # A stopped importer is reported once, by its state, not again by its file.
+        stopped = self.collect(states={("toscan-archive", "ActiveState"): "inactive"}, stat=cache(3600))
+        self.assertEqual(stopped["problems"], ["toscan-archive: inactive"])
+        self.assertNotIn("toscan-archive.cache_age_minutes", stopped["units"])
+
+    def test_block_cache_path_is_the_rendered_one(self):
+        render_spec = importlib.util.spec_from_file_location("render", Path(__file__).with_name("render.py"))
+        render = importlib.util.module_from_spec(render_spec)
+        render_spec.loader.exec_module(render)
+        self.assertEqual(host_health.ARCHIVE_CACHE, render.ARCHIVE_CACHE)
+
     def restarts(self, state):
         """A sampler: at(seconds, {unit: (count, invocation) or None for unreadable})."""
 
@@ -132,7 +169,10 @@ class Collect(unittest.TestCase):
                     states[(unit, "NRestarts")] = str(value[0])
                     tag = value[1]
                     states[(unit, "InvocationID")] = tag[4:] if tag.startswith("raw:") else inv(tag)
-            return host_health.collect(["/"], 10, 5, statvfs=disk(60), run=systemctl(states), now=lambda: NOW + seconds, state_path=state)
+            return host_health.collect(
+                ["/"], 10, 5, statvfs=disk(60), run=systemctl(states), now=lambda: NOW + seconds,
+                state_path=state, stat=lambda _path: SimpleNamespace(st_mtime=NOW + seconds - 30),
+            )
 
         return at
 
