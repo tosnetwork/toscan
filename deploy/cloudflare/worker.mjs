@@ -112,7 +112,12 @@ export default {
         if (body === null) throw new TooLarge();
         const upstream = await sendWithRetry(send, `${url.pathname}${url.search}`, { method: request.method, body, headers, redirect: 'manual' });
         if (upstream.status >= 300 && upstream.status < 400) throw new Error('origin redirect');
-        response = new Response(upstream.body, { status: upstream.status, headers: { 'Content-Type': kind === 'health' ? 'text/plain' : 'application/json', 'Cache-Control': 'no-store' } });
+        const relayed = { 'Content-Type': kind === 'health' ? 'text/plain' : 'application/json', 'Cache-Control': 'no-store' };
+        // The gateway's per-visitor limit says when to try again; only a
+        // whole number of seconds is passed on.
+        const retry = upstream.headers.get('Retry-After') ?? '';
+        if (upstream.status === 429 && /^[0-9]{1,4}$/.test(retry)) relayed['Retry-After'] = retry;
+        response = new Response(upstream.body, { status: upstream.status, headers: relayed });
       } else if (url.pathname.startsWith('/tos-service-api/explorer/')) {
         // A path the allow-list refuses (empty, or with characters no
         // identifier uses) can only come from input that is no identifier. Answer in the query service's own shape so the

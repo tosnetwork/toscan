@@ -43,6 +43,33 @@ export function createReadQueue(timeoutMs = 10_000) {
     });
   };
 }
+// Per-visitor token buckets, so one visitor cannot fill the shared queue
+// above and turn every other visitor away. A live home page sends about 30
+// reads together every 10 seconds (3 a second per tab), so 120 at once and
+// 20 a second leave room for about six open tabs, while one visitor holds at
+// most about a fifth of the gateway's measured capacity. Least recently seen
+// visitors are forgotten past VISITORS, so memory stays bounded; a forgotten
+// visitor only starts again from a full bucket.
+export const VISITOR_BURST = 120;
+export const VISITOR_PER_SECOND = 20;
+export const VISITORS = 10_000;
+export function createVisitorLimiter(now = () => Date.now()) {
+  const buckets = new Map();
+  // Seconds until the visitor may read again, or 0 when the read is admitted.
+  return (visitor) => {
+    const at = now();
+    const bucket = buckets.get(visitor) ?? { tokens: VISITOR_BURST, at };
+    buckets.delete(visitor);
+    const elapsed = Math.max(at - bucket.at, 0) / 1000;
+    bucket.tokens = Math.min(VISITOR_BURST, bucket.tokens + elapsed * VISITOR_PER_SECOND);
+    bucket.at = at;
+    const admitted = bucket.tokens >= 1;
+    if (admitted) bucket.tokens -= 1;
+    buckets.set(visitor, bucket);
+    if (buckets.size > VISITORS) buckets.delete(buckets.keys().next().value);
+    return admitted ? 0 : Math.max(1, Math.ceil((1 - bucket.tokens) / VISITOR_PER_SECOND));
+  };
+}
 // The optional wallet upstream for the wallet index reads. Only a bare origin
 // (scheme://host[:port], one trailing slash allowed) is accepted, as in Query
 // and the container gateway; anything else refuses to start rather than send
@@ -59,17 +86,28 @@ export function walletUpstream(env) {
 }
 export function edgeHandler(env = process.env) {
   const admit = createReadQueue();
+  const limit = createVisitorLimiter();
   const wallet = walletUpstream(env);
   return async (req, res) => {
-    const respond = async (status, text) => {
+    const respond = async (status, text, extra = {}) => {
       if (res.destroyed || res.writableEnded) return;
       await new Promise(resolve => {
         const done = () => { res.off('finish', done); res.off('close', done); resolve(); };
         res.once('finish', done); res.once('close', done);
-        res.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' });
+        res.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', ...extra });
         res.end(text);
       });
     };
+    // The Worker names the visitor (from Cloudflare's CF-Connecting-IP). Only a
+    // well-formed address is used; requests without one (the tunnel's own
+    // checks) are not attributed to anyone. Limited before queueing, so a
+    // refused read never takes a place in the queue.
+    const visitor = String(req.headers['x-toscan-client-ip'] ?? '');
+    const named = isIP(visitor) !== 0;
+    if (named) {
+      const wait = limit(visitor);
+      if (wait > 0) { req.resume(); await respond(429, '{}', { 'Retry-After': String(wait) }); return; }
+    }
     const release = await admit(res);
     if (!release) { await respond(503, '{}'); return; }
     try {
@@ -95,11 +133,9 @@ export function edgeHandler(env = process.env) {
       const toWallet = kind === 'rpc' && wallet !== null && walletReads.has(path.slice(1));
       const key = toWallet ? env.TOS_WALLET_RPC_API_KEY : env.TOS_RPC_API_KEY;
       if (kind === 'rpc' && key) headers['X-API-Key'] = key;
-      // The Worker names the visitor (from Cloudflare's CF-Connecting-IP) so the
-      // node's per-IP read budget applies per visitor rather than to this
-      // gateway as a whole. Only a well-formed address is passed on.
-      const visitor = String(req.headers['x-toscan-client-ip'] ?? '');
-      if (kind === 'rpc' && isIP(visitor)) headers['X-Real-IP'] = visitor;
+      // The node's per-IP read budget applies per visitor rather than to this
+      // gateway as a whole.
+      if (kind === 'rpc' && named) headers['X-Real-IP'] = visitor;
       const origin = toWallet ? wallet : kind === 'rpc' ? 'http://127.0.0.1:8081' : 'http://127.0.0.1:18082';
       const upstream = await fetch(`${origin}${path}${url.search}`, { method: req.method, headers, body: req.method === 'POST' ? Buffer.concat(chunks) : undefined, redirect: 'error', signal: AbortSignal.timeout(15000) });
       // Bound buffered response memory under the service cgroup as well as concurrency.
