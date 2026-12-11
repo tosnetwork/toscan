@@ -8,7 +8,7 @@ import { execFileSync } from 'node:child_process';
 import { Readable } from 'node:stream';
 import worker from '../cloudflare/worker.mjs';
 import { receive } from './receive-uptime.mjs';
-import { ACTIVE_READS, VISITORS, VISITOR_BURST, VISITOR_PER_SECOND, WAITING_READS, createEdgeServer, createReadQueue, createVisitorLimiter, walletUpstream } from './edge.mjs';
+import { ACTIVE_READS, VISITOR_IN_FLIGHT, VISITORS, VISITOR_BURST, VISITOR_PER_SECOND, WAITING_READS, createEdgeServer, createReadQueue, createVisitorLimiter, walletUpstream } from './edge.mjs';
 import { route, reads, walletReads } from './routes.mjs';
 
 const schema = JSON.parse(await readFile(new URL('../../src/data/uptime/validators-uptime.v1.schema.json', import.meta.url), 'utf8'));
@@ -389,7 +389,8 @@ describe('per-visitor read limit', () => {
   it('answers 429 with Retry-After before queueing or reading upstream, and leaves unnamed requests alone', async () => {
     const upstream = vi.fn(async () => new Response('{}'));
     vi.stubGlobal('fetch', upstream);
-    const server = createEdgeServer({});
+    // A clock that never moves, so no read is refilled while the test runs.
+    const server = createEdgeServer({}, () => 1_000_000);
     await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
     const address = server.address();
     if (!address || typeof address === 'string') throw new Error('missing listener');
@@ -412,6 +413,46 @@ describe('per-visitor read limit', () => {
       }
     } finally {
       vi.unstubAllGlobals(); server.closeAllConnections();
+      await new Promise<void>(resolve => server.close(() => resolve()));
+    }
+  });
+
+  it('caps the outstanding reads of one visitor below the shared queue, and frees them when reads finish', async () => {
+    // Upstream reads wait until released, so they stay outstanding.
+    const pending: Array<() => void> = [];
+    const upstream = vi.fn(() => new Promise<Response>(resolve => { pending.push(() => resolve(new Response('{}'))); }));
+    vi.stubGlobal('fetch', upstream);
+    const server = createEdgeServer({}, () => 1_000_000);
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+    const address = server.address();
+    if (!address || typeof address === 'string') throw new Error('missing listener');
+    const { request, Agent } = await import('node:http');
+    const agent = new Agent({ keepAlive: false, maxSockets: 100 });
+    const call = (visitor: string) => new Promise<number>((resolve, reject) => {
+      const req = request({ hostname: '127.0.0.1', port: address.port, agent, path: '/tos-service-api/explorer/status', method: 'GET', headers: { 'x-toscan-client-ip': visitor } }, res => {
+        res.resume(); res.on('end', () => resolve(res.statusCode ?? 0));
+      });
+      req.on('error', reject); req.end();
+    });
+    const settled = (p: Promise<number>) => Promise.race([p, new Promise<string>(resolve => setTimeout(() => resolve('pending'), 50))]);
+    try {
+      expect(VISITOR_IN_FLIGHT).toBeLessThan((ACTIVE_READS + WAITING_READS) / 2);
+      const held = Array.from({ length: VISITOR_IN_FLIGHT }, () => call('203.0.113.7'));
+      await vi.waitFor(() => expect(upstream).toHaveBeenCalledTimes(ACTIVE_READS));
+      expect(await call('203.0.113.7')).toBe(429);
+      // Another visitor still gets a place in the queue.
+      const other = call('198.51.100.1');
+      expect(await settled(other)).toBe('pending');
+      // Finished reads free their places again.
+      while (pending.length) { pending.shift()?.(); await new Promise(resolve => setTimeout(resolve, 5)); }
+      for (const status of await Promise.all([...held, other])) expect(status).toBe(200);
+      const again = call('203.0.113.7');
+      await vi.waitFor(() => expect(pending.length).toBe(1));
+      pending.shift()?.();
+      expect(await again).toBe(200);
+    } finally {
+      for (const release of pending) release();
+      vi.unstubAllGlobals(); agent.destroy(); server.closeAllConnections();
       await new Promise<void>(resolve => server.close(() => resolve()));
     }
   });

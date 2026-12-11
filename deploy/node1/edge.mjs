@@ -43,13 +43,18 @@ export function createReadQueue(timeoutMs = 10_000) {
     });
   };
 }
-// Per-visitor token buckets, so one visitor cannot fill the shared queue
-// above and turn every other visitor away. A live home page sends about 30
-// reads together every 10 seconds (3 a second per tab), so 120 at once and
-// 20 a second leave room for about six open tabs, while one visitor holds at
-// most about a fifth of the gateway's measured capacity. Least recently seen
-// visitors are forgotten past VISITORS, so memory stays bounded; a forgotten
-// visitor only starts again from a full bucket.
+// Two limits per visitor, so one visitor cannot fill the shared queue above
+// and turn every other visitor away. A rate alone cannot: reads that wait on
+// a slow upstream stay outstanding however few arrive each second.
+// - Outstanding reads: at most VISITOR_IN_FLIGHT serving or waiting at once,
+//   less than half of the ACTIVE_READS + WAITING_READS places. A live home
+//   page sends about 30 reads together, so one page load fits.
+// - Rate: a token bucket of 120 refilled at 20 a second. The home page
+//   repeats its 30 reads every 10 seconds (3 a second per tab), so this
+//   leaves room for about six open tabs. Least recently seen visitors are
+//   forgotten past VISITORS, so memory stays bounded; a forgotten visitor
+//   only starts again from a full bucket.
+export const VISITOR_IN_FLIGHT = 32;
 export const VISITOR_BURST = 120;
 export const VISITOR_PER_SECOND = 20;
 export const VISITORS = 10_000;
@@ -84,9 +89,12 @@ export function walletUpstream(env) {
   }
   return value.replace(/\/$/, '');
 }
-export function edgeHandler(env = process.env) {
+export function edgeHandler(env = process.env, now = () => Date.now()) {
   const admit = createReadQueue();
-  const limit = createVisitorLimiter();
+  const limit = createVisitorLimiter(now);
+  // Outstanding reads per named visitor; an entry is removed at zero, so
+  // this holds at most the reads in flight.
+  const outstanding = new Map();
   const wallet = walletUpstream(env);
   return async (req, res) => {
     const respond = async (status, text, extra = {}) => {
@@ -105,11 +113,18 @@ export function edgeHandler(env = process.env) {
     const visitor = String(req.headers['x-toscan-client-ip'] ?? '');
     const named = isIP(visitor) !== 0;
     if (named) {
-      const wait = limit(visitor);
+      const busy = (outstanding.get(visitor) ?? 0) >= VISITOR_IN_FLIGHT;
+      const wait = busy ? 1 : limit(visitor);
       if (wait > 0) { req.resume(); await respond(429, '{}', { 'Retry-After': String(wait) }); return; }
+      outstanding.set(visitor, (outstanding.get(visitor) ?? 0) + 1);
     }
+    const settle = () => {
+      if (!named) return;
+      const left = (outstanding.get(visitor) ?? 1) - 1;
+      if (left > 0) outstanding.set(visitor, left); else outstanding.delete(visitor);
+    };
     const release = await admit(res);
-    if (!release) { await respond(503, '{}'); return; }
+    if (!release) { settle(); await respond(503, '{}'); return; }
     try {
       const url = new URL(req.url, 'http://localhost');
       const kind = route(url.pathname, req.method);
@@ -149,11 +164,11 @@ export function edgeHandler(env = process.env) {
       const payload = Buffer.concat(body, length); body = [];
       await respond(upstream.status, payload);
     } catch (error) { await respond(error.code === 'ENOENT' ? 404 : 502, '{}'); }
-    finally { release(); }
+    finally { release(); settle(); }
   };
 }
-export function createEdgeServer(env = process.env) {
-  const server = createServer({ requestTimeout: 20000, headersTimeout: 10000, maxHeaderSize: 8192 }, edgeHandler(env));
+export function createEdgeServer(env = process.env, now = () => Date.now()) {
+  const server = createServer({ requestTimeout: 20000, headersTimeout: 10000, maxHeaderSize: 8192 }, edgeHandler(env, now));
   server.maxConnections = ACTIVE_READS + WAITING_READS + 4; // Active reads, waiters and four header readers.
   server.setTimeout(30_000, socket => socket.destroy());
   return server;
