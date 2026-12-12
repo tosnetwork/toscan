@@ -166,6 +166,72 @@ describe('native deployment boundaries', () => {
     expect(await read(join(dir, 'hosts'), 'utf8')).toBe('primary ');
   });
 
+  it('Worker reads the standby health paths from the standby alone, never the primary', async () => {
+    const primary = { fetch: vi.fn(async () => new Response('{"from":"primary"}')) };
+    const standby = { fetch: vi.fn(async () => new Response('{"from":"standby"}')) };
+    const env = { ORIGIN_VPC: primary, ORIGIN_VPC_STANDBY: standby, ASSETS: { fetch: vi.fn() } };
+    for (const [path, target] of [['/standby/data/host-health.v1.json', '/data/host-health.v1.json'], ['/standby/tos-service-api/explorer/status', '/tos-service-api/explorer/status']]) {
+      standby.fetch.mockClear();
+      const response = await worker.fetch(new Request(`https://scan.example${path}?x=1`, { headers: { 'CF-Connecting-IP': '203.0.113.7', Cookie: 'a=b' } }), env);
+      expect(response.status).toBe(200);
+      expect(await response.text()).toBe('{"from":"standby"}');
+      expect(response.headers.get('Cache-Control')).toBe('no-store');
+      // Only the fixed target path and the visitor (for the gateway's
+      // per-visitor limits); no query or cookie.
+      const [url, init] = standby.fetch.mock.calls[0]! as unknown as [string, RequestInit];
+      expect(url).toBe(`http://127.0.0.1:18083${target}`);
+      expect(init.headers).toEqual({ 'X-Toscan-Client-Ip': '203.0.113.7' });
+    }
+    expect(primary.fetch).not.toHaveBeenCalled();
+    // A failing standby is reported as such, not replaced by the primary.
+    standby.fetch.mockImplementationOnce(async () => { throw new TypeError('Network connection lost'); });
+    expect((await worker.fetch(new Request('https://scan.example/standby/data/host-health.v1.json'), env)).status).toBe(502);
+    standby.fetch.mockImplementationOnce(async () => new Response('{}', { status: 503 }));
+    expect((await worker.fetch(new Request('https://scan.example/standby/tos-service-api/explorer/status'), env)).status).toBe(503);
+    expect(primary.fetch).not.toHaveBeenCalled();
+    // The gateway's per-visitor refusal reaches the caller with its wait.
+    standby.fetch.mockImplementationOnce(async () => new Response('{}', { status: 429, headers: { 'Retry-After': '3' } }));
+    const limited = await worker.fetch(new Request('https://scan.example/standby/data/host-health.v1.json', { headers: { 'CF-Connecting-IP': '203.0.113.7' } }), env);
+    expect(limited.status).toBe(429);
+    expect(limited.headers.get('Retry-After')).toBe('3');
+    // Reads only, and nothing without a standby.
+    expect((await worker.fetch(new Request('https://scan.example/standby/data/host-health.v1.json', { method: 'POST', body: '{}' }), env)).status).toBe(405);
+    expect((await worker.fetch(new Request('https://scan.example/standby/data/host-health.v1.json'), { ORIGIN_VPC: primary, ASSETS: env.ASSETS })).status).toBe(404);
+    expect(primary.fetch).not.toHaveBeenCalled();
+    // Any other path under /standby/ is an ordinary app route, not a probe.
+    env.ASSETS.fetch.mockResolvedValue(new Response('<html>shell</html>', { headers: { 'Content-Type': 'text/html' } }));
+    await worker.fetch(new Request('https://scan.example/standby/tos-rpc/getMasterchainInfo'), env);
+    expect(standby.fetch).toHaveBeenCalledTimes(4);
+  });
+
+  it('a visitor reading the standby health paths is held to the gateway per-visitor limit', async () => {
+    // The real Worker in front of the real gateway, with a fixed clock.
+    const { edgeHandler } = await import('./edge.mjs');
+    const dir = await mkdtemp(join(tmpdir(), 'standby-limit-'));
+    await writeFile(join(dir, 'host-health.v1.json'), '{"ok":true}');
+    const handler = edgeHandler({ PUBLIC_DIRECTORY: dir }, () => 1_000_000);
+    const gateway = { fetch: async (url: string, init: { headers?: Record<string, string> } = {}) => {
+      const { createServer } = await import('node:http');
+      const server = createServer(handler);
+      await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+      const port = (server.address() as { port: number }).port;
+      try {
+        const response = await fetch(url.replace('http://127.0.0.1:18083', `http://127.0.0.1:${port}`), { headers: init.headers });
+        return new Response(await response.arrayBuffer(), { status: response.status, headers: response.headers });
+      } finally { await new Promise((resolve) => server.close(resolve)); }
+    } };
+    const env = { ORIGIN_VPC: { fetch: vi.fn() }, ORIGIN_VPC_STANDBY: gateway, ASSETS: { fetch: vi.fn() } };
+    const statuses: number[] = [];
+    for (let index = 0; index < 121; index++) {
+      const response = await worker.fetch(new Request('https://scan.example/standby/data/host-health.v1.json', { headers: { 'CF-Connecting-IP': '203.0.113.7' } }), env);
+      statuses.push(response.status);
+    }
+    expect(statuses.slice(0, 120).every((status) => status === 200)).toBe(true);
+    expect(statuses[120]).toBe(429);
+    // Another visitor is unaffected.
+    expect((await worker.fetch(new Request('https://scan.example/standby/data/host-health.v1.json', { headers: { 'CF-Connecting-IP': '198.51.100.9' } }), env)).status).toBe(200);
+  });
+
   it('Worker sends a read to the standby origin when the primary is unreachable or failing, and only then', async () => {
     vi.useFakeTimers();
     const unreachable = () => Promise.reject(new TypeError('Network connection lost'));

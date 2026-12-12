@@ -38,6 +38,7 @@ concurrency:
 
 env:
   TOSCAN_MONITOR_ORIGIN: ${{ inputs.origin || vars.TOSCAN_MONITOR_ORIGIN || 'https://testnet-explorer.tos.network' }}
+  TOSCAN_MONITOR_STANDBY: ${{ !inputs.origin && vars.TOSCAN_MONITOR_STANDBY || '0' }}
 
 jobs:
   check:

@@ -56,6 +56,39 @@ describe("public explorer monitor", () => {
     expect(calls).toEqual(["/", "/tos-service-api/explorer/status", "/data/host-health.v1.json", "/tos-rpc/getMasterchainInfo"]);
   });
 
+  it("checks the standby's freshness and host health only when asked, and names its failures as the standby's", async () => {
+    const standby = {
+      "/standby/tos-service-api/explorer/status": [Response.json(status({ latest_indexed_at: seconds - 7, masterchain_lag: 2 }))],
+      "/standby/data/host-health.v1.json": [Response.json({ schema: 1, generated_at: seconds - 30, ok: true, problems: [] })],
+    };
+    const off = site({ ...healthy(), ...standby });
+    expect((await run(off.fetch)).failures).toEqual([]);
+    expect(off.calls.some((path) => path.startsWith("/standby/"))).toBe(false);
+
+    const on = site({ ...healthy(), ...standby });
+    const healthyRun = await run(on.fetch, { standby: true });
+    expect(healthyRun.failures).toEqual([]);
+    expect(healthyRun.figures).toMatchObject({ indexAgeSeconds: 5, standbyIndexAgeSeconds: 7, standbyProjectionLag: 2, standbyHostHealthAgeSeconds: 30, hostHealthAgeSeconds: 60 });
+
+    // A stalled standby, or one whose host reports a problem, fails the run.
+    const broken = site({
+      ...healthy(),
+      "/standby/tos-service-api/explorer/status": [Response.json(status({ latest_indexed_at: seconds - 900 }))],
+      "/standby/data/host-health.v1.json": [Response.json({ schema: 1, generated_at: seconds - 30, ok: false, problems: ["toscan-query: failed"] })],
+    });
+    const failed = await run(broken.fetch, { standby: true });
+    expect(failed.failures).toEqual([
+      "standby explorer status: newest indexed block is 900 s old (limit 300 s)",
+      "standby host health: toscan-query: failed",
+    ]);
+    // An unreachable standby (no binding, or its tunnel down) fails as well.
+    const missing = site(healthy());
+    expect((await run(missing.fetch, { standby: true })).failures).toEqual([
+      "standby explorer status: HTTP 404",
+      "standby host health: HTTP 404",
+    ]);
+  });
+
   it("rides out a short outage but reports one that lasts", async () => {
     const blip = site({ ...healthy(), "/": [new TypeError("fetch failed"), new Response("", { status: 502 }), new Response("TOSCAN")] });
     expect((await run(blip.fetch)).failures).toEqual([]);

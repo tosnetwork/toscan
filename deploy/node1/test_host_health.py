@@ -38,6 +38,10 @@ def cache(age_seconds):
 def systemctl(states):
     def run(args, **_kwargs):
         if args[0] == "busctl":
+            if args[3] == "/org/freedesktop/systemd1/unit/toscan_2dbackup_2eservice":
+                assert args[4:6] == ["org.freedesktop.systemd1.Service", "ExecMainStartTimestamp"], args
+                value = states.get(("toscan-backup.service", "ExecMainStartTimestamp"), 0)
+                return SimpleNamespace(returncode=0, stdout=f"t {value}\n")
             assert args[3] == "/org/freedesktop/systemd1/unit/toscan_2dbackup_2etimer", args
             value = states.get(("toscan-backup.timer", "LastTriggerUSec"), (NOW - 3600) * 1_000_000)
             if value is None:
@@ -118,6 +122,14 @@ class Collect(unittest.TestCase):
         overdue = self.collect(states={("toscan-backup.timer", "LastTriggerUSec"): (NOW - 27 * 3600) * 1_000_000})
         self.assertIn("toscan-backup: last run 27 h ago (limit 26 h)", overdue["problems"])
         self.assertTrue(self.collect(states={("toscan-backup.timer", "LastTriggerUSec"): (NOW - 25 * 3600) * 1_000_000})["ok"])
+        # A backup run by hand counts, on a host whose timer has not fired yet
+        # and after an overdue timer run alike; a stale one does not.
+        by_hand = self.collect(states={("toscan-backup.timer", "LastTriggerUSec"): 0, ("toscan-backup.service", "ExecMainStartTimestamp"): (NOW - 600) * 1_000_000})
+        self.assertTrue(by_hand["ok"], by_hand["problems"])
+        after_overdue = self.collect(states={("toscan-backup.timer", "LastTriggerUSec"): (NOW - 27 * 3600) * 1_000_000, ("toscan-backup.service", "ExecMainStartTimestamp"): (NOW - 600) * 1_000_000})
+        self.assertTrue(after_overdue["ok"], after_overdue["problems"])
+        stale = self.collect(states={("toscan-backup.timer", "LastTriggerUSec"): 0, ("toscan-backup.service", "ExecMainStartTimestamp"): (NOW - 30 * 3600) * 1_000_000})
+        self.assertIn("toscan-backup: last run 30 h ago (limit 26 h)", stale["problems"])
         unscheduled = self.collect(states={("toscan-backup.timer", "ActiveState"): "inactive"})
         self.assertEqual(unscheduled["problems"], ["toscan-backup.timer: inactive, so no backup is scheduled"])
         # An ordinary run in progress is fine; a failed one is not.
