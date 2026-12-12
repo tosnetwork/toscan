@@ -1,6 +1,6 @@
 import Fastify, { type FastifyError, type FastifyInstance } from "fastify";
 import type { QueryResultRow } from "pg";
-import { BLOCK_HASH_SUGGEST_SQL, COUNTED_TABLES, ProjectionDb, STATUS_CHECKPOINTS_SQL, parseContractIndex, parseDnsZone, type DnsZoneStatus } from "./db.js";
+import { BLOCK_HASH_SUGGEST_SQL, BLOCK_SEQNO_SUGGEST_SQL, COUNTED_TABLES, ProjectionDb, STATUS_CHECKPOINTS_SQL, parseContractIndex, parseDnsZone, type DnsZoneStatus } from "./db.js";
 import { Metrics } from "./metrics.js";
 import { CONTRACT_KINDS } from "./projector.js";
 
@@ -1192,7 +1192,7 @@ export function buildServer(
       db.pool.query("SELECT hash,account,lt::text FROM explorer_transactions WHERE lower(hash) LIKE $1 ORDER BY indexed_at DESC LIMIT 3", [prefix]),
       db.pool.query("SELECT DISTINCT ON (hash) hash,kind,source,destination FROM explorer_messages WHERE lower(hash) LIKE $1 ORDER BY hash,created_lt DESC LIMIT 3", [prefix]),
       /^\d{1,10}$/.test(q) && Number(q) <= MAX_SEQNO
-        ? db.pool.query("SELECT workchain,shard::text,seqno,root_hash FROM explorer_blocks WHERE seqno=$1 ORDER BY workchain,shard LIMIT 3", [Number(q)])
+        ? db.pool.query(BLOCK_SEQNO_SUGGEST_SQL, [Number(q)])
         : /^\d+$/.test(q) ? Promise.resolve({ rows: [] as QueryResultRow[] })
         : db.pool.query(BLOCK_HASH_SUGGEST_SQL, [prefix]),
       db.pool.query("SELECT address,compiler,repository_url FROM explorer_contract_verifications WHERE address LIKE $1 ORDER BY verified_at DESC LIMIT 3", [prefix]),
