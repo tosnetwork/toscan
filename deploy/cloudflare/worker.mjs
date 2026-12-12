@@ -116,10 +116,18 @@ export default {
         if (request.method !== 'GET') response = new Response('Method not allowed', { status: 405 });
         else if (!env.ORIGIN_VPC_STANDBY) response = new Response('Not found', { status: 404 });
         else {
-          const upstream = await env.ORIGIN_VPC_STANDBY.fetch(`http://127.0.0.1:18083${probe}`, { method: 'GET', redirect: 'manual', signal: AbortSignal.timeout(ORIGIN_TIMEOUT_MS) });
+          // The visitor is named as on every other read, so the gateway's
+          // per-visitor limits apply to these paths too.
+          const headers = {};
+          const visitor = request.headers.get('CF-Connecting-IP');
+          if (visitor) headers['X-Toscan-Client-Ip'] = visitor;
+          const upstream = await env.ORIGIN_VPC_STANDBY.fetch(`http://127.0.0.1:18083${probe}`, { method: 'GET', headers, redirect: 'manual', signal: AbortSignal.timeout(ORIGIN_TIMEOUT_MS) });
+          const relayed = { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' };
+          const retry = upstream.headers.get('Retry-After') ?? '';
+          if (upstream.status === 429 && /^[0-9]{1,4}$/.test(retry)) relayed['Retry-After'] = retry;
           response = upstream.status >= 300 && upstream.status < 400
             ? new Response('Bad gateway', { status: 502 })
-            : new Response(upstream.body, { status: upstream.status, headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' } });
+            : new Response(upstream.body, { status: upstream.status, headers: relayed });
         }
       } else if (kind === 'method') response = new Response('Method not allowed', { status: 405 });
       else if (kind) {
