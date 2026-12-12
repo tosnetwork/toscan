@@ -294,6 +294,14 @@ through the tunnel and sends no Access headers. Without the binding it uses the
 Access-protected `ORIGIN` exactly as before. Workers VPC is an open beta; the
 Access topology of TESTNET-NODE1.md remains the fallback.
 
+A successful explorer read (`/tos-service-api/explorer/...`, status 200) is kept
+in the serving Cloudflare location's cache for `EDGE_CACHE_SECONDS` (5 s) and
+answered from there until it expires; browsers still receive `no-store`. Node
+RPC reads, `/healthz`, the `/data/` files, the standby probes and every non-200
+answer always go to the origin. Freshness figures read through the Worker,
+including the monitor's, can therefore be up to 5 s older than the origin's,
+and an origin outage is visible on a cached URL up to 5 s later.
+
 ### Standby origin
 
 A second host can serve as a standby: the same explorer services with their

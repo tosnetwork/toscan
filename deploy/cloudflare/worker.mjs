@@ -98,6 +98,16 @@ async function sendToOrigins(origins, path, init) {
   }
 }
 class TooLarge extends Error {}
+// Explorer reads are public: no credential, cookie or visitor detail reaches
+// the origin except the visitor's address, used only for rate limits, so an
+// answer does not depend on who asked. A successful one is kept in this
+// Cloudflare location's cache for a few seconds; repeated reads of the same
+// list or status then skip the round trip to the origin, which is where the
+// slow tail of an API read is spent. Browsers still get no-store. Freshness
+// is measured in tens of seconds, so a few seconds more is well inside it.
+export const EDGE_CACHE_SECONDS = 5;
+const edgeCache = () => globalThis.caches?.default;
+const edgeCacheKey = (url) => new Request(url.toString(), { method: 'GET' });
 const CONDITIONAL_HEADERS = ['If-None-Match', 'If-Modified-Since', 'If-Match', 'If-Unmodified-Since', 'If-Range', 'Range'];
 /** The app shell request, without anything that could make the answer partial or a 304. */
 function shellRequest(url, request) {
@@ -106,7 +116,7 @@ function shellRequest(url, request) {
   return new Request(new URL('/', url), { method: request.method, headers });
 }
 export default {
-  async fetch(request, env) {
+  async fetch(request, env, ctx) {
     const url = new URL(request.url);
     const kind = route(url.pathname, request.method);
     let response;
@@ -154,14 +164,23 @@ export default {
         // it again.
         const body = request.method === 'POST' ? await readBounded(request.body) : undefined;
         if (body === null) throw new TooLarge();
-        const upstream = await sendToOrigins(origins, `${url.pathname}${url.search}`, { method: request.method, body, headers, redirect: 'manual' });
+        const cache = kind === 'query' ? edgeCache() : undefined;
+        const cached = cache ? await cache.match(edgeCacheKey(url)).catch(() => undefined) : undefined;
+        const upstream = cached ?? await sendToOrigins(origins, `${url.pathname}${url.search}`, { method: request.method, body, headers, redirect: 'manual' });
         if (upstream.status >= 300 && upstream.status < 400) throw new Error('origin redirect');
         const relayed = { 'Content-Type': kind === 'health' ? 'text/plain' : 'application/json', 'Cache-Control': 'no-store' };
+        if (cache && !cached && upstream.status === 200) {
+          const [kept, sent] = upstream.body ? upstream.body.tee() : [null, null];
+          const store = cache.put(edgeCacheKey(url), new Response(kept, { status: 200, headers: { 'Content-Type': 'application/json', 'Cache-Control': `max-age=${EDGE_CACHE_SECONDS}` } })).catch(() => {});
+          if (ctx?.waitUntil) ctx.waitUntil(store);
+          response = new Response(sent, { status: 200, headers: relayed });
+        } else {
         // The gateway's per-visitor limit says when to try again; only a
         // whole number of seconds is passed on.
         const retry = upstream.headers.get('Retry-After') ?? '';
         if (upstream.status === 429 && /^[0-9]{1,4}$/.test(retry)) relayed['Retry-After'] = retry;
         response = new Response(upstream.body, { status: upstream.status, headers: relayed });
+        }
       } else if (url.pathname.startsWith('/tos-service-api/explorer/')) {
         // A path the allow-list refuses (empty, or with characters no
         // identifier uses) can only come from input that is no identifier. Answer in the query service's own shape so the
