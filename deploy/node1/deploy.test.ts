@@ -322,6 +322,20 @@ describe('native deployment boundaries', () => {
       expect(await readFile(join(out, `toscan-${name}.service`), 'utf8')).toContain(`ExecStartPre=/usr/bin/python3 /opt/toscan/releases/60cd8be8c6f40201e70c3a457e3ebb035810dfbf/deploy/node1/check_ports.py ${name}`);
     }
     expect(await readFile(join(out, 'postgresql-16-main.conf'), 'utf8')).toContain('check_ports.py database');
+    // The database keeps its working set in memory, inside the explorer's
+    // ceiling, which still leaves the node most of the host.
+    const bytes = (text: string, key: string) => {
+      const match = new RegExp(`^${key}=(\\d+)([MG])$`, 'm').exec(text);
+      if (!match) throw new Error(`${key} missing`);
+      return Number(match[1]) * (match[2] === 'G' ? 1024 : 1);
+    };
+    const database = await readFile(join(out, 'postgresql-16-main.conf'), 'utf8');
+    const slice = await readFile(join(out, 'toscan.slice'), 'utf8');
+    expect(bytes(database, 'MemoryHigh')).toBeGreaterThanOrEqual(3072);
+    expect(bytes(database, 'MemoryMax')).toBeGreaterThan(bytes(database, 'MemoryHigh'));
+    expect(bytes(slice, 'MemoryHigh')).toBeGreaterThan(bytes(database, 'MemoryMax'));
+    expect(bytes(slice, 'MemoryMax')).toBeLessThanOrEqual(6144);
+    expect(await readFile(join(out, 'postgresql.conf'), 'utf8')).toContain('effective_cache_size = 3GB');
     const backup = await readFile(join(out, 'toscan-backup.service'), 'utf8');
     expect(backup).toContain('ExecStart=/usr/bin/python3 /opt/toscan/releases/60cd8be8c6f40201e70c3a457e3ebb035810dfbf/deploy/node1/backup.py');
     expect(backup).toContain('Type=oneshot');
