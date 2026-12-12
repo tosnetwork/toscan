@@ -1,6 +1,6 @@
 import Fastify, { type FastifyError, type FastifyInstance } from "fastify";
 import type { QueryResultRow } from "pg";
-import { BLOCK_HASH_SUGGEST_SQL, ProjectionDb, parseContractIndex, parseDnsZone, type DnsZoneStatus } from "./db.js";
+import { BLOCK_HASH_SUGGEST_SQL, ProjectionDb, STATUS_CHECKPOINTS_SQL, parseContractIndex, parseDnsZone, type DnsZoneStatus } from "./db.js";
 import { Metrics } from "./metrics.js";
 import { CONTRACT_KINDS } from "./projector.js";
 
@@ -354,15 +354,15 @@ export function buildServer(
   app.get("/explorer/status", async () => {
     const [counts, checkpoints] = await Promise.all([
       statusCounts("counts", async () => (await db.pool.query(`SELECT
-        (SELECT count(*) FROM explorer_blocks)::int blocks,
-        (SELECT count(*) FROM explorer_transactions)::int transactions,
+        (SELECT n FROM explorer_row_counts WHERE table_name = 'explorer_blocks')::int blocks,
+        (SELECT n FROM explorer_row_counts WHERE table_name = 'explorer_transactions')::int transactions,
         (SELECT count(*) FROM explorer_contracts)::int contracts,
         (SELECT count(*) FROM explorer_assets)::int assets,
         (SELECT max(indexed_at) FROM explorer_blocks) latest_indexed_at,
         (SELECT value FROM projection_meta WHERE key = 'contract_index') contract_index,
         (SELECT value FROM projection_meta WHERE key = 'dns_zone') dns_zone,
         (SELECT value FROM projection_meta WHERE key = 'master_seqno') master_seqno`)).rows),
-      statusCounts("checkpoints", async () => (await db.pool.query("SELECT workchain, shard::text, max(seqno)::int seqno FROM explorer_blocks GROUP BY workchain,shard ORDER BY workchain,shard")).rows),
+      statusCounts("checkpoints", async () => (await db.pool.query(STATUS_CHECKPOINTS_SQL)).rows),
     ]);
     const count = counts[0]!;
     // Read with the counts (same cache, same query): committed by the lease

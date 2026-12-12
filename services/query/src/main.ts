@@ -80,3 +80,6 @@ await app.listen({
   host: process.env.QUERY_HOST ?? "0.0.0.0",
   port: Number(process.env.QUERY_PORT ?? 8081),
 });
+// Fill the status cache now, so the first visitors after a restart are not
+// the ones who wait for it. A failure here is only a missed head start.
+void app.inject({ method: "GET", url: "/explorer/status" }).catch(() => undefined);
