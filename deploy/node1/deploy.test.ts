@@ -336,8 +336,8 @@ describe('native deployment boundaries', () => {
     expect(bytes(slice, 'MemoryHigh')).toBeGreaterThan(bytes(database, 'MemoryMax'));
     expect(bytes(slice, 'MemoryMax')).toBeLessThanOrEqual(6144);
     expect(await readFile(join(out, 'postgresql.conf'), 'utf8')).toContain('effective_cache_size = 3GB');
-    // The node's priority is the slice's low weight; quotas only cap idle
-    // cores, and the explorer's units fit inside the slice's.
+    // The slice keeps its low weight under contention, its CPU ceiling stays
+    // bounded, and the busiest explorer units fit inside it.
     const quota = (text: string) => Number(/^CPUQuota=(\d+)%$/m.exec(text)?.[1]);
     expect(slice).toMatch(/^CPUWeight=10$/m);
     expect(quota(slice)).toBeLessThanOrEqual(300);

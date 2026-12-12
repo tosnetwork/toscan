@@ -89,12 +89,12 @@ UMask=0077
     for name, (user, command, limits) in units.items():
         content = f"[Unit]\nDescription=TOSCAN {name}\nAfter=network-online.target\nWants=network-online.target\nStartLimitIntervalSec=300\nStartLimitBurst=10\n\n[Service]\nUser={user}\nGroup={user}\nWorkingDirectory={release}\nExecStartPre=/usr/bin/python3 {release}/deploy/node1/check_ports.py {name}\nExecStart={command}\n{common}{limits}\n[Install]\nWantedBy=multi-user.target\n"
         (output / f"toscan-{name}.service").write_text(content)
-    # The node keeps priority through weight, not a fixed ceiling: the slice
-    # has CPUWeight=10 against the node's default 100, so under contention the
-    # node gets about ten times the explorer's share. The quotas only cap use
-    # of otherwise idle cores. At 60% PostgreSQL was throttled in 71% of its
-    # periods, and at 50% and 25% Query and the gateway were throttled under
-    # load while the host had cores idle.
+    # The quotas are hard CPU-time ceilings. Under contention the slice's
+    # CPUWeight=10, against system.slice's default 100, favours the host's
+    # other services as a group (the node, and on some hosts the DHT and
+    # wallet index); it sets no ratio for the node alone. At 60% PostgreSQL
+    # was throttled in 71% of its periods, and at 50% and 25% Query and the
+    # gateway were throttled under load while the host had cores idle.
     (output / "toscan.slice").write_text(
         "[Unit]\nDescription=Explorer resource ceiling; TOS node has priority\n\n[Slice]\nMemoryHigh=5G\nMemoryMax=5632M\nMemorySwapMax=0\nCPUQuota=250%\nCPUWeight=10\nIOWeight=10\n"
     )
