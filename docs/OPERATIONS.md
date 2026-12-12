@@ -40,6 +40,9 @@ Capacity controls:
 - `QUERY_DB_POOL_SIZE` (default `20`): PostgreSQL connections per query replica;
 - `QUERY_POLL_MS` (default `1000`): delay between projection cycles;
 - `QUERY_CONTRACT_SYNC_MS` (default `30000`): contract-state refresh interval;
+  the dedicated testnet hosts use `15000`. Contract and holding data lag the chain by the
+  source's own scan delay (24–33 s measured) plus this interval and a cycle of about 5 s;
+  at 15 s that stays under 60 s. Node reads remain bounded by `QUERY_RPC_REQUESTS_PER_SECOND`.
 - `QUERY_ASSET_SCAN_BATCH` (default `16`): changed accounts scanned for Token/NFT positions per cycle;
 - `QUERY_READY_MAX_LAG` (default `2`): maximum masterchain lag accepted by readiness;
 - `QUERY_READY_MAX_STALE_SECONDS` (default `30`): maximum age of the last healthy cycle;
