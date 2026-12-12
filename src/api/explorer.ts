@@ -142,6 +142,7 @@ function page<T>(response: ListResponse<T>, complete = true): Page<T> {
     limit: response.limit,
     complete,
     nextCursor: response.next_cursor,
+    totalIsLowerBound: response.total_is_lower_bound === true,
   };
 }
 
@@ -1034,6 +1035,7 @@ export async function getAccount(address: string): Promise<AccountDetail> {
       nfts,
       indexedTransactions: indexedTransactions.items,
       indexedTransactionTotal: indexedTransactions.total,
+      indexedTransactionTotalIsLowerBound: indexedTransactions.totalIsLowerBound === true,
     };
   }, () => getPreviewAccount(address));
 }

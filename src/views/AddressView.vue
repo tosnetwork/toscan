@@ -55,7 +55,7 @@ const fingerprint = computed(() => data.value ? JSON.stringify([data.value.info.
         </section>
         <section class="surface account-details-card">
           <div class="tabs" role="tablist" aria-label="Address details">
-            <button v-for="item in ([['activity', 'Wallet events'], ['transactions', 'Transactions'], ['assets', 'Assets'], ['authority', 'Authority'], ['raw', 'Raw state']] as const)" :key="item[0]" type="button" role="tab" :aria-selected="tab === item[0]" @click="tab = item[0]">{{ item[1] }}<span v-if="item[0] === 'activity'">{{ data.events.length }}</span><span v-else-if="item[0] === 'transactions'">{{ data.indexedTransactionTotal }}</span></button>
+            <button v-for="item in ([['activity', 'Wallet events'], ['transactions', 'Transactions'], ['assets', 'Assets'], ['authority', 'Authority'], ['raw', 'Raw state']] as const)" :key="item[0]" type="button" role="tab" :aria-selected="tab === item[0]" @click="tab = item[0]">{{ item[1] }}<span v-if="item[0] === 'activity'">{{ data.events.length }}</span><span v-else-if="item[0] === 'transactions'">{{ data.indexedTransactionTotal }}{{ data.indexedTransactionTotalIsLowerBound ? "+" : "" }}</span></button>
           </div>
           <div v-if="tab === 'activity'" class="event-list" role="tabpanel">
             <article v-for="event in data.events" :key="event.event_id" class="event-row">
@@ -70,7 +70,7 @@ const fingerprint = computed(() => data.value ? JSON.stringify([data.value.info.
             <LoadState :loading="transactionsLoading" :error="transactionsError" :empty="!transactionPage?.items.length" @retry="refreshTransactions">
               <TransactionRows v-if="transactionPage?.items.length" :transactions="transactionPage.items" />
             </LoadState>
-            <PaginationBar v-if="transactionPage" :total="transactionPage.total" :offset="transactionPagination.offset.value" :limit="transactionPage.limit" :complete="transactionPage.complete" cursor-mode :next-cursor="transactionPage.nextCursor" @navigate="(direction) => transactionPagination.navigate(direction, transactionPage?.nextCursor)" />
+            <PaginationBar v-if="transactionPage" :total="transactionPage.total" :total-is-lower-bound="transactionPage.totalIsLowerBound" :rows="transactionPage.items.length" :offset="transactionPagination.offset.value" :limit="transactionPage.limit" :complete="transactionPage.complete" cursor-mode :next-cursor="transactionPage.nextCursor" @navigate="(direction) => transactionPagination.navigate(direction, transactionPage?.nextCursor)" />
           </div>
           <div v-else-if="tab === 'assets'" class="tab-panel" role="tabpanel">
             <h2>Indexed assets</h2><p class="panel-copy">Ownership entries are state-verified by the node wallet index. Live token balances require the respective contract getter.</p>

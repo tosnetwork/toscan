@@ -90,7 +90,7 @@ UMask=0077
         content = f"[Unit]\nDescription=TOSCAN {name}\nAfter=network-online.target\nWants=network-online.target\nStartLimitIntervalSec=300\nStartLimitBurst=10\n\n[Service]\nUser={user}\nGroup={user}\nWorkingDirectory={release}\nExecStartPre=/usr/bin/python3 {release}/deploy/node1/check_ports.py {name}\nExecStart={command}\n{common}{limits}\n[Install]\nWantedBy=multi-user.target\n"
         (output / f"toscan-{name}.service").write_text(content)
     (output / "toscan.slice").write_text(
-        "[Unit]\nDescription=Explorer resource ceiling; TOS node has priority\n\n[Slice]\nMemoryHigh=3G\nMemoryMax=3584M\nMemorySwapMax=0\nCPUQuota=150%\nCPUWeight=10\nIOWeight=10\n"
+        "[Unit]\nDescription=Explorer resource ceiling; TOS node has priority\n\n[Slice]\nMemoryHigh=5G\nMemoryMax=5632M\nMemorySwapMax=0\nCPUQuota=150%\nCPUWeight=10\nIOWeight=10\n"
     )
     # Block cache for the source's archive replay. Validator packages are 0600
     # and owned by the node account, so only that account can read them; the
@@ -146,15 +146,20 @@ UMask=0077
         "[Unit]\nDescription=TOSCAN host health summary every two minutes\n\n"
         "[Timer]\nOnBootSec=1min\nOnUnitActiveSec=2min\nAccuracySec=10s\n\n[Install]\nWantedBy=timers.target\n"
     )
+    # The database's file cache counts against this cgroup. At 1280M the
+    # testnet explorer's 4.6 GB database stayed pinned at the limit and
+    # re-read about 200 GB from a disk it shares with the node, at the lowest
+    # IO weight, so cold list queries took seconds. 3G holds the working set;
+    # the node keeps about half the host.
     (output / "postgresql-16-main.conf").write_text(
-        f"[Service]\nExecStartPre=/usr/bin/python3 {release}/deploy/node1/check_ports.py database\nRestart=on-failure\nRestartSec=10\nSlice=toscan.slice\nMemoryHigh=1280M\nMemoryMax=1536M\nCPUQuota=60%\nCPUWeight=10\nIOWeight=10\nNice=15\n"
+        f"[Service]\nExecStartPre=/usr/bin/python3 {release}/deploy/node1/check_ports.py database\nRestart=on-failure\nRestartSec=10\nSlice=toscan.slice\nMemoryHigh=3G\nMemoryMax=3584M\nCPUQuota=60%\nCPUWeight=10\nIOWeight=10\nNice=15\n"
     )
     # JIT off: the queries here are short and run often. On the hourly
     # activity refresh, run every projection cycle, compiling 24 functions
     # took 1.1-1.3 s of a query that runs in 0.09-0.2 s without JIT. The
     # cluster serves only the explorer database.
     (output / "postgresql.conf").write_text(
-        "listen_addresses = '127.0.0.1'\nport = 18080\npassword_encryption = 'scram-sha-256'\nshared_buffers = 256MB\neffective_cache_size = 1GB\nwork_mem = 4MB\nmaintenance_work_mem = 64MB\nmax_connections = 30\njit = off\n"
+        "listen_addresses = '127.0.0.1'\nport = 18080\npassword_encryption = 'scram-sha-256'\nshared_buffers = 256MB\neffective_cache_size = 3GB\nwork_mem = 4MB\nmaintenance_work_mem = 64MB\nmax_connections = 30\njit = off\n"
     )
     (output / "pg_hba.conf").write_text(
         "local all postgres peer\nlocal all all peer\nhost toscan toscan 127.0.0.1/32 scram-sha-256\n"
