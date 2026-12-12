@@ -2,7 +2,7 @@ import pg from "pg";
 import type { DnsDomainHistoryItem, ExplorerAsset, ExplorerContract, ExplorerStakingResponse, GovernanceSnapshot, TokenPosition, MasterchainBundle, NftPosition, ValidatorSetSnapshot } from "./types.js";
 
 const { Pool } = pg;
-const SCHEMA_VERSION = 21;
+const SCHEMA_VERSION = 22;
 
 /** Queues the owners of known token wallets that appear in a transaction batch. */
 /** Tables whose exact row counts the database keeps in explorer_row_counts. */
@@ -598,6 +598,15 @@ export class ProjectionDb {
         // each numeric search read the whole block table.
         await client.query("CREATE INDEX IF NOT EXISTS explorer_blocks_seqno ON explorer_blocks(seqno)");
         await client.query("INSERT INTO projection_schema_migrations(version) VALUES(21)");
+      }
+      if (version < 22) {
+        // Blocks to retry for attribution, newest first, matching the retry
+        // queue's literal predicate as the fresh index matches the other.
+        // Retried blocks are old while the newest blocks are attributed or
+        // fresh, so walking the plain seqno index backwards and filtering
+        // read 1.8 million rows per claim (1.9 s on the testnet host).
+        await client.query("CREATE INDEX IF NOT EXISTS explorer_blocks_attribution_retry ON explorer_blocks(seqno DESC) WHERE workchain=-1 AND attribution_status='unavailable' AND attribution_attempts>0");
+        await client.query("INSERT INTO projection_schema_migrations(version) VALUES(22)");
       }
       await client.query("COMMIT");
     } catch (error) {
