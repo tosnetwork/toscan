@@ -10,13 +10,13 @@ describe("chain-committed PQ configuration", () => {
     expect(decodeGlobalVersion(encoded(19)).version).toBe(19);
   });
   it("shows ML-DSA-87 as a v17 verifier", () => {
-    expect(PQ_VM_SUITES.find((suite) => Number(suite.id) === 5)).toMatchObject({
+    expect(PQ_VM_SUITES.find((suite) => Number(suite.id) === 6)).toMatchObject({
       name: "ML-DSA-87",
       minimumVersion: 17,
     });
   });
   it("shows ML-DSA-65 as a v17 verifier", () => {
-    expect(PQ_VM_SUITES.find((suite) => Number(suite.id) === 6)).toMatchObject({
+    expect(PQ_VM_SUITES.find((suite) => Number(suite.id) === 5)).toMatchObject({
       name: "ML-DSA-65",
       minimumVersion: 17,
     });

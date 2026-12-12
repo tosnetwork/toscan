@@ -4,8 +4,8 @@ import { bytes, sameBlock } from "../services/query/src/pq.js";
 
 const suites = [
   { name: "mldsa44", id: 1, publicKeyBytes: 1312 },
-  { name: "mldsa65", id: 6, publicKeyBytes: 1952 },
-  { name: "mldsa87", id: 5, publicKeyBytes: 2592 },
+  { name: "mldsa65", id: 5, publicKeyBytes: 1952 },
+  { name: "mldsa87", id: 6, publicKeyBytes: 2592 },
 ];
 
 export async function readConsensusCommittee(rpc: Pick<TosRpc, "call">, block: BlockId): Promise<ValidatorSetConfig> {

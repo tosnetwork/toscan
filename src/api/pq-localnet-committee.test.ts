@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { describe, expect, it, vi } from "vitest";
 import { readConsensusCommittee, requireConsensusSuites } from "../../scripts/pq-localnet-committee.js";
 import type { ValidatorMember } from "../../services/query/src/types.js";
@@ -17,7 +18,7 @@ function member(algorithmId: number, length: number, id = algorithmId): Validato
 
 describe("native RPC committee acceptance", () => {
   const mldsa44 = member(1, 1312);
-  const mixed = [mldsa44, member(6, 1952), member(5, 2592)];
+  const mixed = [mldsa44, member(5, 1952), member(6, 2592)];
 
   it("keeps the original default and accepts an explicitly configured mixed set", () => {
     expect(requireConsensusSuites([mldsa44])).toEqual([1]);
@@ -32,9 +33,20 @@ describe("native RPC committee acceptance", () => {
     expect(() => requireConsensusSuites([mldsa44], "mldsa44,mldsa56")).toThrow(/Unknown suite/);
   });
 
-  it("rejects a key encoded with the wrong length for its registered suite", () => {
-    expect(() => requireConsensusSuites([member(1, 1952)])).toThrow(/public key/);
-  });
+  it.each([[5, 1952, "mldsa65"], [6, 2592, "mldsa87"]] as const)(
+    "binds suite %i to the expected standalone committee and key length",
+    (id, length, name) => {
+      expect(requireConsensusSuites([member(id, length)], name)).toEqual([id]);
+    },
+  );
+
+  it.each([[1, 1952], [6, 1952], [5, 2592]])(
+    "rejects suite %i with a public key of %i bytes",
+    (id, length) => {
+      expect(() => requireConsensusSuites([member(id, length)]))
+        .toThrow(/public key/);
+    },
+  );
 
   it("loads the RPC client through the standalone TypeScript runtime", () => {
     expect(() => execFileSync(process.execPath, [
@@ -55,4 +67,3 @@ describe("native RPC committee acceptance", () => {
     await expect(readConsensusCommittee(rpc, block)).rejects.toThrow("Invalid PQ response evidence");
   });
 });
-import { execFileSync } from "node:child_process";

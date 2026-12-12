@@ -102,6 +102,12 @@ compares the complete ConfigParam 34 suite set to that expectation and records
 the suites that signed the observed block separately. A certificate can reach
 quorum with only some of the suites registered in the committee.
 
+| Consensus suite | Wire ID | ConfigParam 49 admission bit |
+| --- | --- | --- |
+| ML-DSA-44 | 1 | `0x01` |
+| ML-DSA-65 | 5 | `0x04` |
+| ML-DSA-87 | 6 | `0x02` |
+
 The query projector uses one full masterchain block ID for the validator
 certificate and both the validator and governance configuration snapshots. It
 checks every echoed configuration block ID before writing its snapshot.

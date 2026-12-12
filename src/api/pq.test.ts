@@ -17,7 +17,7 @@ function client(handler: (method: string, params: Record<string, unknown>) => un
 describe("native PQ wire evidence", () => {
   it("accepts mixed ML-DSA validator signatures with exact suite lengths", () => {
     const mixed = clone(signature);
-    for (const [algorithm_id, length] of [[5, 4627], [6, 3309]] as const) {
+    for (const [algorithm_id, length, oldLabel] of [[5, 3309, 6], [6, 4627, 5]] as const) {
       const member = {
         ...mixed.signatures[0]!,
         validator_id: btoa(String.fromCharCode(algorithm_id).repeat(32)),
@@ -27,6 +27,7 @@ describe("native PQ wire evidence", () => {
       mixed.signatures.push(member);
       expect(pqSignatures(mixed, block, true).signatures.at(-1)).toEqual(member);
       expect(() => pqSignatures({ ...mixed, signatures: [{ ...member, signature: btoa("s".repeat(length - 1)) }] }, block)).toThrow();
+      expect(() => pqSignatures({ ...mixed, signatures: [{ ...member, algorithm_id: oldLabel }] }, block)).toThrow();
       expect(() => pqSignatures({ ...mixed, signatures: [{ ...member, algorithm_id: 1 }] }, block)).toThrow();
       expect(() => pqSignatures({ ...mixed, signatures: [{ ...member, algorithm_id: 255 }] }, block)).toThrow();
     }
