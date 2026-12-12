@@ -52,13 +52,13 @@ fails at the service's real bind, never silently shares a listener.
 
 | Component | MemoryHigh / MemoryMax | CPUQuota |
 | --- | --- | --- |
-| PostgreSQL | 3072 / 3584 MiB | 60% |
-| Query, including native reader children | 768 / 1024 MiB | 50% |
+| PostgreSQL | 3072 / 3584 MiB | 150% |
+| Query, including native reader children | 768 / 1024 MiB | 100% |
 | Explorer-only source index | 384 / 512 MiB | 40% |
-| Read gateway | 320 / 384 MiB | 25% |
+| Read gateway | 320 / 384 MiB | 50% |
 | Outbound tunnel | 96 / 128 MiB | 10% |
 | Archive block cache | 192 / 256 MiB | 25% |
-| Aggregate `toscan.slice` | 5120 / 5632 MiB | 150% |
+| Aggregate `toscan.slice` | 5120 / 5632 MiB | 250% |
 | Backup (daily, outside the slice) | 768 / 1024 MiB | — |
 | Host health (every two minutes, outside the slice) | — / 64 MiB | 10% |
 
@@ -66,7 +66,9 @@ PostgreSQL's file cache counts against its own limit, so the limit is sized to
 hold the database's working set: at 1280 MiB a 4.6 GB database was evicted
 continuously and re-read from the disk it shares with the node.
 
-CPU percentages are fractions of **one** core. The slice leaves at least 4.5 of
+CPU percentages are fractions of **one** core. They cap only the use of idle
+cores: the slice's CPUWeight=10, against the node's default 100, gives the node
+about ten times the explorer's share whenever both want CPU. The slice leaves at least 3.5 of
 six cores and about 6.1 GiB of 11.6 GiB RAM outside its ceiling; while the daily
 backup runs, the explorer's jobs can hold up to 6.6 GiB in all, leaving about
 5 GiB. That remainder is not reserved for the node: it is shared by the node,

@@ -336,6 +336,14 @@ describe('native deployment boundaries', () => {
     expect(bytes(slice, 'MemoryHigh')).toBeGreaterThan(bytes(database, 'MemoryMax'));
     expect(bytes(slice, 'MemoryMax')).toBeLessThanOrEqual(6144);
     expect(await readFile(join(out, 'postgresql.conf'), 'utf8')).toContain('effective_cache_size = 3GB');
+    // The node's priority is the slice's low weight; quotas only cap idle
+    // cores, and the explorer's units fit inside the slice's.
+    const quota = (text: string) => Number(/^CPUQuota=(\d+)%$/m.exec(text)?.[1]);
+    expect(slice).toMatch(/^CPUWeight=10$/m);
+    expect(quota(slice)).toBeLessThanOrEqual(300);
+    expect(quota(database)).toBeGreaterThanOrEqual(100);
+    expect(quota(database)).toBeLessThan(quota(slice));
+    expect(quota(await readFile(join(out, 'toscan-query.service'), 'utf8'))).toBeGreaterThanOrEqual(100);
     const backup = await readFile(join(out, 'toscan-backup.service'), 'utf8');
     expect(backup).toContain('ExecStart=/usr/bin/python3 /opt/toscan/releases/60cd8be8c6f40201e70c3a457e3ebb035810dfbf/deploy/node1/backup.py');
     expect(backup).toContain('Type=oneshot');
