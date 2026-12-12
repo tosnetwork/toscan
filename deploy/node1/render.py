@@ -63,7 +63,7 @@ UMask=0077
         "query": (
             "toscan",
             f"{tools}/node {release}/services/query/dist/main.js",
-            "MemoryHigh=768M\nMemoryMax=1G\nCPUQuota=50%\nEnvironmentFile=/etc/toscan/query.env\n",
+            "MemoryHigh=768M\nMemoryMax=1G\nCPUQuota=100%\nEnvironmentFile=/etc/toscan/query.env\n",
         ),
         "source": (
             "toscan-source",
@@ -73,7 +73,7 @@ UMask=0077
         "edge": (
             "toscan-edge",
             f"{tools}/node {release}/deploy/node1/edge.mjs",
-            "MemoryHigh=320M\nMemoryMax=384M\nCPUQuota=25%\nEnvironmentFile=/etc/toscan/edge.env\n",
+            "MemoryHigh=320M\nMemoryMax=384M\nCPUQuota=50%\nEnvironmentFile=/etc/toscan/edge.env\n",
         ),
         # IPv4 only: on this host the IPv6 path to Cloudflare's edge goes
         # silent, and all IPv6 connections time out together ("no recent
@@ -89,8 +89,14 @@ UMask=0077
     for name, (user, command, limits) in units.items():
         content = f"[Unit]\nDescription=TOSCAN {name}\nAfter=network-online.target\nWants=network-online.target\nStartLimitIntervalSec=300\nStartLimitBurst=10\n\n[Service]\nUser={user}\nGroup={user}\nWorkingDirectory={release}\nExecStartPre=/usr/bin/python3 {release}/deploy/node1/check_ports.py {name}\nExecStart={command}\n{common}{limits}\n[Install]\nWantedBy=multi-user.target\n"
         (output / f"toscan-{name}.service").write_text(content)
+    # The quotas are hard CPU-time ceilings. Under contention the slice's
+    # CPUWeight=10, against system.slice's default 100, favours the host's
+    # other services as a group (the node, and on some hosts the DHT and
+    # wallet index); it sets no ratio for the node alone. At 60% PostgreSQL
+    # was throttled in 71% of its periods, and at 50% and 25% Query and the
+    # gateway were throttled under load while the host had cores idle.
     (output / "toscan.slice").write_text(
-        "[Unit]\nDescription=Explorer resource ceiling; TOS node has priority\n\n[Slice]\nMemoryHigh=5G\nMemoryMax=5632M\nMemorySwapMax=0\nCPUQuota=150%\nCPUWeight=10\nIOWeight=10\n"
+        "[Unit]\nDescription=Explorer resource ceiling; TOS node has priority\n\n[Slice]\nMemoryHigh=5G\nMemoryMax=5632M\nMemorySwapMax=0\nCPUQuota=250%\nCPUWeight=10\nIOWeight=10\n"
     )
     # Block cache for the source's archive replay. Validator packages are 0600
     # and owned by the node account, so only that account can read them; the
@@ -152,7 +158,7 @@ UMask=0077
     # IO weight, so cold list queries took seconds. 3G holds the working set;
     # the node keeps about half the host.
     (output / "postgresql-16-main.conf").write_text(
-        f"[Service]\nExecStartPre=/usr/bin/python3 {release}/deploy/node1/check_ports.py database\nRestart=on-failure\nRestartSec=10\nSlice=toscan.slice\nMemoryHigh=3G\nMemoryMax=3584M\nCPUQuota=60%\nCPUWeight=10\nIOWeight=10\nNice=15\n"
+        f"[Service]\nExecStartPre=/usr/bin/python3 {release}/deploy/node1/check_ports.py database\nRestart=on-failure\nRestartSec=10\nSlice=toscan.slice\nMemoryHigh=3G\nMemoryMax=3584M\nCPUQuota=150%\nCPUWeight=10\nIOWeight=10\nNice=15\n"
     )
     # JIT off: the queries here are short and run often. On the hourly
     # activity refresh, run every projection cycle, compiling 24 functions

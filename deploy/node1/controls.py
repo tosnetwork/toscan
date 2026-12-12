@@ -42,7 +42,7 @@ CONTROLS = (
         "if (visitor) headers['X-Toscan-Client-Ip'] = visitor;",
         "headers.Authorization = request.headers.get('Authorization'); if (visitor) headers['X-Toscan-Client-Ip'] = visitor;",
     ),
-    ("query memory ceiling", "deploy/node1/render.py", "MemoryMax=1G\\nCPUQuota=50%", "MemoryMax=2G\\nCPUQuota=50%"),
+    ("query memory ceiling", "deploy/node1/render.py", "MemoryMax=1G\\nCPUQuota=100%", "MemoryMax=2G\\nCPUQuota=100%"),
 )
 
 
