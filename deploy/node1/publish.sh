@@ -9,7 +9,12 @@ set -eu
 # Each host gets at most this long, so a host that stalls cannot keep the
 # others from being published to within the unit's start timeout.
 PUBLISH_TIMEOUT_SECONDS="${PUBLISH_TIMEOUT_SECONDS:-60}"
-case "$PUBLISH_TIMEOUT_SECONDS" in ''|*[!0-9]*) echo "PUBLISH_TIMEOUT_SECONDS must be a whole number of seconds" >&2; exit 2 ;; esac
+# 0 would turn the bound off; above 80 two hosts no longer fit the unit's
+# 180 s start timeout.
+case "$PUBLISH_TIMEOUT_SECONDS" in
+  [1-9]|[1-7][0-9]|80) ;;
+  *) echo "PUBLISH_TIMEOUT_SECONDS must be a whole number from 1 to 80" >&2; exit 2 ;;
+esac
 set -f
 set -- $PUBLISH_HOST
 set +f

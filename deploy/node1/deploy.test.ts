@@ -122,9 +122,9 @@ describe('native deployment boundaries', () => {
     await writeFile(join(dir, 'ssh'), `#!/bin/sh\nfor last; do :; done\nprintf '%s ' "$last" >> "${dir}/hosts"\n[ "$last" = stall ] && exec sleep 30\ncat >> "${dir}/received"\n[ "$last" != down ]\n`);
     await writeFile(join(dir, 'tally'), '#!/bin/sh\nexit 0\n');
     await chmodFile(join(dir, 'ssh'), 0o755); await chmodFile(join(dir, 'tally'), 0o755);
-    const run = (hosts: string) => new Promise<{ code: number; stderr: string }>((resolve) => {
+    const run = (hosts: string, timeout = '1') => new Promise<{ code: number; stderr: string }>((resolve) => {
       execFile('sh', [join(process.cwd(), 'deploy/node1/publish.sh')], {
-        env: { PATH: `${dir}:/usr/bin:/bin`, PUBLISH_COMMAND: join(dir, 'tally'), PUBLICATION: publication, PUBLISH_HOST: hosts, PUBLISH_KEY: join(dir, 'key'), KNOWN_HOSTS: join(dir, 'known'), PUBLISH_TIMEOUT_SECONDS: '1' },
+        env: { PATH: `${dir}:/usr/bin:/bin`, PUBLISH_COMMAND: join(dir, 'tally'), PUBLICATION: publication, PUBLISH_HOST: hosts, PUBLISH_KEY: join(dir, 'key'), KNOWN_HOSTS: join(dir, 'known'), PUBLISH_TIMEOUT_SECONDS: timeout },
       }, (error, _stdout, stderr) => resolve({ code: error ? Number(error.code) : 0, stderr }));
     });
     expect(await run('primary standby')).toEqual({ code: 0, stderr: '' });
@@ -151,6 +151,15 @@ describe('native deployment boundaries', () => {
     expect(empty.code).toBe(2);
     expect(empty.stderr).toContain('PUBLISH_HOST names no host');
     expect(await read(join(dir, 'hosts'), 'utf8')).toBe('');
+    // A bound of 0 (no bound at all) or too long for two hosts is refused
+    // before anything is published.
+    for (const bad of ['0', '81', '1.5', '-1']) {
+      await writeFile(join(dir, 'hosts'), '');
+      const refused = await run('primary standby', bad);
+      expect(refused.code).toBe(2);
+      expect(refused.stderr).toContain('PUBLISH_TIMEOUT_SECONDS must be');
+      expect(await read(join(dir, 'hosts'), 'utf8')).toBe('');
+    }
     // A single host works as before.
     await writeFile(join(dir, 'hosts'), '');
     expect((await run('primary')).code).toBe(0);
