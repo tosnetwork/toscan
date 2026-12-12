@@ -118,9 +118,8 @@ export default {
         else {
           // The visitor is named as on every other read, so the gateway's
           // per-visitor limits apply to these paths too.
-          const headers = {};
-          const visitor = request.headers.get('CF-Connecting-IP');
-          if (visitor) headers['X-Toscan-Client-Ip'] = visitor;
+          const named = request.headers.get('CF-Connecting-IP');
+          const headers = named ? { 'X-Toscan-Client-Ip': named } : {};
           const upstream = await env.ORIGIN_VPC_STANDBY.fetch(`http://127.0.0.1:18083${probe}`, { method: 'GET', headers, redirect: 'manual', signal: AbortSignal.timeout(ORIGIN_TIMEOUT_MS) });
           const relayed = { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' };
           const retry = upstream.headers.get('Retry-After') ?? '';
