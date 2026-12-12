@@ -40,6 +40,19 @@ Capacity controls:
 - `QUERY_DB_POOL_SIZE` (default `20`): PostgreSQL connections per query replica;
 - `QUERY_POLL_MS` (default `1000`): delay between projection cycles;
 - `QUERY_CONTRACT_SYNC_MS` (default `30000`): contract-state refresh interval;
+  the dedicated testnet hosts use `15000`. In a healthy cycle the contract index trails the
+  chain by roughly the source's scan delay (24–33 s measured on the testnet host), plus the
+  spacing between refreshes (this interval plus the periodic work, about 5 s when node reads
+  are quick), so about 53 s at 15 s. That is an observed estimate, not a bound: slow node or
+  source reads lengthen the spacing, and the published progress advances only when status,
+  contracts, staking and DNS history all sync. Measure the lag after changing it.
+  Holdings are not on this interval: they are refreshed from the wallet index on every
+  projection cycle, at a pace set by `QUERY_RPC_REQUESTS_PER_SECOND` and the number of
+  positions.
+  `QUERY_RPC_REQUESTS_PER_SECOND` paces Query's own node reads (core projection, assets,
+  statistics). Each periodic refresh also makes the source service read the node (about four
+  calls: masterchain info for its status, and Elector and configuration reads for staking),
+  outside that limit; budget them with the node's other consumers.
 - `QUERY_ASSET_SCAN_BATCH` (default `16`): changed accounts scanned for Token/NFT positions per cycle;
 - `QUERY_READY_MAX_LAG` (default `2`): maximum masterchain lag accepted by readiness;
 - `QUERY_READY_MAX_STALE_SECONDS` (default `30`): maximum age of the last healthy cycle;
