@@ -675,6 +675,8 @@ export interface Page<T> {
   limit: number;
   complete: boolean;
   nextCursor?: string | null;
+  /** `total` is a lower bound: the list was counted only up to the paging limit. */
+  totalIsLowerBound?: boolean;
 }
 
 export interface ListResponse<T> {
@@ -684,6 +686,8 @@ export interface ListResponse<T> {
   limit: number;
   result: T[];
   next_cursor?: string | null;
+  /** True when the list was counted only up to the paging limit, so `total` is a lower bound. */
+  total_is_lower_bound?: boolean;
 }
 
 export interface HomeData {
@@ -716,6 +720,8 @@ export interface AccountDetail {
   nfts: NftPosition[];
   indexedTransactions: TransactionSummary[];
   indexedTransactionTotal: number;
+  /** The account holds more indexed transactions than `indexedTransactionTotal`. */
+  indexedTransactionTotalIsLowerBound?: boolean;
 }
 
 export type DataMode = "live" | "preview" | "offline";

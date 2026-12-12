@@ -55,7 +55,7 @@ const fingerprint = computed(() => data.value ? JSON.stringify([data.value.info.
         </section>
         <section class="surface account-details-card">
           <div class="tabs" role="tablist" aria-label="Address details">
-            <button v-for="item in ([['activity', 'Wallet events'], ['transactions', 'Transactions'], ['assets', 'Assets'], ['authority', 'Authority'], ['raw', 'Raw state']] as const)" :key="item[0]" type="button" role="tab" :aria-selected="tab === item[0]" @click="tab = item[0]">{{ item[1] }}<span v-if="item[0] === 'activity'">{{ data.events.length }}</span><span v-else-if="item[0] === 'transactions'">{{ data.indexedTransactionTotal }}</span></button>
+            <button v-for="item in ([['activity', 'Wallet events'], ['transactions', 'Transactions'], ['assets', 'Assets'], ['authority', 'Authority'], ['raw', 'Raw state']] as const)" :key="item[0]" type="button" role="tab" :aria-selected="tab === item[0]" @click="tab = item[0]">{{ item[1] }}<span v-if="item[0] === 'activity'">{{ data.events.length }}</span><span v-else-if="item[0] === 'transactions'">{{ data.indexedTransactionTotal }}{{ data.indexedTransactionTotalIsLowerBound ? "+" : "" }}</span></button>
           </div>
           <div v-if="tab === 'activity'" class="event-list" role="tabpanel">
             <article v-for="event in data.events" :key="event.event_id" class="event-row">

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { ProjectionDb } from "./db.js";
 import { Metrics } from "./metrics.js";
-import { aggregateCache, buildServer } from "./server.js";
+import { MAX_OFFSET, aggregateCache, buildServer } from "./server.js";
 
 function database(): ProjectionDb {
   return {
@@ -182,7 +182,27 @@ describe("boundary and extreme inputs", () => {
     expect(queries.filter((sql) => sql === "SELECT count(*)::int total FROM explorer_blocks" || sql === "SELECT count(*)::int total FROM explorer_transactions")).toEqual([]);
     // A filtered list still counts only its own rows.
     await app.inject("/explorer/transactions?account=0:" + "a".repeat(64));
-    expect(queries.some((sql) => sql.startsWith("SELECT count(*)::int total FROM explorer_transactions t WHERE"))).toBe(true);
+    expect(queries.some((sql) => sql.startsWith("SELECT count(*)::int total FROM (SELECT 1 FROM explorer_transactions t WHERE"))).toBe(true);
+    await app.close();
+  });
+
+  it("counts a filtered transaction list only as far as paging reaches, and says when the total is a lower bound", async () => {
+    let filtered = 0;
+    const { db, queries } = recording((sql) => sql.startsWith("SELECT count(*)::int total FROM (SELECT 1 FROM explorer_transactions t WHERE") ? [{ total: filtered }] : []);
+    const app = buildServer(db, new Metrics());
+    const account = "-1:" + "3".repeat(64);
+    filtered = MAX_OFFSET + 1;
+    const busy = (await app.inject(`/explorer/transactions?account=${account}`)).json();
+    expect(busy.total).toBe(MAX_OFFSET);
+    expect(busy.total_is_lower_bound).toBe(true);
+    const counted = queries.find((sql) => sql.includes("SELECT 1 FROM explorer_transactions t WHERE"));
+    expect(counted).toContain(`LIMIT ${MAX_OFFSET + 1}) counted`);
+    filtered = MAX_OFFSET;
+    const exact = (await app.inject(`/explorer/transactions?account=${account}`)).json();
+    expect(exact.total).toBe(MAX_OFFSET);
+    expect(exact.total_is_lower_bound).toBe(false);
+    filtered = 0;
+    expect((await app.inject(`/explorer/transactions?workchain=-1&shard=-9223372036854775808&seqno=5`)).json()).toMatchObject({ total: 0, total_is_lower_bound: false });
     await app.close();
   });
 
