@@ -110,6 +110,88 @@ describe('native deployment boundaries', () => {
       expect((await worker.fetch(new Request('https://scan.example/healthz'),env)).status).toBe(502);
     } finally { vi.unstubAllGlobals(); }
   });
+  it('Worker sends a read to the standby origin when the primary is unreachable or failing, and only then', async () => {
+    vi.useFakeTimers();
+    const unreachable = () => Promise.reject(new TypeError('Network connection lost'));
+    const primary = { fetch: vi.fn() }, standby = { fetch: vi.fn() };
+    const env = { ORIGIN_VPC: primary, ORIGIN_VPC_STANDBY: standby, ASSETS: { fetch: vi.fn() } };
+    const run = async (request: Request) => {
+      const started = Date.now();
+      const pending = worker.fetch(request, env);
+      await vi.runAllTimersAsync();
+      const response = await pending;
+      return { response, waited: Date.now() - started };
+    };
+    const status = () => new Request('https://scan.example/tos-service-api/explorer/status');
+    const reset = () => { primary.fetch.mockReset(); standby.fetch.mockReset(); };
+    try {
+      // A healthy primary answers alone.
+      reset(); primary.fetch.mockResolvedValue(new Response('{"from":"primary"}'));
+      expect(await (await run(status())).response.text()).toBe('{"from":"primary"}');
+      expect(standby.fetch).not.toHaveBeenCalled();
+
+      // An unreachable primary: the standby answers at once, with the same
+      // read (path, body and visitor) and no wait.
+      reset(); primary.fetch.mockImplementation(unreachable); standby.fetch.mockResolvedValue(new Response('{"from":"standby"}'));
+      const moved = await run(new Request('https://scan.example/tos-rpc/getMasterchainInfo?x=1', { method: 'POST', body: '{"seqno":7}', headers: { 'CF-Connecting-IP': '203.0.113.7' } }));
+      expect(await moved.response.text()).toBe('{"from":"standby"}');
+      expect(moved.waited).toBe(0);
+      const [target, init] = standby.fetch.mock.calls[0]!;
+      expect(target).toBe('http://127.0.0.1:18083/tos-rpc/getMasterchainInfo?x=1');
+      expect(await new Response(init.body).text()).toBe('{"seqno":7}');
+      expect(init.headers['X-Toscan-Client-Ip']).toBe('203.0.113.7');
+
+      // A failing primary (gateway or Query down, overloaded or not ready)
+      // also moves the read; its answer body is released.
+      for (const failing of [502, 503, 504]) {
+        reset();
+        let released = false;
+        const body = new ReadableStream({ cancel() { released = true; } });
+        primary.fetch.mockResolvedValue(new Response(body, { status: failing }));
+        standby.fetch.mockResolvedValue(new Response('{"from":"standby"}'));
+        const { response } = await run(status());
+        expect(response.status).toBe(200);
+        expect(released).toBe(true);
+      }
+
+      // The primary's own answers are final: 429, 404, 400 and 500 included.
+      for (const own of [429, 404, 400, 500]) {
+        reset(); primary.fetch.mockResolvedValue(new Response('{}', { status: own }));
+        expect((await run(status())).response.status).toBe(own);
+        expect(standby.fetch).not.toHaveBeenCalled();
+      }
+
+      // Both down: the read alternates between them with the usual waits, five
+      // attempts in all, then the usual 502.
+      reset(); primary.fetch.mockImplementation(unreachable); standby.fetch.mockImplementation(unreachable);
+      const down = await run(status());
+      expect(down.response.status).toBe(502);
+      expect(primary.fetch).toHaveBeenCalledTimes(3);
+      expect(standby.fetch).toHaveBeenCalledTimes(2);
+
+      // Both failing with 503: the last answer is passed on.
+      reset(); primary.fetch.mockImplementation(async () => new Response('{"ok":false}', { status: 503 })); standby.fetch.mockImplementation(async () => new Response('{"ok":false}', { status: 503 }));
+      expect((await run(status())).response.status).toBe(503);
+      expect(primary.fetch.mock.calls.length + standby.fetch.mock.calls.length).toBe(5);
+
+      // A slow primary costs one more attempt, on the standby, and no wait.
+      const timeout = Object.assign(new Error('timed out'), { name: 'TimeoutError' });
+      reset(); primary.fetch.mockRejectedValue(timeout); standby.fetch.mockResolvedValue(new Response('{"from":"standby"}'));
+      const slow = await run(status());
+      expect(slow.response.status).toBe(200);
+      expect(slow.waited).toBe(0);
+      reset(); primary.fetch.mockRejectedValue(timeout); standby.fetch.mockRejectedValue(timeout);
+      expect((await run(status())).response.status).toBe(502);
+      expect(primary.fetch).toHaveBeenCalledTimes(1);
+      expect(standby.fetch).toHaveBeenCalledTimes(1);
+
+      // A standby binding without the primary VPC binding is not used.
+      reset(); standby.fetch.mockResolvedValue(new Response('{}'));
+      expect((await worker.fetch(status(), { ORIGIN_VPC_STANDBY: standby, ASSETS: { fetch: vi.fn() } })).status).toBe(502);
+      expect(standby.fetch).not.toHaveBeenCalled();
+    } finally { vi.useRealTimers(); }
+  });
+
   it('Worker rides out a brief origin outage by sending the same read again', async () => {
     vi.useFakeTimers();
     const unreachable = () => Promise.reject(new TypeError('Network connection lost'));
