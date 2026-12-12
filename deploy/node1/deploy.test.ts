@@ -119,12 +119,12 @@ describe('native deployment boundaries', () => {
     await writeFile(publication, '{"schema":1}');
     // A fake ssh records each host and what it received; the host named
     // "down" fails.
-    await writeFile(join(dir, 'ssh'), `#!/bin/sh\nfor last; do :; done\nprintf '%s ' "$last" >> "${dir}/hosts"\ncat >> "${dir}/received"\n[ "$last" != down ]\n`);
+    await writeFile(join(dir, 'ssh'), `#!/bin/sh\nfor last; do :; done\nprintf '%s ' "$last" >> "${dir}/hosts"\n[ "$last" = stall ] && exec sleep 30\ncat >> "${dir}/received"\n[ "$last" != down ]\n`);
     await writeFile(join(dir, 'tally'), '#!/bin/sh\nexit 0\n');
     await chmodFile(join(dir, 'ssh'), 0o755); await chmodFile(join(dir, 'tally'), 0o755);
     const run = (hosts: string) => new Promise<{ code: number; stderr: string }>((resolve) => {
       execFile('sh', [join(process.cwd(), 'deploy/node1/publish.sh')], {
-        env: { PATH: `${dir}:/usr/bin:/bin`, PUBLISH_COMMAND: join(dir, 'tally'), PUBLICATION: publication, PUBLISH_HOST: hosts, PUBLISH_KEY: join(dir, 'key'), KNOWN_HOSTS: join(dir, 'known') },
+        env: { PATH: `${dir}:/usr/bin:/bin`, PUBLISH_COMMAND: join(dir, 'tally'), PUBLICATION: publication, PUBLISH_HOST: hosts, PUBLISH_KEY: join(dir, 'key'), KNOWN_HOSTS: join(dir, 'known'), PUBLISH_TIMEOUT_SECONDS: '1' },
       }, (error, _stdout, stderr) => resolve({ code: error ? Number(error.code) : 0, stderr }));
     });
     expect(await run('primary standby')).toEqual({ code: 0, stderr: '' });
@@ -136,6 +136,21 @@ describe('native deployment boundaries', () => {
     expect(partial.code).toBe(1);
     expect(partial.stderr).toContain('publish to down failed');
     expect(await read(join(dir, 'hosts'), 'utf8')).toBe('down standby ');
+    // A host that stalls is cut off after its time, and the next one is
+    // still published to.
+    await writeFile(join(dir, 'hosts'), '');
+    const started = Date.now();
+    const stalled = await run('stall standby');
+    expect(stalled.code).toBe(1);
+    expect(stalled.stderr).toContain('publish to stall failed');
+    expect(Date.now() - started).toBeLessThan(10_000);
+    expect(await read(join(dir, 'hosts'), 'utf8')).toBe('stall standby ');
+    // A host list of spaces only names no host, and nothing is published.
+    await writeFile(join(dir, 'hosts'), '');
+    const empty = await run('   ');
+    expect(empty.code).toBe(2);
+    expect(empty.stderr).toContain('PUBLISH_HOST names no host');
+    expect(await read(join(dir, 'hosts'), 'utf8')).toBe('');
     // A single host works as before.
     await writeFile(join(dir, 'hosts'), '');
     expect((await run('primary')).code).toBe(0);
