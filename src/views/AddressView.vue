@@ -70,7 +70,7 @@ const fingerprint = computed(() => data.value ? JSON.stringify([data.value.info.
             <LoadState :loading="transactionsLoading" :error="transactionsError" :empty="!transactionPage?.items.length" @retry="refreshTransactions">
               <TransactionRows v-if="transactionPage?.items.length" :transactions="transactionPage.items" />
             </LoadState>
-            <PaginationBar v-if="transactionPage" :total="transactionPage.total" :offset="transactionPagination.offset.value" :limit="transactionPage.limit" :complete="transactionPage.complete" cursor-mode :next-cursor="transactionPage.nextCursor" @navigate="(direction) => transactionPagination.navigate(direction, transactionPage?.nextCursor)" />
+            <PaginationBar v-if="transactionPage" :total="transactionPage.total" :total-is-lower-bound="transactionPage.totalIsLowerBound" :rows="transactionPage.items.length" :offset="transactionPagination.offset.value" :limit="transactionPage.limit" :complete="transactionPage.complete" cursor-mode :next-cursor="transactionPage.nextCursor" @navigate="(direction) => transactionPagination.navigate(direction, transactionPage?.nextCursor)" />
           </div>
           <div v-else-if="tab === 'assets'" class="tab-panel" role="tabpanel">
             <h2>Indexed assets</h2><p class="panel-copy">Ownership entries are state-verified by the node wallet index. Live token balances require the respective contract getter.</p>

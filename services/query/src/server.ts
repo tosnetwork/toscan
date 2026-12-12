@@ -461,15 +461,18 @@ export function buildServer(
     values.push(cursor ? 0 : offset, limit);
     const [rows, total] = await Promise.all([
       db.pool.query(`${TX_SELECT}${pagedWhere} ORDER BY t.indexed_at DESC,t.lt DESC,t.hash OFFSET $${values.length - 1} LIMIT $${values.length}`, values),
-      // A filtered total is counted only as far as paging can reach: a
+      // An account's total is counted only as far as paging can reach: a
       // system account holds about half of all transactions, and counting
-      // them all scanned the whole table for seconds on every page.
+      // them all scanned the whole table for seconds on every page. A
+      // block's transactions are few and counted exactly.
       where
-        ? db.pool.query(`SELECT count(*)::int total FROM (SELECT 1 FROM explorer_transactions t${where} LIMIT ${MAX_OFFSET + 1}) counted`, countValues).then((result) => result.rows[0].total as number)
+        ? db.pool.query(query.account !== undefined
+          ? `SELECT count(*)::int total FROM (SELECT 1 FROM explorer_transactions t${where} LIMIT ${MAX_OFFSET + 1}) counted`
+          : `SELECT count(*)::int total FROM explorer_transactions t${where}`, countValues).then((result) => result.rows[0].total as number)
         : totals("transactions", () => rowCount("explorer_transactions")),
     ]);
     const last = rows.rows.at(-1);
-    const lowerBound = where !== "" && total > MAX_OFFSET;
+    const lowerBound = query.account !== undefined && total > MAX_OFFSET;
     return {
       ok: true, total: atLeast(lowerBound ? MAX_OFFSET : total, cursor ? null : offset, rows.rows.length), total_is_lower_bound: lowerBound, offset: cursor ? 0 : offset, limit,
       next_cursor: rows.rows.length === limit && last ? encodeCursor("transactions", {

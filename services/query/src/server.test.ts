@@ -201,8 +201,12 @@ describe("boundary and extreme inputs", () => {
     const exact = (await app.inject(`/explorer/transactions?account=${account}`)).json();
     expect(exact.total).toBe(MAX_OFFSET);
     expect(exact.total_is_lower_bound).toBe(false);
-    filtered = 0;
-    expect((await app.inject(`/explorer/transactions?workchain=-1&shard=-9223372036854775808&seqno=5`)).json()).toMatchObject({ total: 0, total_is_lower_bound: false });
+    // A block's transactions are counted exactly, never flagged as a bound.
+    const { db: blockDb, queries: blockQueries } = recording((sql) => sql.startsWith("SELECT count(*)::int total FROM explorer_transactions t WHERE") ? [{ total: 12_000 }] : []);
+    const blockApp = buildServer(blockDb, new Metrics());
+    expect((await blockApp.inject(`/explorer/transactions?workchain=-1&shard=-9223372036854775808&seqno=5`)).json()).toMatchObject({ total: 12_000, total_is_lower_bound: false });
+    expect(blockQueries.some((sql) => sql.includes("LIMIT ") && sql.includes("counted"))).toBe(false);
+    await blockApp.close();
     await app.close();
   });
 
