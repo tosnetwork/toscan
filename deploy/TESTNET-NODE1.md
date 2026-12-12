@@ -52,19 +52,35 @@ fails at the service's real bind, never silently shares a listener.
 
 | Component | MemoryHigh / MemoryMax | CPUQuota |
 | --- | --- | --- |
-| PostgreSQL | 1280 / 1536 MiB | 60% |
+| PostgreSQL | 3072 / 3584 MiB | 60% |
 | Query, including native reader children | 768 / 1024 MiB | 50% |
 | Explorer-only source index | 384 / 512 MiB | 40% |
-| Read gateway | 96 / 128 MiB | 10% |
+| Read gateway | 320 / 384 MiB | 25% |
 | Outbound tunnel | 96 / 128 MiB | 10% |
-| Aggregate `toscan.slice` | 3072 / 3584 MiB | 150% |
+| Archive block cache | 192 / 256 MiB | 25% |
+| Aggregate `toscan.slice` | 5120 / 5632 MiB | 150% |
+| Backup (daily, outside the slice) | — / 1024 MiB | — |
+| Host health (every two minutes, outside the slice) | — / 64 MiB | 10% |
 
-CPU percentages are fractions of **one** core. The aggregate leaves at least
-4.5 of six cores and about 8 GiB of 11.6 GiB RAM outside the ceiling. All explorer
-processes have Nice=15 and low CPU/IO weights. These are conservative **limits,
-not measured demand or a catch-up time promise**. Node priority wins over explorer
-freshness: if readiness cannot keep up, move the explorer to a dedicated host,
-not raise these caps on a serving validator without review. The source SQLite
+PostgreSQL's file cache counts against its own limit, so the limit is sized to
+hold the database's working set: at 1280 MiB a 4.6 GB database was evicted
+continuously and re-read from the disk it shares with the node.
+
+CPU percentages are fractions of **one** core. The slice leaves at least 4.5 of
+six cores and about 6.1 GiB of 11.6 GiB RAM outside its ceiling; while the daily
+backup runs, the explorer's jobs can hold up to 6.6 GiB in all, leaving about
+5 GiB. That remainder is not reserved for the node: it is shared by the node,
+every other service on the host, the operating system and the file cache.
+Before installing on a host, measure the resident memory of everything outside
+the explorer (`ps -eo rss=,comm=`, at a busy time) and continue only if it plus
+1 GiB for the operating system fits in 5 GiB. Measured on 12-12: 3.0 GiB on the
+explorer host (the node 2.7 GiB) and 1.8 GiB on the standby that also runs the
+DHT and a wallet index. On a smaller host, lower the PostgreSQL and slice limits
+together. All explorer processes have Nice=15 and low CPU/IO weights. These are
+conservative **limits, not measured demand or a catch-up time promise**. Node
+priority wins over explorer freshness: if readiness cannot keep up, move the
+explorer to a dedicated host, not raise these caps on a serving validator
+without review. The source SQLite
 index is a necessary fifth process; do not run the full operator service instead.
 
 ## 2. Build off-host (unprivileged build operator)
