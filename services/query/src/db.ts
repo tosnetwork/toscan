@@ -2,9 +2,24 @@ import pg from "pg";
 import type { DnsDomainHistoryItem, ExplorerAsset, ExplorerContract, ExplorerStakingResponse, GovernanceSnapshot, TokenPosition, MasterchainBundle, NftPosition, ValidatorSetSnapshot } from "./types.js";
 
 const { Pool } = pg;
-const SCHEMA_VERSION = 18;
+const SCHEMA_VERSION = 19;
 
 /** Queues the owners of known token wallets that appear in a transaction batch. */
+/** Tables whose exact row counts the database keeps in explorer_row_counts. */
+export const COUNTED_TABLES = ["explorer_blocks", "explorer_transactions"] as const;
+/** The newest block of every shard, found one shard at a time through the primary key rather than by reading every block. */
+export const STATUS_CHECKPOINTS_SQL = `WITH RECURSIVE shards AS (
+  (SELECT workchain, shard FROM explorer_blocks ORDER BY workchain, shard LIMIT 1)
+  UNION ALL
+  SELECT next.workchain, next.shard FROM shards, LATERAL (
+    SELECT b.workchain, b.shard FROM explorer_blocks b
+    WHERE (b.workchain, b.shard) > (shards.workchain, shards.shard)
+    ORDER BY b.workchain, b.shard LIMIT 1
+  ) next
+)
+SELECT s.workchain, s.shard::text, (SELECT max(b.seqno) FROM explorer_blocks b WHERE b.workchain = s.workchain AND b.shard = s.shard)::int seqno
+FROM shards s ORDER BY 1, 2`;
+
 export const WALLET_OWNER_REQUEUE_SQL = `INSERT INTO explorer_asset_accounts(address,last_seen_at)
   SELECT DISTINCT p.owner_address,$2::bigint FROM jsonb_to_recordset($1::jsonb) AS x(account text)
     JOIN explorer_asset_positions p ON p.position_address=lower(x.account) AND p.kind='token'
@@ -528,6 +543,36 @@ export class ProjectionDb {
         // no name.
         await client.query("CREATE INDEX IF NOT EXISTS explorer_assets_symbol_prefix ON explorer_assets(lower(COALESCE(data->>'token_symbol','')) text_pattern_ops)");
         await client.query("INSERT INTO projection_schema_migrations(version) VALUES(18)");
+      }
+      if (version < 19) {
+        // Exact row counts for the explorer status, kept by the database on
+        // every insert, delete and truncate, so a status read no longer scans
+        // the whole table (a full read of over a gigabyte of transactions on
+        // every refresh). Statement triggers see every write path, including
+        // rewrites, retirements and resets; an upsert's insert transition
+        // table holds only the rows it inserted. The triggers are created
+        // before the counts are taken, and their locks last until this
+        // transaction commits, so no write falls between the two.
+        await client.query("CREATE TABLE IF NOT EXISTS explorer_row_counts(table_name text PRIMARY KEY, n bigint NOT NULL CHECK (n >= 0))");
+        await client.query(`CREATE OR REPLACE FUNCTION explorer_count_inserted() RETURNS trigger LANGUAGE plpgsql AS $$
+          BEGIN UPDATE explorer_row_counts SET n = n + (SELECT count(*) FROM inserted) WHERE table_name = TG_TABLE_NAME; RETURN NULL; END $$`);
+        await client.query(`CREATE OR REPLACE FUNCTION explorer_count_deleted() RETURNS trigger LANGUAGE plpgsql AS $$
+          BEGIN UPDATE explorer_row_counts SET n = n - (SELECT count(*) FROM deleted) WHERE table_name = TG_TABLE_NAME; RETURN NULL; END $$`);
+        await client.query(`CREATE OR REPLACE FUNCTION explorer_count_truncated() RETURNS trigger LANGUAGE plpgsql AS $$
+          BEGIN UPDATE explorer_row_counts SET n = 0 WHERE table_name = TG_TABLE_NAME; RETURN NULL; END $$`);
+        for (const table of COUNTED_TABLES) {
+          await client.query(`DROP TRIGGER IF EXISTS ${table}_count_inserted ON ${table}`);
+          await client.query(`DROP TRIGGER IF EXISTS ${table}_count_deleted ON ${table}`);
+          await client.query(`DROP TRIGGER IF EXISTS ${table}_count_truncated ON ${table}`);
+          await client.query(`CREATE TRIGGER ${table}_count_inserted AFTER INSERT ON ${table} REFERENCING NEW TABLE AS inserted FOR EACH STATEMENT EXECUTE FUNCTION explorer_count_inserted()`);
+          await client.query(`CREATE TRIGGER ${table}_count_deleted AFTER DELETE ON ${table} REFERENCING OLD TABLE AS deleted FOR EACH STATEMENT EXECUTE FUNCTION explorer_count_deleted()`);
+          await client.query(`CREATE TRIGGER ${table}_count_truncated AFTER TRUNCATE ON ${table} FOR EACH STATEMENT EXECUTE FUNCTION explorer_count_truncated()`);
+          await client.query(`INSERT INTO explorer_row_counts(table_name, n) SELECT '${table}', count(*) FROM ${table}
+            ON CONFLICT(table_name) DO UPDATE SET n = EXCLUDED.n`);
+        }
+        // The newest indexing time, read by the status without a scan.
+        await client.query("CREATE INDEX IF NOT EXISTS explorer_blocks_indexed_at ON explorer_blocks(indexed_at)");
+        await client.query("INSERT INTO projection_schema_migrations(version) VALUES(19)");
       }
       await client.query("COMMIT");
     } catch (error) {

@@ -1,6 +1,6 @@
 import { decodeNodeNftPositions, decodeNodeTokenData, decodeNodeTokenPositions } from "./nodeTokens.js";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { ACTIVITY_INSERT_SQL, BLOCK_HASH_SUGGEST_SQL, ProjectionDb, WALLET_OWNER_REQUEUE_SQL, attributionCandidate } from "./db.js";
+import { ACTIVITY_INSERT_SQL, BLOCK_HASH_SUGGEST_SQL, ProjectionDb, STATUS_CHECKPOINTS_SQL, WALLET_OWNER_REQUEUE_SQL, attributionCandidate } from "./db.js";
 import { BALANCE_RETRY_SECONDS, Projector } from "./projector.js";
 import type { TosRpc } from "./rpc.js";
 import { Metrics } from "./metrics.js";
@@ -50,7 +50,7 @@ suite("PostgreSQL projection", () => {
     db = new ProjectionDb(databaseUrl!);
     await db.migrate();
     await db.migrate();
-    expect(await db.schemaVersion()).toBe(18);
+    expect(await db.schemaVersion()).toBe(19);
     await db.resetChain();
     await db.pool.query("TRUNCATE explorer_address_labels");
   });
@@ -75,6 +75,81 @@ suite("PostgreSQL projection", () => {
     } finally {
       await db.resetChain();
     }
+  });
+
+  describe("kept row counts", () => {
+    const at = (seqno: number, hash: string, observed = seqno): ProjectedBlock => block(seqno, hash, observed);
+    // What the kept counts must equal: a fresh count of each table.
+    const direct = async () => (await db.pool.query(
+      "SELECT (SELECT count(*) FROM explorer_blocks)::int blocks, (SELECT count(*) FROM explorer_transactions)::int transactions")).rows[0];
+    const kept = async () => {
+      const rows = (await db.pool.query<{ table_name: string; n: string }>("SELECT table_name, n::text n FROM explorer_row_counts")).rows;
+      const count = (table: string) => Number(rows.find((row) => row.table_name === table)?.n);
+      return { blocks: count("explorer_blocks"), transactions: count("explorer_transactions") };
+    };
+
+    it("match a fresh count after appends, rewrites, retirements, moved transactions, upserts and resets", async () => {
+      await db.resetChain();
+      expect(await kept()).toEqual({ blocks: 0, transactions: 0 });
+      await db.applyBundles([bundle(1, [at(1, "k1")]), bundle(2, [at(2, "k2")])]);
+      expect(await kept()).toEqual({ blocks: 2, transactions: 2 });
+      // A rewrite of block 2 replaces its row and its transaction.
+      await db.applyBundles([bundle(2, [at(2, "l2")])]);
+      expect(await kept()).toEqual(await direct());
+      // Replaying masterchain block 2 without its block retires it.
+      const basechain = at(2, "m2");
+      await db.applyBundles([bundle(2, [{ ...basechain, workchain: 0, transactions: basechain.transactions.map((t) => ({ ...t, workchain: 0 })) }])]);
+      expect(await kept()).toEqual(await direct());
+      // A transaction that moves to another block is updated, not added.
+      const moved = at(3, "n3");
+      moved.transactions[0]!.hash = "tx-k1";
+      await db.applyBundles([bundle(3, [moved])]);
+      expect(await kept()).toEqual(await direct());
+      // The same bundle again changes nothing.
+      await db.applyBundles([bundle(3, [moved])]);
+      expect(await kept()).toEqual(await direct());
+      await db.resetChain();
+      expect(await kept()).toEqual({ blocks: 0, transactions: 0 });
+    });
+
+    it("are taken from existing rows when migrating to schema 19, and the status reads them without scanning", async () => {
+      await db.resetChain();
+      await db.applyBundles([bundle(1, [at(1, "o1")]), bundle(2, [at(2, "o2")]), bundle(3, [at(3, "o3")])]);
+      await db.pool.query("DROP TABLE explorer_row_counts");
+      await db.pool.query("DELETE FROM projection_schema_migrations WHERE version>=19");
+      await db.migrate();
+      expect(await db.schemaVersion()).toBe(19);
+      expect(await kept()).toEqual({ blocks: 3, transactions: 3 });
+      expect(await kept()).toEqual(await direct());
+      // Writes after the migration are counted by the recreated triggers.
+      await db.applyBundles([bundle(4, [at(4, "o4")])]);
+      expect(await kept()).toEqual({ blocks: 4, transactions: 4 });
+      await db.resetChain();
+    });
+
+    it("finds each shard's newest block as the full grouping does, through the primary key", async () => {
+      await db.resetChain();
+      const client = await db.pool.connect();
+      try {
+        await client.query("BEGIN");
+        expect((await client.query(STATUS_CHECKPOINTS_SQL)).rows).toEqual([]);
+        await client.query(`INSERT INTO explorer_blocks(workchain,shard,seqno,root_hash,file_hash,gen_utime,observed_mc_seqno,indexed_at)
+          SELECT w, s, n, md5('cr'||w||s||n), md5('cf'||w||s||n), n, n, n
+          FROM (VALUES (-1, -9223372036854775808::numeric), (0, -9223372036854775808::numeric), (0, 4611686018427387904::numeric)) shards(w, s),
+               generate_series(1, 20000) n`);
+        await client.query("ANALYZE explorer_blocks");
+        const grouped = (await client.query("SELECT workchain, shard::text, max(seqno)::int seqno FROM explorer_blocks GROUP BY workchain,shard ORDER BY workchain,shard")).rows;
+        expect((await client.query(STATUS_CHECKPOINTS_SQL)).rows).toEqual(grouped);
+        expect(grouped).toHaveLength(3);
+        const plan = (await client.query(`EXPLAIN ${STATUS_CHECKPOINTS_SQL}`)).rows.map((row) => row["QUERY PLAN"]).join("\n");
+        expect(plan).not.toMatch(/Seq Scan on explorer_blocks/);
+        const newest = (await client.query("EXPLAIN SELECT max(indexed_at) FROM explorer_blocks")).rows.map((row) => row["QUERY PLAN"]).join("\n");
+        expect(newest).toContain("explorer_blocks_indexed_at");
+      } finally {
+        await client.query("ROLLBACK");
+        client.release();
+      }
+    });
   });
 
   describe("hourly activity totals", () => {
@@ -136,7 +211,7 @@ suite("PostgreSQL projection", () => {
       await db.pool.query("TRUNCATE explorer_activity_hourly");
       await db.pool.query("DELETE FROM projection_schema_migrations WHERE version>=14");
       await db.migrate();
-      expect(await db.schemaVersion()).toBe(18);
+      expect(await db.schemaVersion()).toBe(19);
       expect(await kept()).toEqual(await direct());
       expect((await kept()).length).toBe(2);
       await db.resetChain();
@@ -693,7 +768,7 @@ suite("PostgreSQL projection", () => {
 
     await db.migrate();
     await db.migrate();
-    expect(await db.schemaVersion()).toBe(18);
+    expect(await db.schemaVersion()).toBe(19);
     const assets = await db.pool.query("SELECT address,data->>'token_name' name FROM explorer_assets ORDER BY address COLLATE \"C\"");
     expect(assets.rows).toEqual([
       { address: TWICE.toLowerCase(), name: "Newer spelling" },
@@ -769,7 +844,7 @@ suite("PostgreSQL projection", () => {
 
     await db.migrate();
     await db.migrate();
-    expect(await db.schemaVersion()).toBe(18);
+    expect(await db.schemaVersion()).toBe(19);
     for (const [table] of tables) {
       const kinds = await db.pool.query(`SELECT DISTINCT kind FROM ${table} ORDER BY kind`);
       expect(kinds.rows.map((row) => row.kind), table).not.toContain("jetton");
