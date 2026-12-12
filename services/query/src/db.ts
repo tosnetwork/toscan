@@ -2,7 +2,7 @@ import pg from "pg";
 import type { DnsDomainHistoryItem, ExplorerAsset, ExplorerContract, ExplorerStakingResponse, GovernanceSnapshot, TokenPosition, MasterchainBundle, NftPosition, ValidatorSetSnapshot } from "./types.js";
 
 const { Pool } = pg;
-const SCHEMA_VERSION = 19;
+const SCHEMA_VERSION = 20;
 
 /** Queues the owners of known token wallets that appear in a transaction batch. */
 /** Tables whose exact row counts the database keeps in explorer_row_counts. */
@@ -29,9 +29,18 @@ export const WALLET_OWNER_REQUEUE_SQL = `INSERT INTO explorer_asset_accounts(add
 /** Source prefix of labels taken from chain configuration. */
 export const CHAIN_CONFIG_SOURCE = "chain: config param ";
 
-export function attributionCandidate(time: number, retry: number): string {
+/**
+ * The newest due block in one attribution queue: blocks never tried, or
+ * blocks to retry. The planner rewrites `(attempts>0)=false` into
+ * `attempts<=0`, which the expression index never matched, so every claim
+ * from the fresh queue sorted every masterchain block (2.4 s on the testnet
+ * host). The fresh queue now has its own partial index on exactly
+ * `attempts<=0`, and each queue's predicate is written out literally so the
+ * claim and its index stay in step.
+ */
+export function attributionCandidate(time: number, retry: boolean): string {
   return `SELECT workchain,shard,seqno FROM explorer_blocks WHERE workchain=-1 AND attribution_status='unavailable'
-          AND attribution_retry_at<=$${time} AND (attribution_attempts>0)=$${retry}
+          AND attribution_retry_at<=$${time} AND ${retry ? "attribution_attempts>0" : "attribution_attempts<=0"}
         ORDER BY seqno DESC LIMIT 1`;
 }
 
@@ -573,6 +582,13 @@ export class ProjectionDb {
         // The newest indexing time, read by the status without a scan.
         await client.query("CREATE INDEX IF NOT EXISTS explorer_blocks_indexed_at ON explorer_blocks(indexed_at)");
         await client.query("INSERT INTO projection_schema_migrations(version) VALUES(19)");
+      }
+      if (version < 20) {
+        // Blocks never tried for attribution, newest first. The queue's
+        // predicate is literal in the claim (see attributionCandidate), and
+        // this index answers it without sorting the whole backlog.
+        await client.query("CREATE INDEX IF NOT EXISTS explorer_blocks_attribution_fresh ON explorer_blocks(seqno DESC) WHERE workchain=-1 AND attribution_status='unavailable' AND attribution_attempts<=0");
+        await client.query("INSERT INTO projection_schema_migrations(version) VALUES(20)");
       }
       await client.query("COMMIT");
     } catch (error) {
@@ -1148,10 +1164,10 @@ export class ProjectionDb {
     if(!Number.isSafeInteger(now)||now<0||now>Number.MAX_SAFE_INTEGER-3600)throw new Error("Invalid attribution clock");
     for(const retry of [preferRetry,!preferRetry]){
       const result=await this.pool.query<import("./attributionBackfill.js").AttributionJob>(`WITH candidate AS (
-        ${attributionCandidate(2,4)} FOR UPDATE SKIP LOCKED
+        ${attributionCandidate(2,retry)} FOR UPDATE SKIP LOCKED
       ) UPDATE explorer_blocks b SET attribution_claim=$1,attribution_retry_at=$3,attribution_attempts=LEAST(b.attribution_attempts,15)+1
         FROM candidate c WHERE b.workchain=c.workchain AND b.shard=c.shard AND b.seqno=c.seqno
-        RETURNING b.workchain,b.shard::text,b.seqno,b.root_hash,b.file_hash,b.gen_utime,b.attribution_claim,b.attribution_attempts`,[token,now,now+300,retry]);
+        RETURNING b.workchain,b.shard::text,b.seqno,b.root_hash,b.file_hash,b.gen_utime,b.attribution_claim,b.attribution_attempts`,[token,now,now+300]);
       if(result.rows[0])return result.rows[0];
     }
     return null;

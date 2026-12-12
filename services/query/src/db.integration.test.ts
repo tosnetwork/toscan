@@ -50,7 +50,7 @@ suite("PostgreSQL projection", () => {
     db = new ProjectionDb(databaseUrl!);
     await db.migrate();
     await db.migrate();
-    expect(await db.schemaVersion()).toBe(19);
+    expect(await db.schemaVersion()).toBe(20);
     await db.resetChain();
     await db.pool.query("TRUNCATE explorer_address_labels");
   });
@@ -118,7 +118,7 @@ suite("PostgreSQL projection", () => {
       await db.pool.query("DROP TABLE explorer_row_counts");
       await db.pool.query("DELETE FROM projection_schema_migrations WHERE version>=19");
       await db.migrate();
-      expect(await db.schemaVersion()).toBe(19);
+      expect(await db.schemaVersion()).toBe(20);
       expect(await kept()).toEqual({ blocks: 3, transactions: 3 });
       expect(await kept()).toEqual(await direct());
       // Writes after the migration are counted by the recreated triggers.
@@ -211,7 +211,7 @@ suite("PostgreSQL projection", () => {
       await db.pool.query("TRUNCATE explorer_activity_hourly");
       await db.pool.query("DELETE FROM projection_schema_migrations WHERE version>=14");
       await db.migrate();
-      expect(await db.schemaVersion()).toBe(19);
+      expect(await db.schemaVersion()).toBe(20);
       expect(await kept()).toEqual(await direct());
       expect((await kept()).length).toBe(2);
       await db.resetChain();
@@ -770,7 +770,7 @@ suite("PostgreSQL projection", () => {
 
     await db.migrate();
     await db.migrate();
-    expect(await db.schemaVersion()).toBe(19);
+    expect(await db.schemaVersion()).toBe(20);
     const assets = await db.pool.query("SELECT address,data->>'token_name' name FROM explorer_assets ORDER BY address COLLATE \"C\"");
     expect(assets.rows).toEqual([
       { address: TWICE.toLowerCase(), name: "Newer spelling" },
@@ -846,7 +846,7 @@ suite("PostgreSQL projection", () => {
 
     await db.migrate();
     await db.migrate();
-    expect(await db.schemaVersion()).toBe(19);
+    expect(await db.schemaVersion()).toBe(20);
     for (const [table] of tables) {
       const kinds = await db.pool.query(`SELECT DISTINCT kind FROM ${table} ORDER BY kind`);
       expect(kinds.rows.map((row) => row.kind), table).not.toContain("jetton");
@@ -1078,7 +1078,7 @@ suite("PostgreSQL projection", () => {
   expect((await db.claimAttribution("n3",now+10,true))?.seqno).toBe(1201);
   expect((await db.claimAttribution("n4",now+10,true))?.seqno).toBe(1200);
   const indexes=await db.pool.query("SELECT indexname FROM pg_indexes WHERE tablename='explorer_blocks' AND indexname LIKE 'explorer_blocks_attribution%' ORDER BY indexname");
-  expect(indexes.rows.map(r=>r.indexname)).toEqual(["explorer_blocks_attribution_due","explorer_blocks_attribution_newest"]);
+  expect(indexes.rows.map(r=>r.indexname)).toEqual(["explorer_blocks_attribution_due","explorer_blocks_attribution_fresh","explorer_blocks_attribution_newest"]);
  });
  it("finds the due attribution block without scanning a sleeping backlog",async()=>{
   await db.resetChain();
@@ -1087,7 +1087,7 @@ suite("PostgreSQL projection", () => {
   await db.pool.query(`INSERT INTO explorer_blocks(workchain,shard,seqno,root_hash,file_hash,gen_utime,observed_mc_seqno,indexed_at,attribution_status,attribution_attempts,attribution_retry_at)
     SELECT -1,-9223372036854775808,s,'scale-r'||s,'scale-f'||s,1,s,1,'unavailable',3,CASE WHEN s=1 THEN $1::bigint-10 ELSE $1::bigint+86400 END FROM generate_series(1,20000) s`,[now]);
   await db.pool.query("ANALYZE explorer_blocks");
-  const plan=async(time:number)=>(await db.pool.query(`EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) ${attributionCandidate(1,2)}`,[time,true])).rows[0]["QUERY PLAN"][0];
+  const plan=async(time:number)=>(await db.pool.query(`EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) ${attributionCandidate(1,true)}`,[time])).rows[0]["QUERY PLAN"][0];
   const filtered=(node:Record<string,unknown>):number=>Number(node["Rows Removed by Filter"]??0)+((node.Plans as Record<string,unknown>[]|undefined)??[]).reduce((sum,child)=>sum+filtered(child),0);
   for(const [time,due] of [[now,1],[now-100,0]] as const){
    const result=await plan(time);
@@ -1100,6 +1100,24 @@ suite("PostgreSQL projection", () => {
   await db.pool.query("UPDATE explorer_blocks SET attribution_retry_at=0 WHERE workchain=-1");
   await db.pool.query("ANALYZE explorer_blocks");
   expect((await db.claimAttribution("dense",now,true))?.seqno).toBe(20000);
+ });
+ it("finds the newest never-tried block through an index, not by sorting the backlog",async()=>{
+  await db.resetChain();
+  const now=9000000000;
+  // 20,000 never-tried blocks beside 20,000 retried ones, all due.
+  await db.pool.query(`INSERT INTO explorer_blocks(workchain,shard,seqno,root_hash,file_hash,gen_utime,observed_mc_seqno,indexed_at,attribution_status,attribution_attempts,attribution_retry_at)
+    SELECT -1,-9223372036854775808,s,'fresh-r'||s,'fresh-f'||s,1,s,1,'unavailable',CASE WHEN s%2=0 THEN 0 ELSE 3 END,0 FROM generate_series(1,40000) s`);
+  await db.pool.query("ANALYZE explorer_blocks");
+  const nodes=(node:Record<string,unknown>):Record<string,unknown>[]=>[node,...((node.Plans as Record<string,unknown>[]|undefined)??[]).flatMap(nodes)];
+  for(const retry of [false,true]){
+   const result=(await db.pool.query(`EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) ${attributionCandidate(1,retry)}`,[now])).rows[0]["QUERY PLAN"][0];
+   const all=nodes(result.Plan);
+   expect(all.some((node)=>node["Node Type"]==="Sort"),`queue retry=${retry} sorted`).toBe(false);
+   expect(all.some((node)=>String(node["Node Type"]).startsWith("Index")),`queue retry=${retry} used no index`).toBe(true);
+   expect(result.Plan["Actual Rows"]).toBe(1);
+  }
+  expect((await db.claimAttribution("fresh",now,false))?.seqno).toBe(40000);
+  expect((await db.claimAttribution("retry",now,true))?.seqno).toBe(39999);
  });
  it("retries attribution durably, preserves same-block results, and fences replaced blocks",async()=>{
   await db.resetChain();
