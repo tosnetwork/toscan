@@ -50,7 +50,7 @@ suite("PostgreSQL projection", () => {
     db = new ProjectionDb(databaseUrl!);
     await db.migrate();
     await db.migrate();
-    expect(await db.schemaVersion()).toBe(21);
+    expect(await db.schemaVersion()).toBe(22);
     await db.resetChain();
     await db.pool.query("TRUNCATE explorer_address_labels");
   });
@@ -118,7 +118,7 @@ suite("PostgreSQL projection", () => {
       await db.pool.query("DROP TABLE explorer_row_counts");
       await db.pool.query("DELETE FROM projection_schema_migrations WHERE version>=19");
       await db.migrate();
-      expect(await db.schemaVersion()).toBe(21);
+      expect(await db.schemaVersion()).toBe(22);
       expect(await kept()).toEqual({ blocks: 3, transactions: 3 });
       expect(await kept()).toEqual(await direct());
       // Writes after the migration are counted by the recreated triggers.
@@ -211,7 +211,7 @@ suite("PostgreSQL projection", () => {
       await db.pool.query("TRUNCATE explorer_activity_hourly");
       await db.pool.query("DELETE FROM projection_schema_migrations WHERE version>=14");
       await db.migrate();
-      expect(await db.schemaVersion()).toBe(21);
+      expect(await db.schemaVersion()).toBe(22);
       expect(await kept()).toEqual(await direct());
       expect((await kept()).length).toBe(2);
       await db.resetChain();
@@ -770,7 +770,7 @@ suite("PostgreSQL projection", () => {
 
     await db.migrate();
     await db.migrate();
-    expect(await db.schemaVersion()).toBe(21);
+    expect(await db.schemaVersion()).toBe(22);
     const assets = await db.pool.query("SELECT address,data->>'token_name' name FROM explorer_assets ORDER BY address COLLATE \"C\"");
     expect(assets.rows).toEqual([
       { address: TWICE.toLowerCase(), name: "Newer spelling" },
@@ -846,7 +846,7 @@ suite("PostgreSQL projection", () => {
 
     await db.migrate();
     await db.migrate();
-    expect(await db.schemaVersion()).toBe(21);
+    expect(await db.schemaVersion()).toBe(22);
     for (const [table] of tables) {
       const kinds = await db.pool.query(`SELECT DISTINCT kind FROM ${table} ORDER BY kind`);
       expect(kinds.rows.map((row) => row.kind), table).not.toContain("jetton");
@@ -1078,7 +1078,27 @@ suite("PostgreSQL projection", () => {
   expect((await db.claimAttribution("n3",now+10,true))?.seqno).toBe(1201);
   expect((await db.claimAttribution("n4",now+10,true))?.seqno).toBe(1200);
   const indexes=await db.pool.query("SELECT indexname FROM pg_indexes WHERE tablename='explorer_blocks' AND indexname LIKE 'explorer_blocks_attribution%' ORDER BY indexname");
-  expect(indexes.rows.map(r=>r.indexname)).toEqual(["explorer_blocks_attribution_due","explorer_blocks_attribution_fresh","explorer_blocks_attribution_newest"]);
+  expect(indexes.rows.map(r=>r.indexname)).toEqual(["explorer_blocks_attribution_due","explorer_blocks_attribution_fresh","explorer_blocks_attribution_newest","explorer_blocks_attribution_retry"]);
+ });
+ it("claims old retry blocks without walking every newer block",async()=>{
+  await db.resetChain();
+  const now=9000000000;
+  // As on the testnet: 5,000 old blocks to retry, all due, under 40,000
+  // newer blocks that are attributed already.
+  await db.pool.query(`INSERT INTO explorer_blocks(workchain,shard,seqno,root_hash,file_hash,gen_utime,observed_mc_seqno,indexed_at,attribution_status,attribution_attempts,attribution_retry_at)
+    SELECT -1,-9223372036854775808,s,'retry-r'||s,'retry-f'||s,1,s,1,CASE WHEN s<=5000 THEN 'unavailable' ELSE 'available' END,CASE WHEN s<=5000 THEN 3 ELSE 1 END,0 FROM generate_series(1,45000) s`);
+  await db.pool.query("ANALYZE explorer_blocks");
+  const filtered=(node:Record<string,unknown>):number=>Number(node["Rows Removed by Filter"]??0)+((node.Plans as Record<string,unknown>[]|undefined)??[]).reduce((sum,child)=>sum+filtered(child),0);
+  const indexes=(node:Record<string,unknown>):string[]=>[...(node["Index Name"]?[String(node["Index Name"])]:[]),...((node.Plans as Record<string,unknown>[]|undefined)??[]).flatMap(indexes)];
+  for(const [retry,index] of [[true,"explorer_blocks_attribution_retry"],[false,"explorer_blocks_attribution_fresh"]] as const){
+   const result=(await db.pool.query(`EXPLAIN (ANALYZE, FORMAT JSON) ${attributionCandidate(1,retry)}`,[now])).rows[0]["QUERY PLAN"][0];
+   expect(filtered(result.Plan),`queue retry=${retry} filtered`).toBeLessThan(100);
+   // Each queue has an index on exactly its predicate. Without it the
+   // planner weighs a filtered walk of the plain seqno index against the
+   // expression index as a near-tie, and live statistics can tip it.
+   expect(indexes(result.Plan),`queue retry=${retry}`).toContain(index);
+  }
+  expect((await db.claimAttribution("old",now,true))?.seqno).toBe(5000);
  });
  it("finds the due attribution block without scanning a sleeping backlog",async()=>{
   await db.resetChain();
