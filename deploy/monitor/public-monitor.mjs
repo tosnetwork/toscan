@@ -83,8 +83,10 @@ export async function checkExplorer(origin, overrides = {}) {
     return undefined;
   });
 
-  await check("explorer status", async () => {
-    const response = await get("/tos-service-api/explorer/status");
+  // The same freshness and host checks serve the primary and, through the
+  // gateway's standby paths, the standby origin.
+  const statusProblems = async (prefix, into) => {
+    const response = await get(`${prefix}/tos-service-api/explorer/status`);
     if (response.status !== 200) return describeStatus(response);
     const body = await response.json();
     const status = body?.result;
@@ -92,8 +94,8 @@ export async function checkExplorer(origin, overrides = {}) {
     const now = Math.floor(options.now() / 1000);
     const problems = [];
     const indexedAt = Number(status.latest_indexed_at);
-    figures.indexAgeSeconds = Number.isFinite(indexedAt) ? now - indexedAt : undefined;
-    figures.projectionLag = status.masterchain_lag;
+    into.indexAgeSeconds = Number.isFinite(indexedAt) ? now - indexedAt : undefined;
+    into.projectionLag = status.masterchain_lag;
     if (!Number.isFinite(indexedAt)) problems.push("latest_indexed_at missing");
     else if (now - indexedAt > options.maxIndexAgeSeconds)
       problems.push(`newest indexed block is ${now - indexedAt} s old (limit ${options.maxIndexAgeSeconds} s)`);
@@ -103,8 +105,8 @@ export async function checkExplorer(origin, overrides = {}) {
     if (!contract || typeof contract !== "object") problems.push("contract index status missing");
     else {
       const observedAt = Number(contract.observed_at);
-      figures.contractLag = contract.masterchain_lag;
-      figures.contractObservedAgeSeconds = Number.isFinite(observedAt) ? now - observedAt : undefined;
+      into.contractLag = contract.masterchain_lag;
+      into.contractObservedAgeSeconds = Number.isFinite(observedAt) ? now - observedAt : undefined;
       if (!Number.isFinite(observedAt)) problems.push("contract index observed_at missing");
       else if (now - observedAt > options.maxContractObservedAgeSeconds)
         problems.push(`contract index last observed ${now - observedAt} s ago (limit ${options.maxContractObservedAgeSeconds} s)`);
@@ -112,15 +114,14 @@ export async function checkExplorer(origin, overrides = {}) {
         problems.push(`contract index lag ${contract.masterchain_lag} (limit ${options.maxContractLag})`);
     }
     return problems.length ? problems.join("; ") : undefined;
-  });
-
-  await check("host health", async () => {
-    const response = await get("/data/host-health.v1.json");
+  };
+  const hostHealthProblems = async (prefix, into) => {
+    const response = await get(`${prefix}/data/host-health.v1.json`);
     if (response.status !== 200) return describeStatus(response);
     const health = await response.json();
     const generatedAt = Number(health?.generated_at);
     const now = Math.floor(options.now() / 1000);
-    figures.hostHealthAgeSeconds = Number.isFinite(generatedAt) ? now - generatedAt : undefined;
+    into.hostHealthAgeSeconds = Number.isFinite(generatedAt) ? now - generatedAt : undefined;
     if (!Number.isFinite(generatedAt)) return "generated_at missing";
     if (now - generatedAt > options.maxHostHealthAgeSeconds)
       return `summary is ${now - generatedAt} s old (limit ${options.maxHostHealthAgeSeconds} s): the host timer is not running`;
@@ -130,7 +131,16 @@ export async function checkExplorer(origin, overrides = {}) {
       ? health.problems.slice(0, 10).map((problem) => String(problem).replace(/[^\x20-\x7e]/g, "?").slice(0, 160))
       : [];
     return problems.length ? problems.join("; ") : "reported not ok";
-  });
+  };
+
+  await check("explorer status", () => statusProblems("", figures));
+  await check("host health", () => hostHealthProblems("", figures));
+  if (options.standby) {
+    const standby = {};
+    await check("standby explorer status", () => statusProblems("/standby", standby));
+    await check("standby host health", () => hostHealthProblems("/standby", standby));
+    for (const [key, value] of Object.entries(standby)) figures[`standby${key[0].toUpperCase()}${key.slice(1)}`] = value;
+  }
 
   await check("node RPC", async () => {
     const response = await get("/tos-rpc/getMasterchainInfo", {
@@ -166,7 +176,9 @@ if (isMain) {
     process.exit(2);
   }
   const edgeToken = process.env.TOSCAN_MONITOR_EDGE_TOKEN || undefined;
-  const { failures, figures } = await checkExplorer(origin, { edgeToken, log: (line) => console.log(line) });
+  // Set where a standby origin is deployed: its health is then checked too.
+  const standby = process.env.TOSCAN_MONITOR_STANDBY === "1";
+  const { failures, figures } = await checkExplorer(origin, { edgeToken, standby, log: (line) => console.log(line) });
   // Everything printed goes through one last redaction: the log becomes an issue body.
   const safe = (text) => (edgeToken && validEdgeToken(edgeToken) ? text.replaceAll(edgeToken, "[edge token]") : text);
   console.log(safe(`figures: ${JSON.stringify(figures)}`));

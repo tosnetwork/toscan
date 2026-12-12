@@ -166,6 +166,38 @@ describe('native deployment boundaries', () => {
     expect(await read(join(dir, 'hosts'), 'utf8')).toBe('primary ');
   });
 
+  it('Worker reads the standby health paths from the standby alone, never the primary', async () => {
+    const primary = { fetch: vi.fn(async () => new Response('{"from":"primary"}')) };
+    const standby = { fetch: vi.fn(async () => new Response('{"from":"standby"}')) };
+    const env = { ORIGIN_VPC: primary, ORIGIN_VPC_STANDBY: standby, ASSETS: { fetch: vi.fn() } };
+    for (const [path, target] of [['/standby/data/host-health.v1.json', '/data/host-health.v1.json'], ['/standby/tos-service-api/explorer/status', '/tos-service-api/explorer/status']]) {
+      standby.fetch.mockClear();
+      const response = await worker.fetch(new Request(`https://scan.example${path}?x=1`, { headers: { 'CF-Connecting-IP': '203.0.113.7', Cookie: 'a=b' } }), env);
+      expect(response.status).toBe(200);
+      expect(await response.text()).toBe('{"from":"standby"}');
+      expect(response.headers.get('Cache-Control')).toBe('no-store');
+      // Only the fixed target path; no query, visitor address or cookie.
+      const [url, init] = standby.fetch.mock.calls[0]! as unknown as [string, RequestInit];
+      expect(url).toBe(`http://127.0.0.1:18083${target}`);
+      expect(init.headers).toBeUndefined();
+    }
+    expect(primary.fetch).not.toHaveBeenCalled();
+    // A failing standby is reported as such, not replaced by the primary.
+    standby.fetch.mockImplementationOnce(async () => { throw new TypeError('Network connection lost'); });
+    expect((await worker.fetch(new Request('https://scan.example/standby/data/host-health.v1.json'), env)).status).toBe(502);
+    standby.fetch.mockImplementationOnce(async () => new Response('{}', { status: 503 }));
+    expect((await worker.fetch(new Request('https://scan.example/standby/tos-service-api/explorer/status'), env)).status).toBe(503);
+    expect(primary.fetch).not.toHaveBeenCalled();
+    // Reads only, and nothing without a standby.
+    expect((await worker.fetch(new Request('https://scan.example/standby/data/host-health.v1.json', { method: 'POST', body: '{}' }), env)).status).toBe(405);
+    expect((await worker.fetch(new Request('https://scan.example/standby/data/host-health.v1.json'), { ORIGIN_VPC: primary, ASSETS: env.ASSETS })).status).toBe(404);
+    expect(primary.fetch).not.toHaveBeenCalled();
+    // Any other path under /standby/ is an ordinary app route, not a probe.
+    env.ASSETS.fetch.mockResolvedValue(new Response('<html>shell</html>', { headers: { 'Content-Type': 'text/html' } }));
+    await worker.fetch(new Request('https://scan.example/standby/tos-rpc/getMasterchainInfo'), env);
+    expect(standby.fetch).toHaveBeenCalledTimes(3);
+  });
+
   it('Worker sends a read to the standby origin when the primary is unreachable or failing, and only then', async () => {
     vi.useFakeTimers();
     const unreachable = () => Promise.reject(new TypeError('Network connection lost'));

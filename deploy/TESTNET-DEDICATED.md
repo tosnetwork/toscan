@@ -330,6 +330,15 @@ service. Add its binding as `ORIGIN_VPC_STANDBY` next to `ORIGIN_VPC`:
   each host, reports a host that fails and still publishes to the others.
   Without this, the Validators page shows no uptime while the standby serves.
 
+**Watch the standby.** A standby that has quietly stopped is found only when
+the primary fails. The Worker serves the standby's own health at
+`/standby/data/host-health.v1.json` and `/standby/tos-service-api/explorer/status`,
+read from the standby alone and never failed over. Set the repository
+variable `TOSCAN_MONITOR_STANDBY=1` and the external monitor checks the
+standby's freshness and host health on every run, naming any failure as the
+standby's. A new host reports its backup as never run until it has run once;
+starting `toscan-backup.service` by hand counts.
+
 Only the tunnel token stays on the host. A Cloudflare API token used to create
 the tunnel is not needed afterwards; revoke it once the deployment passes.
 

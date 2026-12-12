@@ -67,6 +67,12 @@ async function readBounded(stream) {
 // other: the gateway or Query is down, overloaded or not ready. Any other
 // answer, 429 included, is the origin's own and is final.
 export const FAILOVER_STATUSES = new Set([502, 503, 504]);
+// The standby's own health, read from the standby alone (never failed over),
+// so the external monitor notices a broken standby before it is needed.
+export const STANDBY_PROBES = new Map([
+  ['/standby/data/host-health.v1.json', '/data/host-health.v1.json'],
+  ['/standby/tos-service-api/explorer/status', '/tos-service-api/explorer/status'],
+]);
 /**
  * Sends a read to the origins in turn: the primary, then the standby if there
  * is one, alternating for the bounded retries. With one origin this is the
@@ -105,7 +111,17 @@ export default {
     const kind = route(url.pathname, request.method);
     let response;
     try {
-      if (kind === 'method') response = new Response('Method not allowed', { status: 405 });
+      const probe = STANDBY_PROBES.get(url.pathname);
+      if (probe !== undefined) {
+        if (request.method !== 'GET') response = new Response('Method not allowed', { status: 405 });
+        else if (!env.ORIGIN_VPC_STANDBY) response = new Response('Not found', { status: 404 });
+        else {
+          const upstream = await env.ORIGIN_VPC_STANDBY.fetch(`http://127.0.0.1:18083${probe}`, { method: 'GET', redirect: 'manual', signal: AbortSignal.timeout(ORIGIN_TIMEOUT_MS) });
+          response = upstream.status >= 300 && upstream.status < 400
+            ? new Response('Bad gateway', { status: 502 })
+            : new Response(upstream.body, { status: upstream.status, headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' } });
+        }
+      } else if (kind === 'method') response = new Response('Method not allowed', { status: 405 });
       else if (kind) {
         // Either a Workers VPC binding to the tunnel (the origin has no public
         // hostname), or a public tunnel hostname protected by Access service auth.

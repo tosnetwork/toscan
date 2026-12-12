@@ -62,16 +62,26 @@ def disk_status(mount, statvfs=os.statvfs):
 
 
 def last_trigger_seconds(timer, run=subprocess.run):
-    """When the timer last fired, in Unix seconds, or None if it never has.
+    """When the timer last fired, in Unix seconds, or None if it never has."""
+    return unit_timestamp_seconds(timer, "org.freedesktop.systemd1.Timer", "LastTriggerUSec", run)
+
+
+def last_start_seconds(service, run=subprocess.run):
+    """When the service's main process last started, by its timer or by hand."""
+    return unit_timestamp_seconds(service, "org.freedesktop.systemd1.Service", "ExecMainStartTimestamp", run)
+
+
+def unit_timestamp_seconds(unit, interface, prop, run=subprocess.run):
+    """A unit's timestamp property in Unix seconds, or None if it is unset.
 
     Read over D-Bus, which reports microseconds; `systemctl show --value`
     prints a local date with a zone abbreviation that cannot be parsed
     reliably.
     """
-    escaped = "".join(c if c.isalnum() else f"_{ord(c):02x}" for c in timer)
+    escaped = "".join(c if c.isalnum() else f"_{ord(c):02x}" for c in unit)
     result = run(
         ["busctl", "get-property", "org.freedesktop.systemd1", f"/org/freedesktop/systemd1/unit/{escaped}",
-         "org.freedesktop.systemd1.Timer", "LastTriggerUSec"],
+         interface, prop],
         capture_output=True,
         text=True,
         timeout=10,
@@ -221,7 +231,10 @@ def backup_problems(units, run, now):
     if timer != "active":
         return [f"{BACKUP}.timer: {timer}, so no backup is scheduled"]
     problems = []
-    triggered = last_trigger_seconds(f"{BACKUP}.timer", run)
+    # A backup started by hand (the first one on a new host, say) counts as
+    # well as one the timer started.
+    runs = [at for at in (last_trigger_seconds(f"{BACKUP}.timer", run), last_start_seconds(f"{BACKUP}.service", run)) if at is not None]
+    triggered = max(runs) if runs else None
     if triggered is None:
         problems.append(f"{BACKUP}: has never run")
     else:
