@@ -1,6 +1,6 @@
 import Fastify, { type FastifyError, type FastifyInstance } from "fastify";
 import type { QueryResultRow } from "pg";
-import { BLOCK_HASH_SUGGEST_SQL, ProjectionDb, STATUS_CHECKPOINTS_SQL, parseContractIndex, parseDnsZone, type DnsZoneStatus } from "./db.js";
+import { BLOCK_HASH_SUGGEST_SQL, COUNTED_TABLES, ProjectionDb, STATUS_CHECKPOINTS_SQL, parseContractIndex, parseDnsZone, type DnsZoneStatus } from "./db.js";
 import { Metrics } from "./metrics.js";
 import { CONTRACT_KINDS } from "./projector.js";
 
@@ -313,6 +313,15 @@ export function buildServer(
   // Whole-table counts and the activity series grow with the chain; serve them
   // from a short-lived cache instead of scanning on every request.
   const totals = aggregateCache<number>(30_000);
+  // Unfiltered list totals come from the exact counts the database keeps
+  // beside each table; counting the table itself scans every row, which took
+  // seconds once the cached total had expired.
+  const rowCount = async (table: (typeof COUNTED_TABLES)[number]) => {
+    const row = (await db.pool.query(`SELECT n::text total FROM explorer_row_counts WHERE table_name = '${table}'`)).rows[0] as { total?: unknown } | undefined;
+    const total = Number(row?.total);
+    if (!Number.isSafeInteger(total) || total < 0) throw new Error(`no row count is kept for ${table}`);
+    return total;
+  };
   const statusCounts = aggregateCache<QueryResultRow[]>(15_000);
   const analyticsSeries = aggregateCache<QueryResultRow[]>(60_000);
   const requestStarted = new WeakMap<object, bigint>();
@@ -408,7 +417,7 @@ export function buildServer(
     values.push(cursor ? 0 : offset, limit);
     const [rows, total] = await Promise.all([
       db.pool.query(`${BLOCK_SELECT}${where} ORDER BY b.observed_mc_seqno DESC,b.workchain,b.shard,b.seqno DESC OFFSET $${values.length - 1} LIMIT $${values.length}`, values),
-      totals("blocks", async () => (await db.pool.query("SELECT count(*)::int total FROM explorer_blocks")).rows[0].total as number),
+      totals("blocks", () => rowCount("explorer_blocks")),
     ]);
     const last = rows.rows.at(-1);
     return {
@@ -454,7 +463,7 @@ export function buildServer(
       db.pool.query(`${TX_SELECT}${pagedWhere} ORDER BY t.indexed_at DESC,t.lt DESC,t.hash OFFSET $${values.length - 1} LIMIT $${values.length}`, values),
       where
         ? db.pool.query(`SELECT count(*)::int total FROM explorer_transactions t${where}`, countValues).then((result) => result.rows[0].total as number)
-        : totals("transactions", async () => (await db.pool.query("SELECT count(*)::int total FROM explorer_transactions")).rows[0].total as number),
+        : totals("transactions", () => rowCount("explorer_transactions")),
     ]);
     const last = rows.rows.at(-1);
     return {

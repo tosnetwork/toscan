@@ -130,7 +130,7 @@ describe("boundary and extreme inputs", () => {
   }
 
   it("limits cursor-less offsets on cursor lists, and only there", async () => {
-    const { db, queries } = recording((sql) => sql.includes("count(*)") ? [{ total: 0 }] : []);
+    const { db, queries } = recording((sql) => sql.includes("count(*)") || sql.includes("FROM explorer_row_counts") ? [{ total: 0 }] : []);
     const app = buildServer(db, new Metrics());
     for (const path of ["/explorer/blocks", "/explorer/transactions", "/explorer/assets", "/explorer/contracts/task_escrow"]) {
       const response = await app.inject(`${path}?offset=10001`);
@@ -164,11 +164,33 @@ describe("boundary and extreme inputs", () => {
 
   it("serves unfiltered list totals from the aggregate cache, never below what the page shows", async () => {
     const block = { workchain: -1, shard: "-9223372036854775808", seqno: 1, root_hash: "r", file_hash: "f", gen_utime: 1, tx_count: 0, observed_mc_seqno: 1, indexed_at: 1 };
-    const { db, queries } = recording((sql) => sql.startsWith("SELECT count(*)::int total") ? [{ total: 3 }] : sql.includes("FROM explorer_blocks b") ? Array(5).fill(block) : []);
+    const { db, queries } = recording((sql) => sql.includes("FROM explorer_row_counts") ? [{ total: "3" }] : sql.includes("FROM explorer_blocks b") ? Array(5).fill(block) : []);
     const app = buildServer(db, new Metrics());
     for (let index = 0; index < 5; index += 1) expect((await app.inject("/explorer/blocks?limit=5")).json().total).toBe(5);
     expect((await app.inject("/explorer/blocks?limit=5&offset=20")).json().total).toBe(25);
-    expect(queries.filter((sql) => sql === "SELECT count(*)::int total FROM explorer_blocks")).toHaveLength(1);
+    expect(queries.filter((sql) => sql.includes("FROM explorer_row_counts") && sql.includes("'explorer_blocks'"))).toHaveLength(1);
+    await app.close();
+  });
+
+  it("never counts a whole table for an unfiltered list total, reading the kept row count instead", async () => {
+    const { db, queries } = recording((sql) => sql.includes("FROM explorer_row_counts")
+      ? [{ total: sql.includes("'explorer_transactions'") ? "4000000000" : "7" }] : []);
+    const app = buildServer(db, new Metrics());
+    expect((await app.inject("/explorer/blocks")).json().total).toBe(7);
+    // A count past the 32-bit range is passed on exactly.
+    expect((await app.inject("/explorer/transactions")).json().total).toBe(4_000_000_000);
+    expect(queries.filter((sql) => sql === "SELECT count(*)::int total FROM explorer_blocks" || sql === "SELECT count(*)::int total FROM explorer_transactions")).toEqual([]);
+    // A filtered list still counts only its own rows.
+    await app.inject("/explorer/transactions?account=0:" + "a".repeat(64));
+    expect(queries.some((sql) => sql.startsWith("SELECT count(*)::int total FROM explorer_transactions t WHERE"))).toBe(true);
+    await app.close();
+  });
+
+  it("fails the request rather than invent a total when no row count is kept", async () => {
+    const { db } = recording(() => []);
+    const app = buildServer(db, new Metrics());
+    expect((await app.inject("/explorer/blocks")).statusCode).toBe(500);
+    expect((await app.inject("/explorer/transactions")).statusCode).toBe(500);
     await app.close();
   });
 
