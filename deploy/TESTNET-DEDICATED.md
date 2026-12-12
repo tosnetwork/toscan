@@ -322,6 +322,13 @@ service. Add its binding as `ORIGIN_VPC_STANDBY` next to `ORIGIN_VPC`:
   two, never `explorer.json`, which holds the primary's key. Curated labels
   added on the primary after that dump reach the standby only with a newer
   dump.
+- **Validator uptime file:** `/data/validators-uptime.v1.json` is in neither
+  index. The coordinator publishes it to each explorer host (TESTNET-NODE1.md
+  section 7). Give the standby the same `toscan-publish` account and forced
+  command, pin its host key in the coordinator's `KNOWN_HOSTS`, and list both
+  hosts in `PUBLISH_HOST`, separated by spaces. `publish.sh` sends the file to
+  each host, reports a host that fails and still publishes to the others.
+  Without this, the Validators page shows no uptime while the standby serves.
 
 Only the tunnel token stays on the host. A Cloudflare API token used to create
 the tunnel is not needed afterwards; revoke it once the deployment passes.

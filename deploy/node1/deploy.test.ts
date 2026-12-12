@@ -110,6 +110,38 @@ describe('native deployment boundaries', () => {
       expect((await worker.fetch(new Request('https://scan.example/healthz'),env)).status).toBe(502);
     } finally { vi.unstubAllGlobals(); }
   });
+  it('publishes the uptime file to every listed explorer host and reports a host that fails', async () => {
+    const { mkdtemp, writeFile, chmod: chmodFile, readFile: read } = await import('node:fs/promises');
+    const { tmpdir } = await import('node:os');
+    const { execFile } = await import('node:child_process');
+    const dir = await mkdtemp(join(tmpdir(), 'publish-'));
+    const publication = join(dir, 'validators-uptime.v1.json');
+    await writeFile(publication, '{"schema":1}');
+    // A fake ssh records each host and what it received; the host named
+    // "down" fails.
+    await writeFile(join(dir, 'ssh'), `#!/bin/sh\nfor last; do :; done\nprintf '%s ' "$last" >> "${dir}/hosts"\ncat >> "${dir}/received"\n[ "$last" != down ]\n`);
+    await writeFile(join(dir, 'tally'), '#!/bin/sh\nexit 0\n');
+    await chmodFile(join(dir, 'ssh'), 0o755); await chmodFile(join(dir, 'tally'), 0o755);
+    const run = (hosts: string) => new Promise<{ code: number; stderr: string }>((resolve) => {
+      execFile('sh', [join(process.cwd(), 'deploy/node1/publish.sh')], {
+        env: { PATH: `${dir}:/usr/bin:/bin`, PUBLISH_COMMAND: join(dir, 'tally'), PUBLICATION: publication, PUBLISH_HOST: hosts, PUBLISH_KEY: join(dir, 'key'), KNOWN_HOSTS: join(dir, 'known') },
+      }, (error, _stdout, stderr) => resolve({ code: error ? Number(error.code) : 0, stderr }));
+    });
+    expect(await run('primary standby')).toEqual({ code: 0, stderr: '' });
+    expect(await read(join(dir, 'hosts'), 'utf8')).toBe('primary standby ');
+    expect(await read(join(dir, 'received'), 'utf8')).toBe('{"schema":1}{"schema":1}');
+    // A failing host is reported, and the next one is still published to.
+    await writeFile(join(dir, 'hosts'), '');
+    const partial = await run('down standby');
+    expect(partial.code).toBe(1);
+    expect(partial.stderr).toContain('publish to down failed');
+    expect(await read(join(dir, 'hosts'), 'utf8')).toBe('down standby ');
+    // A single host works as before.
+    await writeFile(join(dir, 'hosts'), '');
+    expect((await run('primary')).code).toBe(0);
+    expect(await read(join(dir, 'hosts'), 'utf8')).toBe('primary ');
+  });
+
   it('Worker sends a read to the standby origin when the primary is unreachable or failing, and only then', async () => {
     vi.useFakeTimers();
     const unreachable = () => Promise.reject(new TypeError('Network connection lost'));
