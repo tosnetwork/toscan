@@ -59,7 +59,7 @@ fails at the service's real bind, never silently shares a listener.
 | Outbound tunnel | 96 / 128 MiB | 10% |
 | Archive block cache | 192 / 256 MiB | 25% |
 | Aggregate `toscan.slice` | 5120 / 5632 MiB | 150% |
-| Backup (daily, outside the slice) | — / 1024 MiB | — |
+| Backup (daily, outside the slice) | 768 / 1024 MiB | — |
 | Host health (every two minutes, outside the slice) | — / 64 MiB | 10% |
 
 PostgreSQL's file cache counts against its own limit, so the limit is sized to
