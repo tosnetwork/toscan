@@ -63,14 +63,32 @@ async function readBounded(stream) {
   for (const chunk of chunks) { body.set(chunk, offset); offset += chunk.byteLength; }
   return body.buffer;
 }
-async function sendWithRetry(send, path, init) {
+// With a standby origin, these answers from one origin send the read to the
+// other: the gateway or Query is down, overloaded or not ready. Any other
+// answer, 429 included, is the origin's own and is final.
+export const FAILOVER_STATUSES = new Set([502, 503, 504]);
+/**
+ * Sends a read to the origins in turn: the primary, then the standby if there
+ * is one, alternating for the bounded retries. With one origin this is the
+ * plain retry above. The first switch to the standby is immediate; a wait
+ * comes only before an origin is tried again. A timeout ends the read on a
+ * single origin, and on two after both have been tried, so a slow origin
+ * costs at most one more attempt. The last attempt's answer or failure is
+ * final.
+ */
+async function sendToOrigins(origins, path, init) {
   for (let attempt = 0; ; attempt++) {
+    const send = origins[attempt % origins.length];
+    const final = attempt >= ORIGIN_RETRY_DELAYS_MS.length;
     try {
-      return await send(path, { ...init, signal: AbortSignal.timeout(ORIGIN_TIMEOUT_MS) });
+      const response = await send(path, { ...init, signal: AbortSignal.timeout(ORIGIN_TIMEOUT_MS) });
+      if (origins.length < 2 || final || !FAILOVER_STATUSES.has(response.status)) return response;
+      await response.body?.cancel().catch(() => {});
     } catch (error) {
-      if (error?.name === 'TimeoutError' || attempt >= ORIGIN_RETRY_DELAYS_MS.length) throw error;
-      await sleep(jittered(ORIGIN_RETRY_DELAYS_MS[attempt]));
+      if (final) throw error;
+      if (error?.name === 'TimeoutError' && attempt + 1 >= origins.length) throw error;
     }
+    if (attempt + 1 >= origins.length) await sleep(jittered(ORIGIN_RETRY_DELAYS_MS[attempt]));
   }
 }
 class TooLarge extends Error {}
@@ -91,14 +109,17 @@ export default {
       else if (kind) {
         // Either a Workers VPC binding to the tunnel (the origin has no public
         // hostname), or a public tunnel hostname protected by Access service auth.
-        let send;
+        // A standby origin, its own gateway through its own tunnel, is used
+        // only with the VPC binding.
+        let origins;
         if (env.ORIGIN_VPC) {
-          send = (path, init) => env.ORIGIN_VPC.fetch(`http://127.0.0.1:18083${path}`, init);
+          origins = [env.ORIGIN_VPC, env.ORIGIN_VPC_STANDBY].filter(Boolean)
+            .map((binding) => (path, init) => binding.fetch(`http://127.0.0.1:18083${path}`, init));
         } else {
           if (!env.ORIGIN || !env.ACCESS_CLIENT_ID || !env.ACCESS_CLIENT_SECRET) throw new Error('origin unavailable');
           const origin = new URL(env.ORIGIN);
           if (origin.protocol !== 'https:' || origin.pathname !== '/' || origin.username || origin.password || origin.search || origin.hash) throw new Error('invalid origin');
-          send = (path, init) => fetch(`${origin.origin}${path}`, { ...init, headers: { ...init.headers, 'CF-Access-Client-Id': env.ACCESS_CLIENT_ID, 'CF-Access-Client-Secret': env.ACCESS_CLIENT_SECRET } });
+          origins = [(path, init) => fetch(`${origin.origin}${path}`, { ...init, headers: { ...init.headers, 'CF-Access-Client-Id': env.ACCESS_CLIENT_ID, 'CF-Access-Client-Secret': env.ACCESS_CLIENT_SECRET } })];
         }
         if (Number(request.headers.get('content-length') ?? 0) > MAX_BODY_BYTES) throw new TooLarge();
         // Do not forward client credentials, cookies, host or redirects. The
@@ -110,7 +131,7 @@ export default {
         // it again.
         const body = request.method === 'POST' ? await readBounded(request.body) : undefined;
         if (body === null) throw new TooLarge();
-        const upstream = await sendWithRetry(send, `${url.pathname}${url.search}`, { method: request.method, body, headers, redirect: 'manual' });
+        const upstream = await sendToOrigins(origins, `${url.pathname}${url.search}`, { method: request.method, body, headers, redirect: 'manual' });
         if (upstream.status >= 300 && upstream.status < 400) throw new Error('origin redirect');
         const relayed = { 'Content-Type': kind === 'health' ? 'text/plain' : 'application/json', 'Cache-Control': 'no-store' };
         // The gateway's per-visitor limit says when to try again; only a

@@ -294,6 +294,42 @@ through the tunnel and sends no Access headers. Without the binding it uses the
 Access-protected `ORIGIN` exactly as before. Workers VPC is an open beta; the
 Access topology of TESTNET-NODE1.md remains the fallback.
 
+### Standby origin
+
+A second host can serve as a standby: the same explorer services with their
+own full node, database and indexer, reached through their own tunnel and VPC
+service. Add its binding as `ORIGIN_VPC_STANDBY` next to `ORIGIN_VPC`:
+
+```jsonc
+"vpc_services": [
+  { "binding": "ORIGIN_VPC", "service_id": "<PRIMARY_VPC_SERVICE_ID>" },
+  { "binding": "ORIGIN_VPC_STANDBY", "service_id": "<STANDBY_VPC_SERVICE_ID>" }
+]
+```
+
+- **When a read moves:** the Worker sends every read to the primary first. If
+  the primary cannot be reached, or answers 502, 503 or 504 (gateway or Query
+  down, overloaded or not ready), the same read goes to the standby at once.
+  Any other answer from the primary, 429 included, is final.
+- **Retries:** further attempts alternate between the two origins, with the
+  waits above, five attempts in all. A timeout costs at most one more
+  attempt, on the other origin.
+- **Without the standby binding:** behaviour is unchanged. The binding is used
+  only together with `ORIGIN_VPC`.
+- **Independent indexes:** each host indexes the chain itself, so the two
+  answer from independent but equivalent indexes. Start the standby from the
+  primary's `pg_dump` and source index to skip the catch-up. Copy only those
+  two, never `explorer.json`, which holds the primary's key. Curated labels
+  added on the primary after that dump reach the standby only with a newer
+  dump.
+- **Validator uptime file:** `/data/validators-uptime.v1.json` is in neither
+  index. The coordinator publishes it to each explorer host (TESTNET-NODE1.md
+  section 7). Give the standby the same `toscan-publish` account and forced
+  command, pin its host key in the coordinator's `KNOWN_HOSTS`, and list both
+  hosts in `PUBLISH_HOST`, separated by spaces. `publish.sh` sends the file to
+  each host, reports a host that fails and still publishes to the others.
+  Without this, the Validators page shows no uptime while the standby serves.
+
 Only the tunnel token stays on the host. A Cloudflare API token used to create
 the tunnel is not needed afterwards; revoke it once the deployment passes.
 

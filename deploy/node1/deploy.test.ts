@@ -110,6 +110,144 @@ describe('native deployment boundaries', () => {
       expect((await worker.fetch(new Request('https://scan.example/healthz'),env)).status).toBe(502);
     } finally { vi.unstubAllGlobals(); }
   });
+  it('publishes the uptime file to every listed explorer host and reports a host that fails', async () => {
+    const { mkdtemp, writeFile, chmod: chmodFile, readFile: read } = await import('node:fs/promises');
+    const { tmpdir } = await import('node:os');
+    const { execFile } = await import('node:child_process');
+    const dir = await mkdtemp(join(tmpdir(), 'publish-'));
+    const publication = join(dir, 'validators-uptime.v1.json');
+    await writeFile(publication, '{"schema":1}');
+    // A fake ssh records each host and what it received; the host named
+    // "down" fails.
+    await writeFile(join(dir, 'ssh'), `#!/bin/sh\nfor last; do :; done\nprintf '%s ' "$last" >> "${dir}/hosts"\n[ "$last" = stall ] && exec sleep 30\ncat >> "${dir}/received"\n[ "$last" != down ]\n`);
+    await writeFile(join(dir, 'tally'), '#!/bin/sh\nexit 0\n');
+    await chmodFile(join(dir, 'ssh'), 0o755); await chmodFile(join(dir, 'tally'), 0o755);
+    const run = (hosts: string, timeout = '1') => new Promise<{ code: number; stderr: string }>((resolve) => {
+      execFile('sh', [join(process.cwd(), 'deploy/node1/publish.sh')], {
+        env: { PATH: `${dir}:/usr/bin:/bin`, PUBLISH_COMMAND: join(dir, 'tally'), PUBLICATION: publication, PUBLISH_HOST: hosts, PUBLISH_KEY: join(dir, 'key'), KNOWN_HOSTS: join(dir, 'known'), PUBLISH_TIMEOUT_SECONDS: timeout },
+      }, (error, _stdout, stderr) => resolve({ code: error ? Number(error.code) : 0, stderr }));
+    });
+    expect(await run('primary standby')).toEqual({ code: 0, stderr: '' });
+    expect(await read(join(dir, 'hosts'), 'utf8')).toBe('primary standby ');
+    expect(await read(join(dir, 'received'), 'utf8')).toBe('{"schema":1}{"schema":1}');
+    // A failing host is reported, and the next one is still published to.
+    await writeFile(join(dir, 'hosts'), '');
+    const partial = await run('down standby');
+    expect(partial.code).toBe(1);
+    expect(partial.stderr).toContain('publish to down failed');
+    expect(await read(join(dir, 'hosts'), 'utf8')).toBe('down standby ');
+    // A host that stalls is cut off after its time, and the next one is
+    // still published to.
+    await writeFile(join(dir, 'hosts'), '');
+    const started = Date.now();
+    const stalled = await run('stall standby');
+    expect(stalled.code).toBe(1);
+    expect(stalled.stderr).toContain('publish to stall failed');
+    expect(Date.now() - started).toBeLessThan(10_000);
+    expect(await read(join(dir, 'hosts'), 'utf8')).toBe('stall standby ');
+    // A host list of spaces only names no host, and nothing is published.
+    await writeFile(join(dir, 'hosts'), '');
+    const empty = await run('   ');
+    expect(empty.code).toBe(2);
+    expect(empty.stderr).toContain('PUBLISH_HOST names no host');
+    expect(await read(join(dir, 'hosts'), 'utf8')).toBe('');
+    // A bound of 0 (no bound at all) or too long for two hosts is refused
+    // before anything is published.
+    for (const bad of ['0', '81', '1.5', '-1']) {
+      await writeFile(join(dir, 'hosts'), '');
+      const refused = await run('primary standby', bad);
+      expect(refused.code).toBe(2);
+      expect(refused.stderr).toContain('PUBLISH_TIMEOUT_SECONDS must be');
+      expect(await read(join(dir, 'hosts'), 'utf8')).toBe('');
+    }
+    // A single host works as before.
+    await writeFile(join(dir, 'hosts'), '');
+    expect((await run('primary')).code).toBe(0);
+    expect(await read(join(dir, 'hosts'), 'utf8')).toBe('primary ');
+  });
+
+  it('Worker sends a read to the standby origin when the primary is unreachable or failing, and only then', async () => {
+    vi.useFakeTimers();
+    const unreachable = () => Promise.reject(new TypeError('Network connection lost'));
+    const primary = { fetch: vi.fn() }, standby = { fetch: vi.fn() };
+    const env = { ORIGIN_VPC: primary, ORIGIN_VPC_STANDBY: standby, ASSETS: { fetch: vi.fn() } };
+    const run = async (request: Request) => {
+      const started = Date.now();
+      const pending = worker.fetch(request, env);
+      await vi.runAllTimersAsync();
+      const response = await pending;
+      return { response, waited: Date.now() - started };
+    };
+    const status = () => new Request('https://scan.example/tos-service-api/explorer/status');
+    const reset = () => { primary.fetch.mockReset(); standby.fetch.mockReset(); };
+    try {
+      // A healthy primary answers alone.
+      reset(); primary.fetch.mockResolvedValue(new Response('{"from":"primary"}'));
+      expect(await (await run(status())).response.text()).toBe('{"from":"primary"}');
+      expect(standby.fetch).not.toHaveBeenCalled();
+
+      // An unreachable primary: the standby answers at once, with the same
+      // read (path, body and visitor) and no wait.
+      reset(); primary.fetch.mockImplementation(unreachable); standby.fetch.mockResolvedValue(new Response('{"from":"standby"}'));
+      const moved = await run(new Request('https://scan.example/tos-rpc/getMasterchainInfo?x=1', { method: 'POST', body: '{"seqno":7}', headers: { 'CF-Connecting-IP': '203.0.113.7' } }));
+      expect(await moved.response.text()).toBe('{"from":"standby"}');
+      expect(moved.waited).toBe(0);
+      const [target, init] = standby.fetch.mock.calls[0]!;
+      expect(target).toBe('http://127.0.0.1:18083/tos-rpc/getMasterchainInfo?x=1');
+      expect(await new Response(init.body).text()).toBe('{"seqno":7}');
+      expect(init.headers['X-Toscan-Client-Ip']).toBe('203.0.113.7');
+
+      // A failing primary (gateway or Query down, overloaded or not ready)
+      // also moves the read; its answer body is released.
+      for (const failing of [502, 503, 504]) {
+        reset();
+        let released = false;
+        const body = new ReadableStream({ cancel() { released = true; } });
+        primary.fetch.mockResolvedValue(new Response(body, { status: failing }));
+        standby.fetch.mockResolvedValue(new Response('{"from":"standby"}'));
+        const { response } = await run(status());
+        expect(response.status).toBe(200);
+        expect(released).toBe(true);
+      }
+
+      // The primary's own answers are final: 429, 404, 400 and 500 included.
+      for (const own of [429, 404, 400, 500]) {
+        reset(); primary.fetch.mockResolvedValue(new Response('{}', { status: own }));
+        expect((await run(status())).response.status).toBe(own);
+        expect(standby.fetch).not.toHaveBeenCalled();
+      }
+
+      // Both down: the read alternates between them with the usual waits, five
+      // attempts in all, then the usual 502.
+      reset(); primary.fetch.mockImplementation(unreachable); standby.fetch.mockImplementation(unreachable);
+      const down = await run(status());
+      expect(down.response.status).toBe(502);
+      expect(primary.fetch).toHaveBeenCalledTimes(3);
+      expect(standby.fetch).toHaveBeenCalledTimes(2);
+
+      // Both failing with 503: the last answer is passed on.
+      reset(); primary.fetch.mockImplementation(async () => new Response('{"ok":false}', { status: 503 })); standby.fetch.mockImplementation(async () => new Response('{"ok":false}', { status: 503 }));
+      expect((await run(status())).response.status).toBe(503);
+      expect(primary.fetch.mock.calls.length + standby.fetch.mock.calls.length).toBe(5);
+
+      // A slow primary costs one more attempt, on the standby, and no wait.
+      const timeout = Object.assign(new Error('timed out'), { name: 'TimeoutError' });
+      reset(); primary.fetch.mockRejectedValue(timeout); standby.fetch.mockResolvedValue(new Response('{"from":"standby"}'));
+      const slow = await run(status());
+      expect(slow.response.status).toBe(200);
+      expect(slow.waited).toBe(0);
+      reset(); primary.fetch.mockRejectedValue(timeout); standby.fetch.mockRejectedValue(timeout);
+      expect((await run(status())).response.status).toBe(502);
+      expect(primary.fetch).toHaveBeenCalledTimes(1);
+      expect(standby.fetch).toHaveBeenCalledTimes(1);
+
+      // A standby binding without the primary VPC binding is not used.
+      reset(); standby.fetch.mockResolvedValue(new Response('{}'));
+      expect((await worker.fetch(status(), { ORIGIN_VPC_STANDBY: standby, ASSETS: { fetch: vi.fn() } })).status).toBe(502);
+      expect(standby.fetch).not.toHaveBeenCalled();
+    } finally { vi.useRealTimers(); }
+  });
+
   it('Worker rides out a brief origin outage by sending the same read again', async () => {
     vi.useFakeTimers();
     const unreachable = () => Promise.reject(new TypeError('Network connection lost'));
