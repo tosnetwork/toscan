@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { Readable } from 'node:stream';
-import worker from '../cloudflare/worker.mjs';
+import worker, { EDGE_CACHE_SECONDS } from '../cloudflare/worker.mjs';
 import { receive } from './receive-uptime.mjs';
 import { ACTIVE_READS, VISITOR_IN_FLIGHT, VISITORS, VISITOR_BURST, VISITOR_PER_SECOND, WAITING_READS, createEdgeServer, createReadQueue, createVisitorLimiter, walletUpstream } from './edge.mjs';
 import { route, reads, walletReads } from './routes.mjs';
@@ -683,6 +683,55 @@ describe('per-visitor read limit', () => {
     }
   });
 
+  it('Worker keeps a successful explorer read at the edge for a few seconds, and nothing else', async () => {
+    const store=new Map<string,Response>();
+    const cache={
+      match:vi.fn(async(key:Request)=>store.get(key.url)?.clone()),
+      put:vi.fn(async(key:Request,value:Response)=>{store.set(key.url,value);}),
+    };
+    vi.stubGlobal('caches',{default:cache});
+    const vpc={fetch:vi.fn(async()=>new Response('{"ok":true,"n":1}'))};
+    const env={ORIGIN_VPC:vpc,ASSETS:{fetch:vi.fn()}};
+    const waits:Promise<unknown>[]=[];
+    const ctx={waitUntil:(p:Promise<unknown>)=>{waits.push(p);}};
+    try {
+      const first=await worker.fetch(new Request('https://scan.example/tos-service-api/explorer/blocks?limit=20',{headers:{'CF-Connecting-IP':'198.51.100.7'}}),env,ctx);
+      expect(first.status).toBe(200);
+      expect(await first.text()).toBe('{"ok":true,"n":1}');
+      expect(first.headers.get('Cache-Control')).toBe('no-store');
+      await Promise.all(waits);
+      expect(cache.put).toHaveBeenCalledTimes(1);
+      const [key,kept]=cache.put.mock.calls[0]!;
+      expect(key.url).toBe('https://scan.example/tos-service-api/explorer/blocks?limit=20');
+      expect(kept.headers.get('Cache-Control')).toBe(`max-age=${EDGE_CACHE_SECONDS}`);
+      // A second visitor's read of the same URL is answered at the edge.
+      const second=await worker.fetch(new Request('https://scan.example/tos-service-api/explorer/blocks?limit=20',{headers:{'CF-Connecting-IP':'203.0.113.9'}}),env,ctx);
+      expect(await second.text()).toBe('{"ok":true,"n":1}');
+      expect(second.headers.get('Cache-Control')).toBe('no-store');
+      expect(vpc.fetch).toHaveBeenCalledTimes(1);
+      // Another query string is another read.
+      await worker.fetch(new Request('https://scan.example/tos-service-api/explorer/blocks?limit=50'),env,ctx);
+      expect(vpc.fetch).toHaveBeenCalledTimes(2);
+      // Failures, limits and other answers are never kept.
+      cache.put.mockClear();
+      for(const status of [404,429,500,503]){
+        vpc.fetch.mockResolvedValueOnce(new Response('{}',{status}));
+        expect((await worker.fetch(new Request(`https://scan.example/tos-service-api/explorer/missing${status}`),env,ctx)).status).toBe(status);
+      }
+      // Node RPC reads, the health check, the tallies and the standby probes are never kept.
+      vpc.fetch.mockResolvedValue(new Response('{}'));
+      await worker.fetch(new Request('https://scan.example/tos-rpc/getMasterchainInfo',{method:'POST',body:'{}'}),env,ctx);
+      await worker.fetch(new Request('https://scan.example/healthz'),env,ctx);
+      await worker.fetch(new Request('https://scan.example/data/host-health.v1.json'),env,ctx);
+      await Promise.all(waits);
+      expect(cache.put).not.toHaveBeenCalled();
+      // A cache that fails is skipped, not fatal.
+      cache.match.mockRejectedValueOnce(new Error('cache down'));
+      expect((await worker.fetch(new Request('https://scan.example/tos-service-api/explorer/status'),env,ctx)).status).toBe(200);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
   it('Worker relays a well-formed Retry-After only with a 429', async () => {
     const env = (status: number, retry: string) => ({ ORIGIN_VPC: { fetch: vi.fn().mockResolvedValue(new Response('{}', { status, headers: { 'Retry-After': retry } })) }, ASSETS: { fetch: vi.fn() } });
     const get = (e: object) => worker.fetch(new Request('https://scan.example/tos-service-api/explorer/status', { headers: { 'CF-Connecting-IP': '203.0.113.7' } }), e);
