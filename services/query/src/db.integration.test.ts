@@ -539,7 +539,9 @@ suite("PostgreSQL projection", () => {
       VALUES($1,'Genesis Treasury','system','genesis manifest',NULL,true,1),($2,'Hand-named elector','system','operator registry',NULL,true,1)`, [treasury, moved]);
     const entry = (address: string, label: string, param: number) => ({ address, label, category: "system" as const, source: `chain: config param ${param} at masterchain 7` });
     await db.replaceSystemLabels([entry(config, "Config contract", 0), entry(elector, "Elector contract", 1)], 100);
-    const rows = async () => (await db.pool.query("SELECT address,label,source FROM explorer_address_labels ORDER BY address")).rows;
+    // Byte order, so the expected order holds under any database collation
+    // (a locale collation ignores the leading "-" of masterchain addresses).
+    const rows = async () => (await db.pool.query(`SELECT address,label,source FROM explorer_address_labels ORDER BY address COLLATE "C"`)).rows;
     expect((await rows()).map((r) => r.label)).toEqual(["Elector contract", "Hand-named elector", "Config contract", "Genesis Treasury"]);
     // The elector moves to an address another source already names: that label stays,
     // and the old chain label is removed.
