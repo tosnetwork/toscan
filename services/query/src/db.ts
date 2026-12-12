@@ -2,7 +2,7 @@ import pg from "pg";
 import type { DnsDomainHistoryItem, ExplorerAsset, ExplorerContract, ExplorerStakingResponse, GovernanceSnapshot, TokenPosition, MasterchainBundle, NftPosition, ValidatorSetSnapshot } from "./types.js";
 
 const { Pool } = pg;
-const SCHEMA_VERSION = 20;
+const SCHEMA_VERSION = 21;
 
 /** Queues the owners of known token wallets that appear in a transaction batch. */
 /** Tables whose exact row counts the database keeps in explorer_row_counts. */
@@ -75,6 +75,8 @@ export async function refreshActivity(client: { query: (sql: string, values: unk
 /** The UTC hour (epoch seconds) a block time falls in. */
 export const activityHour = (genUtime: number): number => Math.floor(genUtime / 3600) * 3600;
 
+/** Search suggestions for a block number ($1), in every workchain and shard. */
+export const BLOCK_SEQNO_SUGGEST_SQL = "SELECT workchain,shard::text,seqno,root_hash FROM explorer_blocks WHERE seqno=$1 ORDER BY workchain,shard LIMIT 3";
 export const BLOCK_HASH_SUGGEST_SQL = "SELECT workchain,shard::text,seqno,root_hash FROM explorer_blocks WHERE lower(root_hash) LIKE $1 OR lower(file_hash) LIKE $1 ORDER BY observed_mc_seqno DESC LIMIT 3";
 
 /**
@@ -589,6 +591,13 @@ export class ProjectionDb {
         // this index answers it without sorting the whole backlog.
         await client.query("CREATE INDEX IF NOT EXISTS explorer_blocks_attribution_fresh ON explorer_blocks(seqno DESC) WHERE workchain=-1 AND attribution_status='unavailable' AND attribution_attempts<=0");
         await client.query("INSERT INTO projection_schema_migrations(version) VALUES(20)");
+      }
+      if (version < 21) {
+        // Search suggests blocks by number across every workchain and shard.
+        // The primary key leads with the workchain, so without this index
+        // each numeric search read the whole block table.
+        await client.query("CREATE INDEX IF NOT EXISTS explorer_blocks_seqno ON explorer_blocks(seqno)");
+        await client.query("INSERT INTO projection_schema_migrations(version) VALUES(21)");
       }
       await client.query("COMMIT");
     } catch (error) {

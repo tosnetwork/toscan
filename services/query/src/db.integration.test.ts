@@ -1,6 +1,6 @@
 import { decodeNodeNftPositions, decodeNodeTokenData, decodeNodeTokenPositions } from "./nodeTokens.js";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { ACTIVITY_INSERT_SQL, BLOCK_HASH_SUGGEST_SQL, ProjectionDb, STATUS_CHECKPOINTS_SQL, WALLET_OWNER_REQUEUE_SQL, attributionCandidate } from "./db.js";
+import { ACTIVITY_INSERT_SQL, BLOCK_HASH_SUGGEST_SQL, BLOCK_SEQNO_SUGGEST_SQL, ProjectionDb, STATUS_CHECKPOINTS_SQL, WALLET_OWNER_REQUEUE_SQL, attributionCandidate } from "./db.js";
 import { BALANCE_RETRY_SECONDS, Projector } from "./projector.js";
 import type { TosRpc } from "./rpc.js";
 import { Metrics } from "./metrics.js";
@@ -50,7 +50,7 @@ suite("PostgreSQL projection", () => {
     db = new ProjectionDb(databaseUrl!);
     await db.migrate();
     await db.migrate();
-    expect(await db.schemaVersion()).toBe(20);
+    expect(await db.schemaVersion()).toBe(21);
     await db.resetChain();
     await db.pool.query("TRUNCATE explorer_address_labels");
   });
@@ -118,7 +118,7 @@ suite("PostgreSQL projection", () => {
       await db.pool.query("DROP TABLE explorer_row_counts");
       await db.pool.query("DELETE FROM projection_schema_migrations WHERE version>=19");
       await db.migrate();
-      expect(await db.schemaVersion()).toBe(20);
+      expect(await db.schemaVersion()).toBe(21);
       expect(await kept()).toEqual({ blocks: 3, transactions: 3 });
       expect(await kept()).toEqual(await direct());
       // Writes after the migration are counted by the recreated triggers.
@@ -211,7 +211,7 @@ suite("PostgreSQL projection", () => {
       await db.pool.query("TRUNCATE explorer_activity_hourly");
       await db.pool.query("DELETE FROM projection_schema_migrations WHERE version>=14");
       await db.migrate();
-      expect(await db.schemaVersion()).toBe(20);
+      expect(await db.schemaVersion()).toBe(21);
       expect(await kept()).toEqual(await direct());
       expect((await kept()).length).toBe(2);
       await db.resetChain();
@@ -770,7 +770,7 @@ suite("PostgreSQL projection", () => {
 
     await db.migrate();
     await db.migrate();
-    expect(await db.schemaVersion()).toBe(20);
+    expect(await db.schemaVersion()).toBe(21);
     const assets = await db.pool.query("SELECT address,data->>'token_name' name FROM explorer_assets ORDER BY address COLLATE \"C\"");
     expect(assets.rows).toEqual([
       { address: TWICE.toLowerCase(), name: "Newer spelling" },
@@ -846,7 +846,7 @@ suite("PostgreSQL projection", () => {
 
     await db.migrate();
     await db.migrate();
-    expect(await db.schemaVersion()).toBe(20);
+    expect(await db.schemaVersion()).toBe(21);
     for (const [table] of tables) {
       const kinds = await db.pool.query(`SELECT DISTINCT kind FROM ${table} ORDER BY kind`);
       expect(kinds.rows.map((row) => row.kind), table).not.toContain("jetton");
@@ -1100,6 +1100,18 @@ suite("PostgreSQL projection", () => {
   await db.pool.query("UPDATE explorer_blocks SET attribution_retry_at=0 WHERE workchain=-1");
   await db.pool.query("ANALYZE explorer_blocks");
   expect((await db.claimAttribution("dense",now,true))?.seqno).toBe(20000);
+ });
+ it("suggests blocks by number through an index, not by reading every block",async()=>{
+  await db.resetChain();
+  // 30,000 blocks across the masterchain and a basechain shard.
+  await db.pool.query(`INSERT INTO explorer_blocks(workchain,shard,seqno,root_hash,file_hash,gen_utime,observed_mc_seqno,indexed_at)
+    SELECT CASE WHEN s%2=0 THEN -1 ELSE 0 END,-9223372036854775808,s/2,'seqno-r'||s,'seqno-f'||s,1,s,1 FROM generate_series(1,30000) s`);
+  await db.pool.query("ANALYZE explorer_blocks");
+  const result=(await db.pool.query(`EXPLAIN (ANALYZE, FORMAT JSON) ${BLOCK_SEQNO_SUGGEST_SQL}`,[7000])).rows[0]["QUERY PLAN"][0];
+  const nodes=(node:Record<string,unknown>):Record<string,unknown>[]=>[node,...((node.Plans as Record<string,unknown>[]|undefined)??[]).flatMap(nodes)];
+  expect(nodes(result.Plan).some((node)=>node["Node Type"]==="Seq Scan")).toBe(false);
+  const rows=(await db.pool.query(BLOCK_SEQNO_SUGGEST_SQL,[7000])).rows;
+  expect(rows.map((row)=>[row.workchain,row.seqno])).toEqual([[-1,7000],[0,7000]]);
  });
  it("finds the newest never-tried block through an index, not by sorting the backlog",async()=>{
   await db.resetChain();
