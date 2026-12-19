@@ -461,8 +461,16 @@ python3 <TOS_OPS>/testnet/scripts/signer-tally.py publish \
   --ledger <LEDGER> --roster <PUBLIC_ROSTER_INPUT> --ceremony <CEREMONY> \
   --genesis-config <APPROVED_GLOBAL_CONFIG> --from <PERIOD_START> --to <PERIOD_END> \
   --standby-probes <PROBES_JSONL> --excuses <EXCUSES_JSON> \
+  --threshold-percent 80 \
   --out <PUBLIC_OUTPUT_DIRECTORY>/validators-uptime.v1.json
 ```
+
+`--threshold-percent` is the epoch's availability threshold, an integer from 1
+to 100 (default 85); Epoch 10, from 2026-12-22 00:00 UTC, uses 80. The value is
+written into the file as `threshold_percent`, and the explorer shows it and
+checks every published verdict against it. Deploy an explorer build that
+accepts thresholds other than 85 on node-1 before the publisher writes 80;
+an older receiver refuses such a file and keeps the previous one.
 
 Repeat `--handover <UNIXTIME>` for actual handovers. The public output directory
 must not be a ceremony directory. When collection is not yet judged, publish

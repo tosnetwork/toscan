@@ -3,9 +3,9 @@ import { flushPromises, mount } from "@vue/test-utils";
 import fixture from "@/data/uptime/synthetic.json";
 import ValidatorUptimeView from "./ValidatorUptimeView.vue";
 afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); });
-function setup() {
-  vi.useFakeTimers(); vi.setSystemTime(new Date(fixture.generated_at * 1000));
-  vi.stubGlobal("fetch", vi.fn().mockResolvedValue({ ok: true, text: async () => JSON.stringify(fixture) }));
+function setup(file: typeof fixture = fixture) {
+  vi.useFakeTimers(); vi.setSystemTime(new Date(file.generated_at * 1000));
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValue({ ok: true, text: async () => JSON.stringify(file) }));
   return mount(ValidatorUptimeView, { global: { stubs: { RouterLink: { template: "<a><slot /></a>" } } } });
 }
 it("renders sample cells, accessible labels, standby probes and filters", async () => {
@@ -21,6 +21,21 @@ it("renders sample cells, accessible labels, standby probes and filters", async 
   await wrapper.find("select[aria-label='Filter by role']").setValue("standby");
   expect(wrapper.findAll(".uptime-table tbody tr")).toHaveLength(1);
   expect(wrapper.find(".uptime-table tbody").text()).toContain("sb-03");
+  wrapper.unmount();
+});
+it.each([80, 85])("shows the published %i percent threshold in the heading, column and meters", async (threshold) => {
+  const wrapper = setup({ ...structuredClone(fixture), threshold_percent: threshold }); await flushPromises();
+  const other = threshold === 80 ? 85 : 80;
+  const availability = wrapper.findAll(".section-heading").find((h) => h.text().includes("Availability"));
+  expect(availability?.text()).toContain(`${threshold}% of assessed samples`);
+  expect(wrapper.find(".uptime-table thead").text()).toContain(`Uptime / ${threshold}% threshold`);
+  expect(wrapper.find(".uptime-table thead").text()).not.toContain(`${other}%`);
+  const meters = wrapper.findAll(".uptime-table meter");
+  expect(meters.length).toBeGreaterThan(0);
+  for (const meter of meters) {
+    expect(meter.attributes("low")).toBe(String(threshold));
+    expect(meter.attributes("aria-label")).toContain(`threshold ${threshold} percent`);
+  }
   wrapper.unmount();
 });
 it("shows a clear missing-file state and never invents uptime", async () => {
