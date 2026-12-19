@@ -44,6 +44,20 @@ describe('native deployment boundaries', () => {
     expect(await readFile(join(dir,'validators-uptime.v1.json'))).toEqual(sample);
     expect(await readdir(dir)).toEqual(['validators-uptime.v1.json']);
   });
+  it('accepts any integer threshold from 1 to 100 and refuses others without replacing the file', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'toscan-threshold-'));
+    const withThreshold = (threshold: unknown) => JSON.stringify({...JSON.parse(sample.toString()), threshold_percent: threshold});
+    await receive(Readable.from([withThreshold(80)]), dir, schema);
+    const accepted = await readFile(join(dir,'validators-uptime.v1.json'));
+    expect(JSON.parse(accepted.toString()).threshold_percent).toBe(80);
+    for (const bad of [0, 101, 80.5, '80', null]) {
+      await expect(receive(Readable.from([withThreshold(bad)]),dir,schema)).rejects.toThrow();
+    }
+    const missing = JSON.parse(sample.toString());
+    delete missing.threshold_percent;
+    await expect(receive(Readable.from([JSON.stringify(missing)]),dir,schema)).rejects.toThrow();
+    expect(await readFile(join(dir,'validators-uptime.v1.json'))).toEqual(accepted);
+  });
   it('serves exact public JSON through a loopback server; absent files are not SPA HTML', async () => {
     const dir = await mkdtemp(join(tmpdir(),'toscan-edge-'));
     const server=createEdgeServer({PUBLIC_DIRECTORY:dir});

@@ -23,6 +23,44 @@ describe("public coordinator uptime", () => {
     if (kind === "future") value.generated_at = now + 301;
     expect(() => parseUptime(value, now)).toThrow(/Invalid validator uptime/);
   });
+  it.each([80, 85])("accepts a publication judged at %i percent", (threshold) => {
+    const value = structuredClone(fixture);
+    value.threshold_percent = threshold;
+    expect(parseUptime(value, now).threshold_percent).toBe(threshold);
+  });
+  it.each([
+    ["zero", 0], ["above 100", 101], ["fractional", 80.5], ["string", "80"], ["null", null],
+  ])("refuses a %s threshold", (_kind, threshold) => {
+    const value: Record<string, unknown> = structuredClone(fixture);
+    value.threshold_percent = threshold;
+    expect(() => parseUptime(value, now)).toThrow(/Invalid validator uptime/);
+  });
+  it("refuses a publication without a threshold", () => {
+    const value: Record<string, unknown> = structuredClone(fixture);
+    delete value.threshold_percent;
+    expect(() => parseUptime(value, now)).toThrow(/Invalid validator uptime/);
+  });
+  it("checks every verdict against the published threshold, not a fixed one", () => {
+    // ext-01 signs 3 of 4 judged samples (75%): PASS at 75, FAIL at 80 or 85.
+    function judged(threshold: number, result: "PASS" | "FAIL") {
+      const value = structuredClone(fixture);
+      value.threshold_percent = threshold;
+      for (const sample of value.samples) sample.status = "judged";
+      const row = value.validators[0]!;
+      row.samples[2]!.state = "signed";
+      row.samples[3]!.state = "missed";
+      const uptime = { ...row.uptime, signed: 3, missed: 1, pending: 0, percent: 75, result };
+      row.uptime = uptime;
+      row.term_history[0]!.uptime = { ...uptime };
+      row.term_history[0]!.signing_counted = row.samples.filter((c) => c.basis === "signing" && c.assessed && c.state === "signed").length;
+      return value;
+    }
+    expect(parseUptime(judged(75, "PASS"), now).validators[0]!.uptime.result).toBe("PASS");
+    expect(parseUptime(judged(80, "FAIL"), now).validators[0]!.uptime.result).toBe("FAIL");
+    expect(parseUptime(judged(85, "FAIL"), now).validators[0]!.uptime.result).toBe("FAIL");
+    expect(() => parseUptime(judged(80, "PASS"), now)).toThrow(/totals do not match/);
+    expect(() => parseUptime(judged(75, "FAIL"), now)).toThrow(/totals do not match/);
+  });
   it("refuses stale publication, including a file that became stale in the browser", () => {
     expect(() => parseUptime(fixture, now + STALE_SECONDS)).not.toThrow();
     expect(() => parseUptime(fixture, now + STALE_SECONDS + 1)).toThrow(/stale/);

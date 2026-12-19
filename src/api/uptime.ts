@@ -30,21 +30,23 @@ export interface UptimeData {
   version: 1;
   network: { global_id: number; zero_state: { workchain: string; shard: string; seqno: string; root_hash: string; file_hash: string } };
   generated_at: number;
-  threshold_percent: 85;
+  /** Integer 1..100; per-validator verdicts were judged against it. */
+  threshold_percent: number;
   terms: { id: number; since: number; until: number }[];
   samples: { id: string; kind: "scheduled" | "handover"; start: number; status: "judged" | "PENDING" }[];
   validators: UptimeValidator[];
 }
 export const STALE_SECONDS = 6 * 3600;
 export const uptimeURL = import.meta.env.VITE_VALIDATORS_UPTIME_URL || "/data/validators-uptime.v1.json";
-function checkTotals(row: Pick<UptimeValidator, "samples" | "uptime">): void {
+function checkTotals(row: Pick<UptimeValidator, "samples" | "uptime">, threshold: number): void {
   const assessed = row.samples.filter((c) => c.assessed);
   const signed = assessed.filter((c) => c.state === "signed").length;
   const missed = assessed.filter((c) => c.state === "missed" || c.state === "not-elected").length;
   const pending = assessed.filter((c) => c.state === "pending").length;
   const excused = row.samples.filter((c) => c.state === "excused").length;
   const percent = assessed.length ? Math.round(signed * 10000 / assessed.length) / 100 : null;
-  const required = Math.ceil(85 * assessed.length / 100);
+  // Integer ceiling, identical to the publisher's rule, so a published verdict is reproduced exactly.
+  const required = Math.ceil(threshold * assessed.length / 100);
   const result = !assessed.length ? "PENDING" : signed + pending < required ? "FAIL" : pending ? "PENDING" : "PASS";
   if (row.samples.some((c) => c.state === "excused" && c.assessed) || signed !== row.uptime.signed
     || missed !== row.uptime.missed || pending !== row.uptime.pending || excused !== row.uptime.excused
@@ -65,7 +67,7 @@ export function parseUptime(value: unknown, now = Date.now() / 1000): UptimeData
   for (const row of value.validators) {
     if (row.pool !== `-1:${row.validator_id}` || row.samples.length !== ids.length
       || row.samples.some((c, i) => c.sample_id !== ids[i])) throw new Error("Invalid validator uptime file: sample or pool identity differs.");
-    checkTotals(row);
+    checkTotals(row, value.threshold_percent);
     const peak = Math.max(0,...value.validators.map(v=>v.signing.credits));
     const ratio = peak ? Math.round(row.signing.credits * 10000 / peak) / 100 : null;
     if (row.signing.credits > value.samples.filter(s=>s.status === "judged").length || row.signing.ratio_to_best !== ratio) throw new Error("Invalid validator uptime file: signing totals differ.");
@@ -74,7 +76,7 @@ export function parseUptime(value: unknown, now = Date.now() / 1000): UptimeData
       const term=value.terms[i]!;
       if(history.term_id!==term.id || term.until<=term.since || (i>0 && term.since<value.terms[i-1]!.until)) throw new Error("Invalid validator uptime file: term interval differs.");
       const cells=row.samples.filter((_c,i)=>value.samples[i]!.start>=term.since && value.samples[i]!.start<term.until);
-      checkTotals({samples:cells,uptime:history.uptime});
+      checkTotals({samples:cells,uptime:history.uptime},value.threshold_percent);
       const signing=cells.filter(c=>c.basis==="signing" && c.assessed);
       if(history.signing_assessed!==signing.length || history.signing_counted!==signing.filter(c=>c.state==="signed").length) throw new Error("Invalid validator uptime file: term signing differs.");
     }
