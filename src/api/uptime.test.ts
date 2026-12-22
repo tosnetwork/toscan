@@ -23,6 +23,21 @@ describe("public coordinator uptime", () => {
     if (kind === "future") value.generated_at = now + 301;
     expect(() => parseUptime(value, now)).toThrow(/Invalid validator uptime/);
   });
+  it("accepts the block range of a judged sample and refuses a malformed one", () => {
+    const value = structuredClone(fixture) as typeof fixture & { samples: { first_seqno?: unknown; last_seqno?: unknown }[] };
+    Object.assign(value.samples[0]!, { first_seqno: 1200, last_seqno: 1799 });
+    const parsed = parseUptime(structuredClone(value), now);
+    expect([parsed.samples[0]!.first_seqno, parsed.samples[0]!.last_seqno]).toEqual([1200, 1799]);
+    expect(parsed.samples.at(-1)!.first_seqno).toBeUndefined();
+    for (const bad of [0, -1, "1200", 1.5, null]) {
+      const broken = structuredClone(value);
+      broken.samples[0]!.first_seqno = bad;
+      expect(() => parseUptime(broken, now)).toThrow(/Invalid validator uptime/);
+    }
+    const unknown = structuredClone(value);
+    Object.assign(unknown.samples[0]!, { first_block_hash: "x" });
+    expect(() => parseUptime(unknown, now)).toThrow(/Invalid validator uptime/);
+  });
   it.each([80, 85])("accepts a publication judged at %i percent", (threshold) => {
     const value = structuredClone(fixture);
     value.threshold_percent = threshold;
