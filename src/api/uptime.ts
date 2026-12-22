@@ -33,7 +33,7 @@ export interface UptimeData {
   /** Integer 1..100; per-validator verdicts were judged against it. */
   threshold_percent: number;
   terms: { id: number; since: number; until: number }[];
-  samples: { id: string; kind: "scheduled" | "handover"; start: number; status: "judged" | "PENDING" }[];
+  samples: { id: string; kind: "scheduled" | "handover"; start: number; status: "judged" | "PENDING"; first_seqno?: number; last_seqno?: number }[];
   validators: UptimeValidator[];
 }
 export const STALE_SECONDS = 6 * 3600;

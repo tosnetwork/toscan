@@ -282,6 +282,10 @@ private roster, probe endpoints or the ledger itself.
 
 The versioned schema is mirrored at
 [src/data/uptime/validators-uptime.v1.schema.json](../src/data/uptime/validators-uptime.v1.schema.json).
+A judged sample may carry `first_seqno` and `last_seqno`, the masterchain block
+range it was read from; the page does not display them. Because the receiving
+command and the page both refuse unknown fields, deploy a release with the new
+schema before the coordinator publishes a file that carries a new field.
 The schema is compiled to a static validator during the Vite build, keeping
 runtime validation compatible with the deployed no-eval CSP. It rejects
 unknown fields/versions, inconsistent totals and

@@ -44,6 +44,19 @@ describe('native deployment boundaries', () => {
     expect(await readFile(join(dir,'validators-uptime.v1.json'))).toEqual(sample);
     expect(await readdir(dir)).toEqual(['validators-uptime.v1.json']);
   });
+  it('accepts a judged sample with its block range and refuses a malformed range', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'toscan-public-'));
+    const value = JSON.parse(sample.toString());
+    Object.assign(value.samples[0], { first_seqno: 1200, last_seqno: 1799 });
+    const ranged = Buffer.from(JSON.stringify(value));
+    await receive(Readable.from([ranged]), dir, schema);
+    expect(await readFile(join(dir,'validators-uptime.v1.json'))).toEqual(ranged);
+    for (const bad of [0, '1200', 1.5]) {
+      const broken = structuredClone(value); broken.samples[0].last_seqno = bad;
+      await expect(receive(Readable.from([JSON.stringify(broken)]),dir,schema)).rejects.toThrow();
+    }
+    expect(await readFile(join(dir,'validators-uptime.v1.json'))).toEqual(ranged);
+  });
   it('accepts any integer threshold from 1 to 100 and refuses others without replacing the file', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'toscan-threshold-'));
     const withThreshold = (threshold: unknown) => JSON.stringify({...JSON.parse(sample.toString()), threshold_percent: threshold});
