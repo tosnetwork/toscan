@@ -566,7 +566,8 @@ group `toscan-source`, 0640) every 30 seconds, and the source opens it read-only
   the edge's RPC proxy shares, so do not run a second indexer against the same node.
 
 `toscan-health.timer` runs `host_health.py` every two minutes as
-`toscan-publish`, without network access. It writes
+`toscan-publish`. Its only network access is to the query service on this
+host. It writes
 `/var/lib/toscan-public/host-health.v1.json`, which the edge serves at
 `/data/host-health.v1.json` for the external monitor. The file holds:
 
@@ -583,6 +584,11 @@ group `toscan-source`, 0640) every 30 seconds, and the source opens it read-only
   last 26 hours, and its last run must not have failed; a run in progress is
   fine. The timer is persistent, so its last firing survives a reboot. A run
   that failed before a reboot shows only when the next run fails too;
+- the contract index of `toscan-source`: how many blocks it is behind, and a
+  problem when it is behind and has not advanced for 10 minutes. A stuck
+  indexer stays active, and blocks and transactions stay current without it, so
+  no other check shows it. A status that cannot be read counts as no progress.
+  The last position is kept in `/var/lib/toscan-health/index.json`;
 - the problems found.
 
 It holds no paths other than mount points, no addresses and no configuration.
@@ -654,6 +660,14 @@ chown -R toscan-source:toscan-source /var/lib/toscan-source
 chmod 0700 /var/lib/toscan-source
 rmdir "$STAGE"
 systemctl start toscan-source
+```
+
+The archived index is a rollback-journal file. A `tosctl` that sets the WAL mode
+on every start converts it; with an older one, convert it before the last step,
+or the next backup makes the service's commits fail and the index stops:
+
+```bash
+runuser -u toscan-source -- python3 -c 'import sqlite3; print(sqlite3.connect("/var/lib/toscan-source/tosctl-indexer.db").execute("PRAGMA journal_mode=WAL").fetchone())'
 ```
 
 Record hashes; test `pg_restore` into a separate temporary database before calling

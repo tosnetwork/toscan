@@ -1,12 +1,14 @@
 """Host health summary: disk and unit states are faked, systemctl is never run."""
 
 import contextlib
+import http.server
 import importlib.util
 import io
 import json
 import os
 import stat
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -293,6 +295,130 @@ class Collect(unittest.TestCase):
         text = json.dumps(self.collect(states={("toscan-edge", "ActiveState"): "inactive"}))
         for forbidden in ("/var/", "/etc/", "/opt/", "127.0.0.1", "token", "key"):
             self.assertNotIn(forbidden, text)
+
+
+class Index(unittest.TestCase):
+    """The contract index must move while it is behind the chain."""
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.state = Path(directory.name) / "index.json"
+
+    def at(self, minutes, status, states=None):
+        """A sample; status is (indexed, head[, age of the observation]) or an error."""
+        moment = NOW + minutes * 60
+
+        def read():
+            if isinstance(status, Exception):
+                raise status
+            indexed, head, *age = status
+            return indexed, head, moment - (age[0] if age else 5)
+
+        return host_health.collect(
+            ["/"], 10, 5, statvfs=disk(60), run=systemctl(states or {}), now=lambda: moment,
+            stat=lambda _path: SimpleNamespace(st_mtime=moment), index_state_path=self.state, read_index=read,
+        )
+
+    def stalled(self, report):
+        return [problem for problem in report["problems"] if "contract index" in problem]
+
+    def test_a_stuck_index_is_reported_until_it_moves(self):
+        first = self.at(0, (100, 500))
+        self.assertTrue(first["ok"])
+        self.assertEqual(first["units"]["toscan-source.index_lag_blocks"], 400)
+        self.assertTrue(self.at(10, (100, 900))["ok"])
+        stuck = self.at(12, (100, 1000))
+        self.assertEqual(
+            stuck["problems"],
+            ["toscan-source: contract index has not advanced for 12 min, 900 blocks behind (limit 10 min)"],
+        )
+        self.assertTrue(self.at(14, (101, 1100))["ok"])
+        self.assertTrue(self.at(24, (101, 1500))["ok"])
+
+    def test_a_caught_up_index_on_a_halted_chain_is_fine(self):
+        for minutes in (0, 20, 40):
+            self.assertTrue(self.at(minutes, (500, 500))["ok"])
+        self.assertTrue(self.at(42, (500, 501))["ok"])
+
+    def test_a_rebuilt_index_counts_as_moving(self):
+        self.at(0, (100, 500))
+        self.at(11, (3, 500))
+        self.assertTrue(self.at(20, (3, 500))["ok"])
+
+    def test_an_unreadable_or_old_status_is_no_progress(self):
+        for error in (ConnectionRefusedError(), TimeoutError(), ValueError("bad")):
+            self.state.unlink(missing_ok=True)
+            self.at(0, (100, 500))
+            self.assertTrue(self.at(4, error)["ok"])
+            self.assertEqual(
+                self.stalled(self.at(12, error)),
+                ["toscan-source: contract index has not advanced for 12 min (limit 10 min)"],
+            )
+        self.state.unlink()
+        self.at(0, (500, 500))
+        self.assertTrue(self.stalled(self.at(12, (500, 500, 11 * 60))))
+
+    def test_a_stopped_service_is_reported_once_and_its_time_does_not_count(self):
+        self.at(0, (100, 500))
+        for unit in ("toscan-source", "toscan-query"):
+            report = self.at(30, (100, 900), {(unit, "ActiveState"): "inactive"})
+            self.assertEqual(self.stalled(report), [])
+            self.assertTrue(self.at(32, (100, 900))["ok"])
+
+    def test_a_damaged_state_or_a_clock_set_back_starts_over(self):
+        for text in ("", "[]", '{"indexed":100,"moved_at":"x"}', json.dumps({"indexed": 100, "moved_at": NOW + 10**6})):
+            self.state.write_text(text)
+            self.assertTrue(self.at(0, (100, 500))["ok"])
+            self.assertTrue(self.stalled(self.at(11, (100, 500))))
+
+    def test_the_state_file_is_private(self):
+        self.at(0, (100, 500))
+        self.assertEqual(stat.S_IMODE(os.stat(self.state).st_mode), 0o600)
+
+    def serve(self, status, body):
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_response(status if self.path == host_health.INDEX_STATUS_PATH else 404)
+                self.end_headers()
+                with contextlib.suppress(OSError):
+                    self.wfile.write(body)
+
+            def log_message(self, *_args):
+                pass
+
+        server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+        thread = threading.Thread(target=server.serve_forever)
+        thread.start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(thread.join)
+        self.addCleanup(server.shutdown)
+        return server.server_address[1]
+
+    def test_the_status_is_read_and_checked(self):
+        def body(progress):
+            return json.dumps({"ok": True, "result": {"contract_index": progress}}).encode()
+
+        good = {"masterchain_indexed": 7, "masterchain_head": 9, "masterchain_lag": 2, "observed_at": NOW}
+        self.assertEqual(host_health.index_status(self.serve(200, body(good))), (7, 9, NOW))
+        for status, answer in (
+            (503, body(good)),
+            (200, body(None)),
+            (200, body({**good, "masterchain_indexed": "7"})),
+            (200, body({**good, "masterchain_head": -1})),
+            (200, body({**good, "observed_at": True})),
+            (200, b"[]"),
+            (200, b"not json"),
+            (200, b" " * (host_health.INDEX_STATUS_MAX_BYTES + 1)),
+        ):
+            with self.subTest(status=status, answer=answer[:60]), self.assertRaises(ValueError):
+                host_health.index_status(self.serve(status, answer))
+
+    def test_the_port_is_the_query_service_one(self):
+        ports_spec = importlib.util.spec_from_file_location("check_ports", Path(__file__).with_name("check_ports.py"))
+        check_ports = importlib.util.module_from_spec(ports_spec)
+        ports_spec.loader.exec_module(check_ports)
+        self.assertIn(("query", "tcp", host_health.INDEX_STATUS_PORT), check_ports.PORTS["query"])
 
 
 class Write(unittest.TestCase):
