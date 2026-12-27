@@ -3,6 +3,7 @@ import { computed, ref, watch } from "vue";
 import AppIcon from "@/components/AppIcon.vue";
 import BlockRows from "@/components/BlockRows.vue";
 import GlobalSearch from "@/components/GlobalSearch.vue";
+import HeroCodeWave from "@/components/HeroCodeWave.vue";
 import LoadState from "@/components/LoadState.vue";
 import StatusBadge from "@/components/StatusBadge.vue";
 import TransactionRows from "@/components/TransactionRows.vue";
@@ -24,7 +25,7 @@ const { t } = useLocale();
 
 <template>
   <section class="home-hero">
-    <div class="hero-orbit hero-orbit--one"></div><div class="hero-orbit hero-orbit--two"></div>
+    <HeroCodeWave />
     <div class="container hero-content">
       <h1>{{ t('The TOS Network Explorer') }}</h1>
       <GlobalSearch hero />
