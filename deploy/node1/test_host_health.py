@@ -339,7 +339,7 @@ class Index(unittest.TestCase):
         stuck = self.at(12, (100, 1000))
         self.assertEqual(
             stuck["problems"],
-            ["toscan-source: contract index has not advanced for 12 min, 900 blocks behind (limit 10 min)"],
+            ["toscan-source: contract index not seen to advance for 12 min, 900 blocks behind (limit 10 min)"],
         )
         self.assertTrue(self.at(14, (101, 1100))["ok"])
         self.assertTrue(self.at(24, (101, 1500))["ok"])
@@ -362,17 +362,19 @@ class Index(unittest.TestCase):
             self.assertTrue(self.at(4, error)["ok"])
             self.assertEqual(
                 self.stalled(self.at(12, error)),
-                ["toscan-source: contract index progress is unknown for 12 min (limit 10 min)"],
+                ["toscan-source: contract index not seen to advance for 12 min, status unreadable or old (limit 10 min)"],
             )
         self.state.unlink()
         self.at(0, (500, 500))
-        self.assertIn("progress is unknown", self.stalled(self.at(14, (500, 500, 11 * 60)))[0])
+        self.assertIn("status unreadable or old", self.stalled(self.at(14, (500, 500, 11 * 60)))[0])
 
     def test_time_without_samples_does_not_count(self):
         self.sample(0, (100, 500))
-        self.assertTrue(self.sample(15, (100, 900))["ok"])
-        self.assertTrue(self.at(25, (100, 900))["ok"])
-        self.assertTrue(self.stalled(self.at(26, (100, 900))))
+        self.at(6, (100, 900))
+        self.assertTrue(self.sample(11, (100, 900))["ok"], "a reboot counts as one sample")
+        self.assertTrue(self.stalled(self.sample(13, (100, 900))))
+        self.at(15, (101, 900))
+        self.assertTrue(self.sample(60, (101, 900))["ok"])
 
     def test_a_state_that_cannot_be_saved_does_not_stop_the_report(self):
         self.state.mkdir()

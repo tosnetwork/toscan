@@ -62,8 +62,9 @@ INDEX_STATUS_PORT = 18082
 INDEX_STATUS_PATH = "/explorer/status"
 INDEX_STATUS_MAX_BYTES = 1 << 20
 INDEX_STALL_SECONDS = 10 * 60
-# Samples come every two minutes; after a longer gap the time starts again.
-INDEX_CHECK_GAP_SECONDS = 6 * 60
+# Samples come every two minutes. No more than this counts between two of them,
+# so the time of a reboot does not.
+INDEX_SAMPLE_SECONDS = 150
 
 
 def disk_status(mount, statvfs=os.statvfs):
@@ -317,8 +318,8 @@ def index_problems(units, now, read_index, state_path):
 
     The last position, when it was reached and when it was last checked are kept
     in a private state file. An unreadable or old report is no movement, so a
-    short gap, such as a restart, raises nothing and a lasting one is reported,
-    as unknown progress. Time without checks, such as a reboot, does not count.
+    short gap, such as a restart, raises nothing and a lasting one is reported.
+    Time without checks, such as a reboot, does not count.
     """
     if not state_path:
         return []
@@ -340,10 +341,10 @@ def index_problems(units, now, read_index, state_path):
         type(moved_at) is not int
         or type(checked_at) is not int
         or not moved_at <= checked_at <= moment
-        or moment - checked_at > INDEX_CHECK_GAP_SECONDS
     ):
-        moved_at = moment
-    trouble, behind = "progress is unknown", ""
+        moved_at = checked_at = moment
+    moved_at += max(moment - checked_at - INDEX_SAMPLE_SECONDS, 0)
+    detail = "status unreadable or old"
     try:
         indexed, head, observed_at = read_index()
     except (OSError, ValueError):
@@ -352,13 +353,13 @@ def index_problems(units, now, read_index, state_path):
         lag = max(head - indexed, 0)
         units[f"{INDEX}.index_lag_blocks"] = lag
         if moment - observed_at <= INDEX_STALL_SECONDS:
-            trouble, behind = "has not advanced", f", {lag} blocks behind"
+            detail = f"{lag} blocks behind"
             if indexed != position or lag == 0:
                 position, moved_at = indexed, moment
     problems = remember_index(state_path, {"indexed": position, "moved_at": moved_at, "checked_at": moment})
     still = moment - moved_at
     if still > INDEX_STALL_SECONDS:
-        problems.append(f"{INDEX}: contract index {trouble} for {still // 60} min{behind} (limit {INDEX_STALL_SECONDS // 60} min)")
+        problems.append(f"{INDEX}: contract index not seen to advance for {still // 60} min, {detail} (limit {INDEX_STALL_SECONDS // 60} min)")
     return problems
 
 
