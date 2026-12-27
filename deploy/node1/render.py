@@ -139,8 +139,8 @@ UMask=0077
     # states and the last backup result, written where the edge serves
     # /data/. It runs as the account that owns that directory, with nothing
     # writable but that directory and its own state. Its one connection is to
-    # the query service on this host, for the contract index's progress; no
-    # other address is reachable.
+    # the query service on this host, for the contract index's progress; only
+    # loopback is reachable, which systemd enforces on a cgroup v2 host.
     (output / "toscan-health.service").write_text(
         "[Unit]\nDescription=TOSCAN host health summary\n\n"
         f"[Service]\nType=oneshot\nUser=toscan-publish\nGroup=toscan-publish\nTimeoutStartSec=60\n"

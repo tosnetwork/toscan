@@ -566,8 +566,10 @@ group `toscan-source`, 0640) every 30 seconds, and the source opens it read-only
   the edge's RPC proxy shares, so do not run a second indexer against the same node.
 
 `toscan-health.timer` runs `host_health.py` every two minutes as
-`toscan-publish`. Its only network access is to the query service on this
-host. It writes
+`toscan-publish`. It connects only to the query service on this host, and its
+unit limits it to 127.0.0.1. systemd enforces that limit with cgroup v2 and
+otherwise ignores it: `stat -fc %T /sys/fs/cgroup` must print `cgroup2fs`. It
+writes
 `/var/lib/toscan-public/host-health.v1.json`, which the edge serves at
 `/data/host-health.v1.json` for the external monitor. The file holds:
 
@@ -587,7 +589,10 @@ host. It writes
 - the contract index of `toscan-source`: how many blocks it is behind, and a
   problem when it is behind and has not advanced for 10 minutes. A stuck
   indexer stays active, and blocks and transactions stay current without it, so
-  no other check shows it. A status that cannot be read counts as no progress.
+  no other check shows it. A status that cannot be read, or is old, for that long is reported as
+  unknown progress. Time without checks, such as a reboot, does not count. The
+  position comes from the query service, which reports no further than its own
+  checkpoint: while it rebuilds its database, check `toscan-source` directly.
   The last position is kept in `/var/lib/toscan-health/index.json`;
 - the problems found.
 
@@ -659,16 +664,13 @@ mv -T "$STAGE/toscan-source" /var/lib/toscan-source
 chown -R toscan-source:toscan-source /var/lib/toscan-source
 chmod 0700 /var/lib/toscan-source
 rmdir "$STAGE"
+runuser -u toscan-source -- python3 -c 'import sqlite3, sys; mode = sqlite3.connect("/var/lib/toscan-source/tosctl-indexer.db").execute("PRAGMA journal_mode=WAL").fetchone()[0]; sys.exit(mode != "wal")'
 systemctl start toscan-source
 ```
 
-The archived index is a rollback-journal file. A `tosctl` that sets the WAL mode
-on every start converts it; with an older one, convert it before the last step,
-or the next backup makes the service's commits fail and the index stops:
-
-```bash
-runuser -u toscan-source -- python3 -c 'import sqlite3; print(sqlite3.connect("/var/lib/toscan-source/tosctl-indexer.db").execute("PRAGMA journal_mode=WAL").fetchone())'
-```
+The archived index is a rollback-journal file, so the script puts it in WAL mode
+before the service starts. Without that, an older `tosctl` keeps the old mode,
+the next backup makes its commits fail, and the index stops.
 
 Record hashes; test `pg_restore` into a separate temporary database before calling
 recovery ready. Include root-only envs/tokens in the secret manager, separately

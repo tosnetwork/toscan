@@ -62,6 +62,8 @@ INDEX_STATUS_PORT = 18082
 INDEX_STATUS_PATH = "/explorer/status"
 INDEX_STATUS_MAX_BYTES = 1 << 20
 INDEX_STALL_SECONDS = 10 * 60
+# Samples come every two minutes; after a longer gap the time starts again.
+INDEX_CHECK_GAP_SECONDS = 6 * 60
 
 
 def disk_status(mount, statvfs=os.statvfs):
@@ -313,16 +315,16 @@ def index_status(port=INDEX_STATUS_PORT):
 def index_problems(units, now, read_index, state_path):
     """Report an index that is behind the chain and has not moved for a while.
 
-    The last position and when it was reached are kept in a private state file.
-    An unreadable or old report is no movement, so a short gap, such as a
-    restart, raises nothing and a lasting one is reported.
+    The last position, when it was reached and when it was last checked are kept
+    in a private state file. An unreadable or old report is no movement, so a
+    short gap, such as a restart, raises nothing and a lasting one is reported,
+    as unknown progress. Time without checks, such as a reboot, does not count.
     """
     if not state_path:
         return []
     # A stopped service is already reported, and its time does not count.
     if units.get(INDEX) != "active" or units.get(INDEX_READER) != "active":
-        write_atomic(state_path, {}, mode=0o600)
-        return []
+        return remember_index(state_path, {})
     moment = int(now())
     try:
         previous = json.loads(Path(state_path).read_text())
@@ -332,10 +334,16 @@ def index_problems(units, now, read_index, state_path):
         previous = {}
     position = previous.get("indexed")
     moved_at = previous.get("moved_at")
+    checked_at = previous.get("checked_at")
     # A clock set back must not hide a stall behind a time still to come.
-    if type(moved_at) is not int or moved_at > moment:
+    if (
+        type(moved_at) is not int
+        or type(checked_at) is not int
+        or not moved_at <= checked_at <= moment
+        or moment - checked_at > INDEX_CHECK_GAP_SECONDS
+    ):
         moved_at = moment
-    behind = ""
+    trouble, behind = "progress is unknown", ""
     try:
         indexed, head, observed_at = read_index()
     except (OSError, ValueError):
@@ -343,13 +351,23 @@ def index_problems(units, now, read_index, state_path):
     else:
         lag = max(head - indexed, 0)
         units[f"{INDEX}.index_lag_blocks"] = lag
-        behind = f", {lag} blocks behind"
-        if moment - observed_at <= INDEX_STALL_SECONDS and (indexed != position or lag == 0):
-            position, moved_at = indexed, moment
-    write_atomic(state_path, {"indexed": position, "moved_at": moved_at}, mode=0o600)
+        if moment - observed_at <= INDEX_STALL_SECONDS:
+            trouble, behind = "has not advanced", f", {lag} blocks behind"
+            if indexed != position or lag == 0:
+                position, moved_at = indexed, moment
+    problems = remember_index(state_path, {"indexed": position, "moved_at": moved_at, "checked_at": moment})
     still = moment - moved_at
     if still > INDEX_STALL_SECONDS:
-        return [f"{INDEX}: contract index has not advanced for {still // 60} min{behind} (limit {INDEX_STALL_SECONDS // 60} min)"]
+        problems.append(f"{INDEX}: contract index {trouble} for {still // 60} min{behind} (limit {INDEX_STALL_SECONDS // 60} min)")
+    return problems
+
+
+def remember_index(state_path, document):
+    """Save the state; a failure is a problem, not the end of the whole report."""
+    try:
+        write_atomic(state_path, document, mode=0o600)
+    except OSError:
+        return [f"{INDEX}: contract index progress cannot be saved"]
     return []
 
 

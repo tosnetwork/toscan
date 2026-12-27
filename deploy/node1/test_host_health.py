@@ -304,9 +304,17 @@ class Index(unittest.TestCase):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.state = Path(directory.name) / "index.json"
+        self.last = None
 
     def at(self, minutes, status, states=None):
+        """A sample, after the samples every two minutes since the last one."""
+        while self.last is not None and minutes - self.last > 2:
+            self.sample(self.last + 2, status, states)
+        return self.sample(minutes, status, states)
+
+    def sample(self, minutes, status, states=None):
         """A sample; status is (indexed, head[, age of the observation]) or an error."""
+        self.last = minutes
         moment = NOW + minutes * 60
 
         def read():
@@ -343,21 +351,35 @@ class Index(unittest.TestCase):
 
     def test_a_rebuilt_index_counts_as_moving(self):
         self.at(0, (100, 500))
+        self.at(10, (100, 500))
         self.at(11, (3, 500))
         self.assertTrue(self.at(20, (3, 500))["ok"])
 
-    def test_an_unreadable_or_old_status_is_no_progress(self):
+    def test_an_unreadable_or_old_status_is_unknown_progress(self):
         for error in (ConnectionRefusedError(), TimeoutError(), ValueError("bad")):
             self.state.unlink(missing_ok=True)
             self.at(0, (100, 500))
             self.assertTrue(self.at(4, error)["ok"])
             self.assertEqual(
                 self.stalled(self.at(12, error)),
-                ["toscan-source: contract index has not advanced for 12 min (limit 10 min)"],
+                ["toscan-source: contract index progress is unknown for 12 min (limit 10 min)"],
             )
         self.state.unlink()
         self.at(0, (500, 500))
-        self.assertTrue(self.stalled(self.at(12, (500, 500, 11 * 60))))
+        self.assertIn("progress is unknown", self.stalled(self.at(14, (500, 500, 11 * 60)))[0])
+
+    def test_time_without_samples_does_not_count(self):
+        self.sample(0, (100, 500))
+        self.assertTrue(self.sample(15, (100, 900))["ok"])
+        self.assertTrue(self.at(25, (100, 900))["ok"])
+        self.assertTrue(self.stalled(self.at(26, (100, 900))))
+
+    def test_a_state_that_cannot_be_saved_does_not_stop_the_report(self):
+        self.state.mkdir()
+        for states in ({}, {("toscan-query", "ActiveState"): "inactive"}):
+            report = self.sample(0, (100, 500), states)
+            self.assertIn("toscan-source: contract index progress cannot be saved", report["problems"])
+            self.assertIn("disks", report)
 
     def test_a_stopped_service_is_reported_once_and_its_time_does_not_count(self):
         self.at(0, (100, 500))
