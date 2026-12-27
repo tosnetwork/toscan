@@ -13,8 +13,10 @@ const codeLines = [
 ];
 const rowCount = 15;
 const columnCount = 96;
-const introDuration = 4400;
-const frameInterval = 1000 / 30;
+// Radians per millisecond: one full wave passes in about 26 seconds.
+const waveSpeed = 0.00024;
+// Slightly under 1/30 s, so timer jitter on a 60 Hz display does not skip a frame.
+const frameInterval = 1000 / 30 - 4;
 const turn = Math.PI * 2;
 let dispose: (() => void) | undefined;
 
@@ -32,15 +34,13 @@ onMounted(() => {
   let height = 0;
   let gradient: CanvasGradient;
   let frame = 0;
-  let startedAt: number | undefined;
-  let paintedAt = 0;
+  let paintedAt: number | undefined;
   let elapsed = 0;
   let visible = false;
 
   function draw(time: number) {
     if (!context || !width || !height) return;
-    const progress = time / introDuration;
-    const phase = 0.48 * (1 - (1 - progress) ** 2);
+    const phase = time * waveSpeed;
     const fontSize = width < 600 ? 9 : 11;
     const spacing = fontSize * 0.73;
     context.clearRect(0, 0, width, height);
@@ -125,21 +125,23 @@ onMounted(() => {
   }
 
   function animate(now: number) {
-    startedAt ??= now - elapsed;
-    elapsed = Math.min(now - startedAt, introDuration);
-    if (now - paintedAt >= frameInterval || elapsed === introDuration) {
-      draw(elapsed);
+    paintedAt ??= now;
+    const delta = now - paintedAt;
+    if (delta >= frameInterval) {
+      elapsed += delta;
       paintedAt = now;
+      draw(elapsed);
     }
-    frame = elapsed < introDuration ? requestAnimationFrame(animate) : 0;
+    frame = requestAnimationFrame(animate);
   }
 
   function updateMotion() {
     if (motion.matches || document.hidden || !visible) {
       cancelAnimationFrame(frame);
       frame = 0;
-      startedAt = undefined;
-    } else if (!frame && elapsed < introDuration) {
+      // Resume from the same position instead of jumping over the paused time.
+      paintedAt = undefined;
+    } else if (!frame) {
       frame = requestAnimationFrame(animate);
     }
   }
