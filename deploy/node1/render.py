@@ -137,15 +137,17 @@ UMask=0077
     )
     # Public health summary for the external monitor: free disk space, service
     # states and the last backup result, written where the edge serves
-    # /data/. It runs as the account that owns that directory, with no
-    # network and nothing writable but that directory.
+    # /data/. It runs as the account that owns that directory, with nothing
+    # writable but that directory and its own state. Its one connection is to
+    # the query service on this host, for the contract index's progress; only
+    # loopback is reachable, which systemd enforces on a cgroup v2 host.
     (output / "toscan-health.service").write_text(
         "[Unit]\nDescription=TOSCAN host health summary\n\n"
         f"[Service]\nType=oneshot\nUser=toscan-publish\nGroup=toscan-publish\nTimeoutStartSec=60\n"
-        f"ExecStart=/usr/bin/python3 -I {release}/deploy/node1/host_health.py /var/lib/toscan-public/host-health.v1.json --mount / --state /var/lib/toscan-health/restarts.json\n"
+        f"ExecStart=/usr/bin/python3 -I {release}/deploy/node1/host_health.py /var/lib/toscan-public/host-health.v1.json --mount / --state /var/lib/toscan-health/restarts.json --index-state /var/lib/toscan-health/index.json\n"
         "StateDirectory=toscan-health\nStateDirectoryMode=0700\nNice=10\nCPUQuota=10%\nMemoryMax=64M\nUMask=0022\n"
         "NoNewPrivileges=true\nProtectSystem=strict\nReadWritePaths=/var/lib/toscan-public\nProtectHome=true\nPrivateTmp=true\n"
-        "PrivateDevices=true\nPrivateNetwork=true\nRestrictAddressFamilies=AF_UNIX\nProtectKernelTunables=true\n"
+        "PrivateDevices=true\nIPAddressDeny=any\nIPAddressAllow=127.0.0.1\nRestrictAddressFamilies=AF_UNIX AF_INET\nProtectKernelTunables=true\n"
         "ProtectKernelModules=true\nProtectControlGroups=true\nRestrictSUIDSGID=true\nLockPersonality=true\nCapabilityBoundingSet=\n"
     )
     (output / "toscan-health.timer").write_text(

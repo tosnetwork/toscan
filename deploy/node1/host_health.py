@@ -10,6 +10,7 @@ configuration: only free-space percentages, unit states and short problems.
 """
 
 import argparse
+import http.client
 import json
 import os
 import re
@@ -50,6 +51,20 @@ BACKUP_MAX_AGE_SECONDS = 26 * 3600
 ARCHIVE = "toscan-archive"
 ARCHIVE_CACHE = "/var/lib/toscan-archive/blocks.sqlite"
 ARCHIVE_MAX_AGE_SECONDS = 10 * 60
+
+# The contract index of toscan-source. A stuck indexer stays active and keeps
+# answering with old records, and blocks and transactions, which come from the
+# node, stay current, so nothing else shows it. The query service reports how
+# far the index has come; an index behind the chain must move within this time.
+INDEX = "toscan-source"
+INDEX_READER = "toscan-query"
+INDEX_STATUS_PORT = 18082
+INDEX_STATUS_PATH = "/explorer/status"
+INDEX_STATUS_MAX_BYTES = 1 << 20
+INDEX_STALL_SECONDS = 10 * 60
+# Samples come every two minutes. No more than this counts between two of them,
+# so the time of a reboot does not.
+INDEX_SAMPLE_SECONDS = 150
 
 
 def disk_status(mount, statvfs=os.statvfs):
@@ -191,6 +206,8 @@ def collect(
     now=time.time,
     state_path=None,
     stat=os.stat,
+    index_state_path=None,
+    read_index=None,
 ):
     problems = []
     disks = []
@@ -215,6 +232,7 @@ def collect(
     problems.extend(restart_problems(run, now, state_path))
     problems.extend(backup_problems(units, run, now))
     problems.extend(archive_problems(units, now, stat))
+    problems.extend(index_problems(units, now, read_index or index_status, index_state_path))
     return {
         "schema": 1,
         "generated_at": int(now()),
@@ -268,6 +286,92 @@ def archive_problems(units, now, stat):
     return []
 
 
+def index_status(port=INDEX_STATUS_PORT):
+    """The query service's (indexed, head, observed_at) for the contract index.
+
+    Raises OSError or ValueError when it cannot be read or is not complete.
+    """
+    connection = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+    try:
+        connection.request("GET", INDEX_STATUS_PATH)
+        response = connection.getresponse()
+        body = response.read(INDEX_STATUS_MAX_BYTES + 1)
+        if response.status != 200 or len(body) > INDEX_STATUS_MAX_BYTES:
+            raise ValueError("no usable status")
+    except http.client.HTTPException as error:
+        raise ValueError("no usable status") from error
+    finally:
+        connection.close()
+    document = json.loads(body)
+    result = document.get("result") if isinstance(document, dict) else None
+    progress = result.get("contract_index") if isinstance(result, dict) else None
+    if not isinstance(progress, dict):
+        raise ValueError("no index progress")
+    values = tuple(progress.get(key) for key in ("masterchain_indexed", "masterchain_head", "observed_at"))
+    if any(type(value) is not int or value < 0 for value in values):
+        raise ValueError("malformed index progress")
+    return values
+
+
+def index_problems(units, now, read_index, state_path):
+    """Report an index that is behind the chain and has not moved for a while.
+
+    The last position, when it was reached and when it was last checked are kept
+    in a private state file. An unreadable or old report is no movement, so a
+    short gap, such as a restart, raises nothing and a lasting one is reported.
+    Time without checks, such as a reboot, does not count.
+    """
+    if not state_path:
+        return []
+    # A stopped service is already reported, and its time does not count.
+    if units.get(INDEX) != "active" or units.get(INDEX_READER) != "active":
+        return remember_index(state_path, {})
+    moment = int(now())
+    try:
+        previous = json.loads(Path(state_path).read_text())
+    except (OSError, ValueError):
+        previous = None
+    if not isinstance(previous, dict):
+        previous = {}
+    position = previous.get("indexed")
+    moved_at = previous.get("moved_at")
+    checked_at = previous.get("checked_at")
+    # A clock set back must not hide a stall behind a time still to come.
+    if (
+        type(moved_at) is not int
+        or type(checked_at) is not int
+        or not moved_at <= checked_at <= moment
+    ):
+        moved_at = checked_at = moment
+    moved_at += max(moment - checked_at - INDEX_SAMPLE_SECONDS, 0)
+    detail = "status unreadable or old"
+    try:
+        indexed, head, observed_at = read_index()
+    except (OSError, ValueError):
+        pass
+    else:
+        lag = max(head - indexed, 0)
+        units[f"{INDEX}.index_lag_blocks"] = lag
+        if moment - observed_at <= INDEX_STALL_SECONDS:
+            detail = f"{lag} blocks behind"
+            if indexed != position or lag == 0:
+                position, moved_at = indexed, moment
+    problems = remember_index(state_path, {"indexed": position, "moved_at": moved_at, "checked_at": moment})
+    still = moment - moved_at
+    if still > INDEX_STALL_SECONDS:
+        problems.append(f"{INDEX}: contract index not seen to advance for {still // 60} min, {detail} (limit {INDEX_STALL_SECONDS // 60} min)")
+    return problems
+
+
+def remember_index(state_path, document):
+    """Save the state; a failure is a problem, not the end of the whole report."""
+    try:
+        write_atomic(state_path, document, mode=0o600)
+    except OSError:
+        return [f"{INDEX}: contract index progress cannot be saved"]
+    return []
+
+
 def write_atomic(path, document, mode=0o644):
     path = Path(path)
     handle, temporary = tempfile.mkstemp(dir=path.parent, prefix=".host-health.")
@@ -296,10 +400,11 @@ def main(argv=None):
     parser.add_argument("--min-free-percent", type=int, default=10)
     parser.add_argument("--min-free-gib", type=int, default=5)
     parser.add_argument("--state", type=Path, help="private file remembering restart counts")
+    parser.add_argument("--index-state", type=Path, help="private file remembering the contract index's progress")
     args = parser.parse_args(argv)
     if not 0 <= args.min_free_percent <= 100 or args.min_free_gib < 0:
         parser.error("limits must be a percentage and a non-negative size")
-    document = collect(args.mount or ["/"], args.min_free_percent, args.min_free_gib, state_path=args.state)
+    document = collect(args.mount or ["/"], args.min_free_percent, args.min_free_gib, state_path=args.state, index_state_path=args.index_state)
     write_atomic(args.output, document)
     return 0
 
