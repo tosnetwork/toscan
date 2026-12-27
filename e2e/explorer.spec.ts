@@ -190,7 +190,7 @@ test("grouped navigation and the expanded footer keep every product area discove
 test("primary public routes have no serious or critical accessibility violations", async ({ page }, testInfo) => {
   test.setTimeout(90_000);
   test.skip(testInfo.project.name !== "chromium", "One desktop accessibility pass covers the shared DOM.");
-  const routes = ["/", "/blocks", "/transactions", "/assets", "/assets/activity", "/contracts/verified", "/agents", "/tasks", "/disputes", "/services", "/economy", "/network", "/analytics", "/validators", "/validators/sets", "/validator/preview-validator-1", "/staking", `/staking/pool/${previewPool}`, "/governance", "/watchlist", "/api-docs", "/diagnostics"];
+  const routes = ["/", "/blocks", "/transactions", "/assets", "/assets/activity", "/contracts/verified", "/agents", "/tasks", "/disputes", "/services", "/economy", "/network", "/analytics", "/validators", "/validators/sets", "/validators/versions", "/validator/preview-validator-1", "/staking", `/staking/pool/${previewPool}`, "/governance", "/watchlist", "/api-docs", "/diagnostics"];
   for (const route of routes) {
     await page.goto(route);
     await expect(page.locator("main")).toBeVisible();

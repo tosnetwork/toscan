@@ -4,6 +4,7 @@ import { PqExplorer } from "./pqExplorer";
 import type { DecodedConfig } from "./pq";
 import { JsonRpcClient, RpcError, TransportError } from "./jsonRpc";
 import { ExplorerFailure, isBlockLookupFailure, orNotFound } from "./failure";
+import { fetchValidatorNodeInfos, type NodeInfosAnswer } from "./validatorNodeInfos";
 import { requireAddress, requireBlockId, requireHash, requireLogicalTime } from "./identifiers";
 import type {
   AccountAgent,
@@ -792,6 +793,14 @@ export async function getNominatorPoolDetail(address: string): Promise<Nominator
       };
     },
   );
+}
+
+/**
+ * Build records as the explorer's node holds them. There is no preview
+ * fallback: a self-reported figure is never replaced by demonstration data.
+ */
+export function getValidatorNodeInfos(): Promise<NodeInfosAnswer> {
+  return fetchValidatorNodeInfos((method, params, options) => rpc.call(method, params, options));
 }
 
 export async function getProjectedValidators(): Promise<ValidatorDashboard> {

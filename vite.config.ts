@@ -8,7 +8,7 @@ import { defineConfig, loadEnv } from "vite";
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, process.cwd(), "");
   const publicOrigin = (env.VITE_PUBLIC_ORIGIN || "http://localhost:4173").replace(/\/$/, "");
-  const publicRoutes = ["/", "/blocks", "/transactions", "/assets", "/assets/activity", "/contracts/verified", "/agents", "/tasks", "/services", "/disputes", "/economy", "/validators", "/staking", "/governance", "/analytics", "/network", "/api-docs"];
+  const publicRoutes = ["/", "/blocks", "/transactions", "/assets", "/assets/activity", "/contracts/verified", "/agents", "/tasks", "/services", "/disputes", "/economy", "/validators", "/validators/versions", "/staking", "/governance", "/analytics", "/network", "/api-docs"];
   return {
     plugins: [vue(), {
       name: "uptime-schema",

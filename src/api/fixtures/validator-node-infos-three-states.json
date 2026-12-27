@@ -1,0 +1,140 @@
+{
+  "zero_state_file_hash": "u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7s=",
+  "now": 1798400000,
+  "key_block_seqno": 412345,
+  "cache_warm": true,
+  "incomplete": false,
+  "left_out": 0,
+  "unlisted": 0,
+  "current": {
+    "validators": [
+      {
+        "validator_id": "1111111111111111111111111111111111111111111111111111111111111111",
+        "weight": "5",
+        "state": "fresh",
+        "record": {
+          "client": 1,
+          "commit": "68fd7a20b78e04cfbdbc01c657b53f4cb23d5945",
+          "supported_version": 17,
+          "issued_at": 1798399990,
+          "received_at": 1798399992
+        }
+      },
+      {
+        "validator_id": "2222222222222222222222222222222222222222222222222222222222222222",
+        "weight": "70",
+        "state": "stale",
+        "record": {
+          "client": 1,
+          "commit": "68fd7a20b78e04cfbdbc01c657b53f4cb23d5945",
+          "supported_version": 17,
+          "issued_at": 1798398199,
+          "received_at": 1798398201
+        }
+      },
+      {
+        "validator_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa3",
+        "weight": "1",
+        "state": "none",
+        "record": null
+      },
+      {
+        "validator_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa4",
+        "weight": "10",
+        "state": "fresh",
+        "record": {
+          "client": 2,
+          "commit": "68fd7a20b78e04cfbdbc01c657b53f4cb23d5945",
+          "supported_version": 18,
+          "issued_at": 1798399600,
+          "received_at": 1798399602
+        }
+      }
+    ],
+    "summary": {
+      "total": {
+        "seats": 4,
+        "weight": "86"
+      },
+      "none": {
+        "seats": 1,
+        "weight": "1"
+      },
+      "stale": {
+        "seats": 1,
+        "weight": "70"
+      },
+      "by_supported_version": [
+        {
+          "supported_version": 17,
+          "seats": 1,
+          "weight": "5"
+        },
+        {
+          "supported_version": 18,
+          "seats": 1,
+          "weight": "10"
+        }
+      ],
+      "by_build": [
+        {
+          "client": 1,
+          "commit": "68fd7a20b78e04cfbdbc01c657b53f4cb23d5945",
+          "seats": 1,
+          "weight": "5"
+        },
+        {
+          "client": 2,
+          "commit": "68fd7a20b78e04cfbdbc01c657b53f4cb23d5945",
+          "seats": 1,
+          "weight": "10"
+        }
+      ]
+    }
+  },
+  "next": {
+    "validators": [
+      {
+        "validator_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa5",
+        "weight": "3",
+        "state": "fresh",
+        "record": {
+          "client": 1,
+          "commit": "68fd7a20b78e04cfbdbc01c657b53f4cb23d5945",
+          "supported_version": 18,
+          "issued_at": 1798399970,
+          "received_at": 1798399972
+        }
+      }
+    ],
+    "summary": {
+      "total": {
+        "seats": 1,
+        "weight": "3"
+      },
+      "none": {
+        "seats": 0,
+        "weight": "0"
+      },
+      "stale": {
+        "seats": 0,
+        "weight": "0"
+      },
+      "by_supported_version": [
+        {
+          "supported_version": 18,
+          "seats": 1,
+          "weight": "3"
+        }
+      ],
+      "by_build": [
+        {
+          "client": 1,
+          "commit": "68fd7a20b78e04cfbdbc01c657b53f4cb23d5945",
+          "seats": 1,
+          "weight": "3"
+        }
+      ]
+    }
+  }
+}

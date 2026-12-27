@@ -38,7 +38,8 @@ export class RpcError extends Error {
 }
 
 export class TransportError extends Error {
-  constructor(message: string, readonly cause?: unknown) {
+  // `httpStatus` is set when an HTTP answer arrived that was not a node answer.
+  constructor(message: string, readonly cause?: unknown, readonly httpStatus?: number) {
     super(message);
     this.name = "TransportError";
   }
@@ -83,8 +84,8 @@ export class JsonRpcClient {
       } catch (error) {
         // A gateway's own error page in front of an unavailable node is not
         // an answer from the node.
-        if (response.status >= 500) throw new TransportError(`The TOS node is temporarily unavailable (HTTP ${response.status}).`, error);
-        throw new TransportError(`The TOS node returned an unreadable answer (HTTP ${response.status}).`, error);
+        if (response.status >= 500) throw new TransportError(`The TOS node is temporarily unavailable (HTTP ${response.status}).`, error, response.status);
+        throw new TransportError(`The TOS node returned an unreadable answer (HTTP ${response.status}).`, error, response.status);
       }
       if (!payload || typeof payload !== "object") throw new TransportError("TOS RPC returned an invalid envelope");
       if ("error" in payload) {
@@ -94,7 +95,7 @@ export class JsonRpcClient {
         throw new RpcError(payload.error.message, payload.error.code, payload.error.data, payload.error_info);
       }
       if (!response.ok) {
-        throw new TransportError(`The TOS node is temporarily unavailable (HTTP ${response.status}).`);
+        throw new TransportError(`The TOS node is temporarily unavailable (HTTP ${response.status}).`, undefined, response.status);
       }
       if (!("result" in payload)) throw new TransportError("TOS RPC returned an invalid envelope");
       return payload.result;

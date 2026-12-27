@@ -1,5 +1,5 @@
 // Shared boundary for the private origin and the public Worker. No write routes.
-export const reads = new Set('getMasterchainInfo shards getConsensusBlock getConfigParam lookupBlock getBlockHeader getBlockTransactions getBlockTransactionsExt getMasterchainBlockSignatures getProofQuery getTransactions getAddressInformation getAccountCapability getAccountAgents getAccountEvents getAccountTokens getAccountNfts getTokenData'.split(' '));
+export const reads = new Set('getMasterchainInfo shards getConsensusBlock getConfigParam lookupBlock getBlockHeader getBlockTransactions getBlockTransactionsExt getMasterchainBlockSignatures getProofQuery getTransactions getAddressInformation getAccountCapability getAccountAgents getAccountEvents getAccountTokens getAccountNfts getTokenData getValidatorNodeInfos'.split(' '));
 // Served by the wallet index; a gateway with a wallet upstream sends only these there.
 export const walletReads = new Set(['getAccountTokens', 'getAccountNfts', 'getAccountEvents']);
 export function route(path, method) {

@@ -41,6 +41,7 @@ export const router = createRouter({
     { path: "/dispute/:address", name: "dispute", component: () => import("@/views/DisputeDetailView.vue"), meta: { title: "Dispute" } },
     { path: "/network", name: "network", component: () => import("@/views/NetworkView.vue"), meta: { title: "Network" } },
     { path: "/validators/sets", name: "validator-sets", component: () => import("@/views/ValidatorsView.vue"), meta: { title: "Validator sets" } },
+    { path: "/validators/versions", name: "validator-versions", component: () => import("@/views/ValidatorNodeVersionsView.vue"), meta: { title: "Node versions", description: "Self-reported validator builds and supported protocol versions, as received by the explorer's node." } },
     { path: "/validators", name: "validators", component: () => import("@/views/ValidatorUptimeView.vue"), meta: { title: "Validators" } },
     { path: "/validator/:publicKey", name: "validator", component: () => import("@/views/ValidatorDetailView.vue"), meta: { title: "Validator" } },
     { path: "/analytics", name: "analytics", component: () => import("@/views/AnalyticsView.vue"), meta: { title: "Analytics" } },
@@ -53,7 +54,10 @@ export const router = createRouter({
   ],
 });
 
-router.afterEach((to) => {
+router.afterEach((to, _from, failure) => {
+  // A navigation that was replaced by a later one also ends here, possibly
+  // after the later one: it must not put its own title back.
+  if (failure) return;
   const title = typeof to.meta.title === "string" ? to.meta.title : "Explorer";
   document.title = title === "TOSCAN" ? "TOSCAN — TOS Network Explorer" : `${title} — TOSCAN`;
   const description = typeof to.meta.description === "string"

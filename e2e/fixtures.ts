@@ -1,5 +1,6 @@
 import { test as base, expect } from "@playwright/test";
 import uptime from "../src/data/uptime/synthetic.json" with { type: "json" };
+import nodeInfos from "../src/api/fixtures/validator-node-infos-three-states.json" with { type: "json" };
 import { statistics } from "../services/query/src/validatorStatistics";
 
 // The publication is the existing synthetic coordinator-publisher output.
@@ -28,9 +29,17 @@ export function validatorStatisticsFixture() {
   };
 }
 
+// A synthetic node answer on the network of the synthetic publication: one
+// seat in each state, a second client and a decided next set.
+export const validatorNodeInfos = nodeInfos;
+function rpcMethod(body: string | null): string | null {
+  try { return (JSON.parse(body ?? "") as { method?: string }).method ?? null; } catch { return null; }
+}
+
 // Shared by every preview browser journey. Existing explorer APIs use the
-// application's forced-preview fixtures; these two HTTP feeds intentionally
-// have no production preview fallback, so intercept them only in the harness.
+// application's forced-preview fixtures; these two HTTP feeds and the node's
+// build records intentionally have no production preview fallback, so
+// intercept them only in the harness.
 export const test = base.extend({
   page: async ({ page, baseURL }, use) => {
     const unmocked: string[] = [];
@@ -47,6 +56,8 @@ export const test = base.extend({
         await route.fulfill({ json: validatorStatisticsFixture() });
       } else if (url.pathname === "/data/validators-uptime.v1.json" && request.method() === "GET") {
         await route.fulfill({ json: uptime, headers: { "Cache-Control": "no-store" } });
+      } else if (url.pathname === "/jsonRPC" && request.method() === "POST" && rpcMethod(request.postData()) === "getValidatorNodeInfos") {
+        await route.fulfill({ json: { jsonrpc: "2.0", id: 1, result: nodeInfos } });
       } else if (url.pathname.startsWith("/tos-service-api/")) {
         unmocked.push(`${request.method()} ${url.pathname}`);
         await route.fulfill({ status: 503, json: { error: { message: "Unmocked explorer request" } } });
