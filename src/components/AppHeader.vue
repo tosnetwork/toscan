@@ -64,6 +64,7 @@ const navigation: NavigationGroup[] = [
     label: "Consensus",
     items: [
       { to: "/validators", label: "Validators", description: "Public uptime and chain membership" },
+      { to: "/validators/versions", label: "Node versions", description: "Self-reported builds and protocol support" },
       { to: "/staking", label: "Staking", description: "Elector rewards and Nominator Pools" },
       { to: "/governance", label: "Governance", description: "Proof-backed protocol parameters" },
     ],

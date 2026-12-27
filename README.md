@@ -14,7 +14,7 @@ The application is an original Vue 3 implementation designed specifically for TO
 | Accounts | `/address/:address` | Balance, complete indexed transaction history, wallet events, Token/NFT ownership, programmable authority, evidence-backed public labels and browser-private personal labels |
 | Assets | `/assets`, `/assets/activity`, `/token/:address` | Position-backed Token/NFT discovery, paginated holders and collection items, durable ownership observations, node-authoritative getters and safe metadata display |
 | Agent economy | `/economy`, `/agents`, `/agent/:address`, `/tasks`, `/task/:address`, `/disputes`, `/dispute/:address`, `/services`, `/service/:address` | Market totals, lifecycle distribution, chain-wide discovery, policy boundaries, evidence and rulings |
-| Consensus, staking and governance | `/network`, `/validators`, `/validator/:publicKey`, `/staking`, `/staking/pool/:address`, `/governance` | Health, current/next proof-decoded validator sets, round progress, searchable/sortable/exportable weight directory, validator selection history, realized Elector reward cycles, pool stake/member history, code-verified Nominator Pools, observed signatures and retained configuration history |
+| Consensus, staking and governance | `/network`, `/validators`, `/validators/sets`, `/validators/versions`, `/validator/:publicKey`, `/staking`, `/staking/pool/:address`, `/governance` | Health, current/next proof-decoded validator sets, self-reported node builds and supported protocol versions per seat, round progress, searchable/sortable/exportable weight directory, validator selection history, realized Elector reward cycles, pool stake/member history, code-verified Nominator Pools, observed signatures and retained configuration history |
 | Analytics and exports | `/analytics` plus list-page CSV actions | Chain-derived 24-hour/7-day/30-day/90-day activity series and auditable CSV exports of the currently loaded evidence window |
 | Contract evidence | `/contracts/verified`, `/contracts/verified/:address` | Directory and detail pages for offline-imported, byte-identical deployed-code build attestations |
 | Personal and developer tools | `/watchlist`, `/api-docs`, `/diagnostics` | Browser-local evidence-change watchlist, OpenAPI 3.1 read API reference and private client error/performance diagnostics |
@@ -117,7 +117,8 @@ Node reads include:
 - authority: `getAccountCapability`, `getAccountAgents`;
 - wallet index: `getAccountEvents`, `getAccountTokens`, `getAccountNfts`;
 - tokens: `getTokenData`;
-- finality and governance: `getConsensusBlock`, `getMasterchainBlockSignatures`, `getConfigParam`.
+- finality and governance: `getConsensusBlock`, `getMasterchainBlockSignatures`, `getConfigParam`;
+- validator build records: `getValidatorNodeInfos` (self-reported and unproven: one node's view of what each seat says it runs; `/validators/versions` says so when the node or the gateway does not offer the method).
 
 Public `tosctld` reads include:
 
@@ -174,7 +175,8 @@ Legacy explorer views use the existing forced-preview data. The uptime HTTP
 feed uses the synthetic publisher fixture; statistics use a matching synthetic
 query projection at the same captured clock. Unexpected API or off-origin requests fail the test instead
 of reaching a local backend. The suite covers membership at `/validators/sets`
-and uptime at `/validators`, including stale/invalid publications and recovery.
+and uptime at `/validators`, including stale/invalid publications and recovery,
+and build records at `/validators/versions` from a stubbed node answer.
 These fixtures are test-only and are never installed in the public data path.
 
 CI is deliberately independent of a running TOS node. It enforces linting, TypeScript checks, unit tests, ordered PostgreSQL migration/integration tests, deterministic reopen/failover recovery, a one-million-transaction keyset/latency gate, the production build, desktop/mobile browser journeys, serious/critical accessibility checks and production container builds. Separate security gates reject high-severity production dependency advisories, generate a CycloneDX SBOM and scan the filesystem and both images. Tagged releases publish provenance-bearing images, sign their immutable digests with GitHub OIDC and attach GitHub build attestations.

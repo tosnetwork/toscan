@@ -57,6 +57,7 @@ function backToTop(): void {
           <h2>{{ t('Network & consensus') }}</h2>
           <RouterLink to="/network">{{ t('Network status') }}</RouterLink>
           <RouterLink to="/validators">{{ t('Validators') }}</RouterLink>
+          <RouterLink to="/validators/versions">{{ t('Node versions') }}</RouterLink>
           <RouterLink to="/staking">{{ t('Staking') }}</RouterLink>
           <RouterLink to="/governance">{{ t('Governance') }}</RouterLink>
           <RouterLink to="/watchlist">{{ t('Watchlist') }}</RouterLink>

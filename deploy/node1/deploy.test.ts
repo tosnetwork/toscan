@@ -26,6 +26,8 @@ describe('native deployment boundaries', () => {
     expect([...reads].sort()).toEqual(methods?.sort());
     expect(route('/tos-rpc/sendMessage', 'POST')).toBeNull();
     expect(route('/tos-rpc/getConfigParam', 'GET')).toBe('method');
+    expect(route('/tos-rpc/getValidatorNodeInfos', 'POST')).toBe('rpc');
+    expect(methods).toContain('getValidatorNodeInfos');
     expect(route('/tos-service-api/tasks', 'GET')).toBeNull();
     expect(route('/data/private.json', 'GET')).toBeNull();
     expect(route('/data/host-health.v1.json', 'GET')).toBe('tally');

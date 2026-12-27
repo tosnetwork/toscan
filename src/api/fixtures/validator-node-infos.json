@@ -1,0 +1,233 @@
+{
+  "jsonrpc": "2.0",
+  "id": 1,
+  "result": {
+    "zero_state_file_hash": "zjbapXVemhCr2TYD6KfdI4/j4o8k/A2V/wHMQBy8zgU=",
+    "now": 1798364990,
+    "key_block_seqno": 989979,
+    "cache_warm": true,
+    "incomplete": false,
+    "left_out": 0,
+    "unlisted": 0,
+    "current": {
+      "validators": [
+        {
+          "validator_id": "c5f3b2a7e7fb091ef1360c4b4f921b8eea36fe32b7a7be91f255021e939d3700",
+          "weight": "72057594037927936",
+          "state": "fresh",
+          "record": {
+            "client": 1,
+            "commit": "68fd7a20b78e04cfbdbc01c657b53f4cb23d5945",
+            "supported_version": 17,
+            "issued_at": 1798364540,
+            "received_at": 1798364541
+          }
+        },
+        {
+          "validator_id": "6a2bcc4e74bd7a1df94e21b0dae793a217e3e2f99bdceda50e7c4d845f2f817e",
+          "weight": "72057594037927936",
+          "state": "fresh",
+          "record": {
+            "client": 1,
+            "commit": "68fd7a20b78e04cfbdbc01c657b53f4cb23d5945",
+            "supported_version": 17,
+            "issued_at": 1798364520,
+            "received_at": 1798364520
+          }
+        },
+        {
+          "validator_id": "04274124a78baeb2b93a4fc6fae0e1b743f6d32975b8e6477e0afcb188d9e07c",
+          "weight": "72057594037927936",
+          "state": "none",
+          "record": null
+        },
+        {
+          "validator_id": "aad54a7562ce2aa1556792b430480ba0698b141b854773793624536d0962ec15",
+          "weight": "72057594037927936",
+          "state": "fresh",
+          "record": {
+            "client": 1,
+            "commit": "68fd7a20b78e04cfbdbc01c657b53f4cb23d5945",
+            "supported_version": 17,
+            "issued_at": 1798364483,
+            "received_at": 1798364483
+          }
+        },
+        {
+          "validator_id": "a1667cf26b43de1f7e2fa73415f2f2f714a23c9011cc0feece49769e250f0e67",
+          "weight": "72057594037927936",
+          "state": "fresh",
+          "record": {
+            "client": 1,
+            "commit": "68fd7a20b78e04cfbdbc01c657b53f4cb23d5945",
+            "supported_version": 17,
+            "issued_at": 1798364906,
+            "received_at": 1798364906
+          }
+        },
+        {
+          "validator_id": "3a1a8e17f0bda0bfaa38c630520f45bffc588682b400452e39774610cc16faa2",
+          "weight": "72057594037927936",
+          "state": "fresh",
+          "record": {
+            "client": 1,
+            "commit": "68fd7a20b78e04cfbdbc01c657b53f4cb23d5945",
+            "supported_version": 17,
+            "issued_at": 1798364897,
+            "received_at": 1798364898
+          }
+        },
+        {
+          "validator_id": "95c1ddbbaad96e57cc8553e2b17d6daa24058221293bea3cc324de7a133bf43b",
+          "weight": "72057594037927936",
+          "state": "fresh",
+          "record": {
+            "client": 1,
+            "commit": "68fd7a20b78e04cfbdbc01c657b53f4cb23d5945",
+            "supported_version": 17,
+            "issued_at": 1798364746,
+            "received_at": 1798364746
+          }
+        },
+        {
+          "validator_id": "8cefb69c21d123eaf059d88129a5809734dfb1d8c404fdd8d46117ff77fce403",
+          "weight": "72057594037927936",
+          "state": "fresh",
+          "record": {
+            "client": 1,
+            "commit": "68fd7a20b78e04cfbdbc01c657b53f4cb23d5945",
+            "supported_version": 17,
+            "issued_at": 1798364721,
+            "received_at": 1798364722
+          }
+        },
+        {
+          "validator_id": "07d34d6c428f8aec9780bb0d44ee5483b63579dd89bc093be021444d3852d792",
+          "weight": "72057594037927936",
+          "state": "fresh",
+          "record": {
+            "client": 1,
+            "commit": "68fd7a20b78e04cfbdbc01c657b53f4cb23d5945",
+            "supported_version": 17,
+            "issued_at": 1798364618,
+            "received_at": 1798364618
+          }
+        },
+        {
+          "validator_id": "f52ec0b739aae46dcc5dc97eab9e0dc4bacfba2aa7860ec66690b8cf5ddc944a",
+          "weight": "72057594037927936",
+          "state": "fresh",
+          "record": {
+            "client": 1,
+            "commit": "68fd7a20b78e04cfbdbc01c657b53f4cb23d5945",
+            "supported_version": 17,
+            "issued_at": 1798364819,
+            "received_at": 1798364819
+          }
+        },
+        {
+          "validator_id": "627a431e919ead2cf2ffeff88135c5134e01267012b856a68490fec328eae60e",
+          "weight": "72057594037927936",
+          "state": "fresh",
+          "record": {
+            "client": 1,
+            "commit": "68fd7a20b78e04cfbdbc01c657b53f4cb23d5945",
+            "supported_version": 17,
+            "issued_at": 1798364946,
+            "received_at": 1798364946
+          }
+        },
+        {
+          "validator_id": "4febdd2a88b23f0664322f6963ad8237ee0d1895784daf007e05e4207a102b9d",
+          "weight": "72057594037927936",
+          "state": "fresh",
+          "record": {
+            "client": 1,
+            "commit": "68fd7a20b78e04cfbdbc01c657b53f4cb23d5945",
+            "supported_version": 17,
+            "issued_at": 1798364637,
+            "received_at": 1798364637
+          }
+        },
+        {
+          "validator_id": "fbe9c1592b29daedfeadcc1b634bd2a8c97b7792d023a75cc2b4e87d58f0e157",
+          "weight": "72057594037927936",
+          "state": "fresh",
+          "record": {
+            "client": 1,
+            "commit": "68fd7a20b78e04cfbdbc01c657b53f4cb23d5945",
+            "supported_version": 17,
+            "issued_at": 1798364507,
+            "received_at": 1798364509
+          }
+        },
+        {
+          "validator_id": "764b9a74fe5d1a90a60c4101f8e24988f33ee34248a46d66c73b097ba29ea6e4",
+          "weight": "72057594037927936",
+          "state": "fresh",
+          "record": {
+            "client": 1,
+            "commit": "68fd7a20b78e04cfbdbc01c657b53f4cb23d5945",
+            "supported_version": 17,
+            "issued_at": 1798364548,
+            "received_at": 1798364549
+          }
+        },
+        {
+          "validator_id": "6a3f18c2558b314782a72df238fedb0c51513893a1e6f28a58de9e3c7c713058",
+          "weight": "72057594037927936",
+          "state": "fresh",
+          "record": {
+            "client": 1,
+            "commit": "68fd7a20b78e04cfbdbc01c657b53f4cb23d5945",
+            "supported_version": 17,
+            "issued_at": 1798364534,
+            "received_at": 1798364535
+          }
+        },
+        {
+          "validator_id": "25a0a9e1134dd29a002c2f156084cfb5971fb36de84aa4b92976a600e73577c8",
+          "weight": "72057594037927936",
+          "state": "fresh",
+          "record": {
+            "client": 1,
+            "commit": "68fd7a20b78e04cfbdbc01c657b53f4cb23d5945",
+            "supported_version": 17,
+            "issued_at": 1798364769,
+            "received_at": 1798364769
+          }
+        }
+      ],
+      "summary": {
+        "total": {
+          "seats": 16,
+          "weight": "1152921504606846976"
+        },
+        "none": {
+          "seats": 1,
+          "weight": "72057594037927936"
+        },
+        "stale": {
+          "seats": 0,
+          "weight": "0"
+        },
+        "by_supported_version": [
+          {
+            "supported_version": 17,
+            "seats": 15,
+            "weight": "1080863910568919040"
+          }
+        ],
+        "by_build": [
+          {
+            "client": 1,
+            "commit": "68fd7a20b78e04cfbdbc01c657b53f4cb23d5945",
+            "seats": 15,
+            "weight": "1080863910568919040"
+          }
+        ]
+      }
+    },
+    "next": null
+  }
+}
